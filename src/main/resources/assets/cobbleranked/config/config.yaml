@@ -1,0 +1,132 @@
+# Main configuration file
+# Other configs: battle.yaml, matchmaking.yaml, season.yaml, elo.yaml, rewards.yaml, arenas.yaml
+
+# Language: "en-us" or "ja-jp"
+language: "en-us"
+
+# Global server timezone (IANA format). Used for daily limits, mission resets, and season scheduling.
+# Examples: "Asia/Tokyo", "America/New_York", "UTC"
+timezone: "Asia/Tokyo"
+
+# Cross-server matchmaking (requires Redis + MySQL/MongoDB)
+crossServer:
+  enabled: false
+  serverId: "server1"
+  battleServer: ""
+  transferMethod: "PLUGIN_MESSAGE"
+  transferCommand: "server {server}"
+  allowQueueOnBattleServer: false
+
+  redis:
+    host: "localhost"
+    port: 6379
+    password: ""
+    database: 0
+    useSsl: false
+
+  timing:
+    matchFoundDelaySeconds: 5
+    battleStartDelaySeconds: 10
+    playerArrivalTimeoutSeconds: 30
+
+# Database: "sqlite", "mysql", or "mongodb"
+database:
+  type: "sqlite"
+  sqlite:
+    path: "config/cobbleranked/data.db"
+  mysql:
+    host: "localhost"
+    port: 3306
+    database: "cobbleranked"
+    username: "root"
+    password: ""
+    pool:
+      maxSize: 10
+      minIdle: 2
+  mongodb:
+    connectionString: "mongodb://localhost:27017"
+    database: "cobbleranked"
+
+# Battle music (requires resource pack)
+music:
+  enabled: true
+  queueMusic:
+    - music: "cobbleranked:music.queue.battle_factory_sinnoh"
+      volume: 1.0
+      pitch: 1.0
+    - music: "cobbleranked:music.queue.bw_10"
+      volume: 1.0
+      pitch: 1.0
+    - music: "cobbleranked:music.queue.hall_of_fame_sinnoh"
+      volume: 1.0
+      pitch: 1.0
+    - music: "cobbleranked:music.queue.route113_hoenn2"
+      volume: 1.0
+      pitch: 1.0
+    - music: "cobbleranked:music.queue.south_province_paldea"
+      volume: 1.0
+      pitch: 1.0
+    - music: "cobbleranked:music.queue.sycamore"
+      volume: 1.0
+      pitch: 1.0
+  teamSelectionMusic:
+    - music: "cobbleranked:music.selection.team_selection_music"
+      volume: 1.0
+      pitch: 1.0
+    - music: "cobbleranked:music.selection.smvictory"
+      volume: 1.0
+      pitch: 1.0
+    - music: "cobbleranked:music.selection.worldt"
+      volume: 1.0
+      pitch: 1.0
+  battleMusic:
+    - minElo: 0
+      maxElo: 1500
+      musicList:
+        - music: "cobbleranked:music.battle.normal.bdsp_trainer"
+          volume: 1.0
+          pitch: 1.0
+        - music: "cobbleranked:music.battle.normal.bw_battle_subway"
+          volume: 1.0
+          pitch: 1.0
+        - music: "cobbleranked:music.battle.normal.dppt_trainer"
+          volume: 1.0
+          pitch: 1.0
+        - music: "cobbleranked:music.battle.normal.hgss_trainer_johto"
+          volume: 1.0
+          pitch: 1.0
+        - music: "cobbleranked:music.battle.normal.hgss_trainer_kanto"
+          volume: 1.0
+          pitch: 1.0
+        - music: "cobbleranked:music.battle.normal.oras_trainer"
+          volume: 1.0
+          pitch: 1.0
+        - music: "cobbleranked:music.battle.normal.sm_trainer"
+          volume: 1.0
+          pitch: 1.0
+        - music: "cobbleranked:music.battle.normal.swsh_trainer"
+          volume: 1.0
+          pitch: 1.0
+        - music: "cobbleranked:music.battle.normal.usum_trainer"
+          volume: 1.0
+          pitch: 1.0
+        - music: "cobbleranked:music.battle.normal.xy_trainer"
+          volume: 1.0
+          pitch: 1.0
+    - minElo: 1500
+      maxElo: 99999
+      musicList:
+        - music: "cobbleranked:music.battle.high_elo.battle_lorekeeper_zinnia_hoenn"
+          volume: 1.0
+          pitch: 1.0
+        - music: "cobbleranked:music.battle.high_elo.vgc_battle_music"
+          volume: 1.0
+          pitch: 1.0
+
+# Debug options (keep disabled in production)
+debug:
+  enabled: false
+  logBattleEvents: false
+  logMatchmaking: false
+  logGuiInteractions: false
+  logMusicEvents: false

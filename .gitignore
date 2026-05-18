@@ -1,0 +1,46 @@
+# Gradle
+.gradle/
+build/
+bin/
+out/
+
+# IDE
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+
+# Minecraft
+run/
+logs/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Fabric
+remappedSrc/
+nul
+java_pid*.hprof
+# Added by code-review-graph
+.code-review-graph/
+
+# Claude Code
+.claude/
+.agents/
+CLAUDE.md
+
+# IDE/Tools
+.kotlin/
+.mcp.json
+
+# Libraries (jars and external dependencies)
+*.jar
+gashilibs/
+maillib/
+decompiled_cfr/
+cfr.jar
+
+# Deployment scripts
+deploy.ps1

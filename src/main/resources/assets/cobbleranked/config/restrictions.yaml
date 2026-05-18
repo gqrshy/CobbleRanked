@@ -1,0 +1,124 @@
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+#  CobbleRanked Reloaded v2.0 - Player Restrictions Configuration
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+#
+# Control what players can and cannot do while in ranked queue or battle.
+# This prevents cheating/exploits like swapping Pokemon mid-match.
+#
+# Two restriction levels:
+#   QUEUE - While waiting for a match (after /ranked join)
+#   ARENA - During the actual battle
+#
+# Set to true to BLOCK the action, false to ALLOW it.
+#
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  QUEUE RESTRICTIONS
+# ─────────────────────────────────────────────────────────────────────────────
+# Applied while player is waiting in matchmaking queue.
+# Generally more relaxed than arena restrictions.
+#
+queue:
+  # ── Item Actions ──
+  blockItemUse: false                # Using items (potions, tools, etc.)
+  blockItemDrop: false               # Dropping items on ground
+  blockItemPickup: false             # Picking up items from ground
+  blockEquipmentChange: true         # Changing armor/held items
+
+  # ── World Interaction ──
+  blockBlockBreak: false             # Breaking blocks
+  blockBlockPlace: false             # Placing blocks
+  blockBlockInteract: false          # Interacting with blocks (doors, levers)
+  blockContainerAccess: false        # Opening chests, barrels, etc.
+
+  # ── Entity Interaction ──
+  blockEntityInteract: false         # Interacting with entities (villagers, etc.)
+  blockEntityDamage: false           # Damaging entities
+  blockEntityMount: false            # Riding horses, boats, etc.
+
+  # ── Combat ──
+  blockPvp: false                    # Player vs player damage
+  blockPve: false                    # Player vs entity damage
+  blockProjectileLaunch: false       # Shooting arrows, throwing potions
+
+  # ── Movement ──
+  blockTeleport: true                # Teleportation (any source)
+  blockPortalUse: true               # Nether/End portals
+  blockFlight: false                 # Creative/elytra flight
+
+  # ── Cobblemon Specific ──
+  blockPcAccess: true                # Accessing Pokemon PC
+  blockMoveSwap: true                # Changing Pokemon moves
+
+  # ── Blocked Commands ──
+  # Commands that will be cancelled while in queue
+  # Add without the leading slash
+  blockedCommands:
+    - "tp"
+    - "teleport"
+    - "spawn"
+    - "home"
+    - "warp"
+    - "tpa"
+    - "pc"
+    - "pokeheal"
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  ARENA RESTRICTIONS
+# ─────────────────────────────────────────────────────────────────────────────
+# Applied during active ranked battle.
+# Should be strict to prevent any form of cheating.
+#
+arena:
+  # ── Item Actions ──
+  blockItemUse: true                 # Using items (potions, tools, etc.)
+  blockItemDrop: true                # Dropping items on ground
+  blockItemPickup: true              # Picking up items from ground
+  blockEquipmentChange: true         # Changing armor/held items
+
+  # ── World Interaction ──
+  blockBlockBreak: true              # Breaking blocks
+  blockBlockPlace: true              # Placing blocks
+  blockBlockInteract: true           # Interacting with blocks (doors, levers)
+  blockContainerAccess: true         # Opening chests, barrels, etc.
+  blockWorkstationAccess: true       # Using crafting tables, furnaces, etc.
+
+  # ── Entity Interaction ──
+  blockEntityInteract: true          # Interacting with entities (villagers, etc.)
+  blockEntityDamage: true            # Damaging entities
+  blockEntityMount: true             # Riding horses, boats, etc.
+
+  # ── Combat ──
+  blockPvp: true                     # Player vs player damage
+  blockPve: true                     # Player vs entity damage
+  blockProjectileLaunch: true        # Shooting arrows, throwing potions
+
+  # ── Movement ──
+  blockTeleport: true                # Teleportation (any source)
+  blockPortalUse: true               # Nether/End portals
+  blockFlight: true                  # Creative/elytra flight
+
+  # ── Cobblemon Specific ──
+  blockPcAccess: true                # Accessing Pokemon PC
+  blockMoveSwap: true                # Changing Pokemon moves
+
+  # ── Blocked Commands ──
+  # Commands that will be cancelled during battle
+  # More restrictive than queue - blocks healing, gamemode, etc.
+  blockedCommands:
+    - "tp"
+    - "teleport"
+    - "spawn"
+    - "home"
+    - "warp"
+    - "tpa"
+    - "pc"
+    - "pokeheal"
+    - "heal"
+    - "feed"
+    - "fly"
+    - "gamemode"
+    - "gm"
+    - "ranked"
+    - "casual"

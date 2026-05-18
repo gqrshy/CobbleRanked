@@ -1,0 +1,25 @@
+# Sync ranked battle data to external API (website, Discord bot, etc.)
+# Leave disabled unless you have an API endpoint configured
+enabled: false
+
+endpoint:
+  baseUrl: "https://your-api-endpoint.com"
+
+auth:
+  apiKey: ""
+
+sync:
+  intervalMinutes: 60
+  dataTypes:
+    usageStats: true
+    leaderboard: true
+  push:
+    enabled: true
+    onlyIfChanged: true
+  pull:
+    enabled: false
+
+http:
+  timeoutSeconds: 30
+  retryAttempts: 3
+  retryDelaySeconds: 5

@@ -1,0 +1,36 @@
+# Season configuration (preset files are in season_presets/)
+
+checkIntervalMinutes: 1
+timezone: "Asia/Tokyo"
+
+schedule:
+  - { name: "Season 1", startDate: "2025-01-01", endDate: "2030-12-31 23:59:59", preset: "default" }
+
+# Season end behavior
+onSeasonEnd:
+  resetElo: false
+  softResetElo: true
+  softResetFactor: 0.5
+  resetWinLoss: true
+  resetStreak: true
+  # Reset rank reward claims (true = reset, false = carry over from previous season)
+  # When false, players who already earned a tier reward in previous season cannot claim it again
+  resetRankRewards: true
+
+# Off-season settings
+offSeason:
+  allowCasual: true
+  allowRankedView: true
+
+# Archive historical data
+archive:
+  enabled: true
+  keepAllPlayers: false
+  topPlayersCount: 100
+  includeStatistics: true
+
+# Season announcements
+announcements:
+  enabled: true
+  intervalMinutes: 30
+  showRemainingDays: true

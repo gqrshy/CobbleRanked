@@ -1,0 +1,56 @@
+# CobbleRanked Reloaded v2.0 - LuckPerms Integration
+
+enabled: false
+
+# Sync mode: PREFIX, SUFFIX, GROUP, ALL
+syncMode: "SUFFIX"
+
+removeOnRankLoss: true
+updateIntervalSeconds: 0
+
+# Tier mappings
+tierMappings:
+  POKEBALL:
+    group: "pokeball_rank"
+    prefix: null
+    suffix: " &f[Poké Ball]&r"
+    weight: 100
+    metadata: {}
+
+  GREATBALL:
+    group: "greatball_rank"
+    prefix: null
+    suffix: " &9[Great Ball]&r"
+    weight: 101
+    metadata: {}
+
+  ULTRABALL:
+    group: "ultraball_rank"
+    prefix: null
+    suffix: " &e[Ultra Ball]&r"
+    weight: 102
+    metadata: {}
+
+  MASTERBALL:
+    group: "masterball_rank"
+    prefix: null
+    suffix: " &5[Master Ball]&r"
+    weight: 103
+    metadata: {}
+
+  BEASTBALL:
+    group: "beastball_rank"
+    prefix: null
+    suffix: " &b[Beast Ball]&r"
+    weight: 104
+    metadata: {}
+
+  CHERISH:
+    group: "cherish_rank"
+    prefix: null
+    suffix: " &c[Cherish Ball]&r"
+    weight: 105
+    metadata: {}
+
+# Format-specific mappings (key: "FORMAT:TIER")
+customMappings: {}

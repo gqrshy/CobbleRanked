@@ -1,0 +1,31 @@
+# CobbleRanked Reloaded v2.0 - Arena Configuration
+
+# Selection mode: RANDOM or SEQUENTIAL
+selectionMode: "RANDOM"
+
+# Create arenas with /rankedadmin arena commands
+arenas: []
+
+# Example arena:
+# arenas:
+#   - name: "grass_arena"
+#     world: "minecraft:overworld"
+#     enabled: true
+#     player1Position:
+#       x: 100.5
+#       y: 64.0
+#       z: 100.5
+#       yaw: 0.0
+#       pitch: 0.0
+#     player2Position:
+#       x: 110.5
+#       y: 64.0
+#       z: 100.5
+#       yaw: 180.0
+#       pitch: 0.0
+#     exitPosition:
+#       x: 0.5
+#       y: 64.0
+#       z: 0.5
+#       yaw: 0.0
+#       pitch: 0.0

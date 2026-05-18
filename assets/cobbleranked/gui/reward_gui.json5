@@ -1,0 +1,53 @@
+{
+  // Reward GUI Configuration
+  "title": "reward_gui_title",
+  "rows": 6,
+
+  "season_header_slot": 5,
+  "season_slots": [11, 12, 13, 14, 15, 16, 17],
+  "season_header_display": {
+    "material": "NETHER_STAR",
+    "custom_model_data": 0,
+    "displayname": "reward_gui_header_title"
+  },
+
+  "milestone_header_slot": 23,
+  "milestone_slots": [
+    29, 30, 31, 32, 33, 34, 35,
+    38, 39, 40, 41, 42, 43, 44
+  ],
+  "milestone_header_display": {
+    "material": "NETHER_STAR",
+    "custom_model_data": 0,
+    "displayname": "reward_gui_header_title"
+  },
+
+  "buttons": {
+    "back": {
+      "slot": 46,
+      "material": "ARROW",
+      "custom_model_data": 0,
+      "displayname": "gui_back_button"
+    },
+    "format_toggle": {
+      "slot": 50,
+      "material": "COMPASS",
+      "custom_model_data": 0,
+      "displayname": "reward_format_toggle"
+    }
+  },
+
+  "border": {
+    "enabled": true,
+    "material": "GRAY_STAINED_GLASS_PANE",
+    "custom_model_data": 0,
+    "displayname": " "
+  },
+
+  "fill": {
+    "enabled": false,
+    "material": "BLACK_STAINED_GLASS_PANE",
+    "custom_model_data": 0,
+    "displayname": " "
+  }
+}

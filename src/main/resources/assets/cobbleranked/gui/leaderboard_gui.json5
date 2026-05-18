@@ -1,0 +1,75 @@
+{
+  // Leaderboard GUI Configuration (Pyramid-style top 16)
+  "title": "leaderboard_title",
+  "rows": 6,
+
+  "pyramid_slots": {
+    "rank_1": [14],
+    "rank_2_4": [22, 23, 24],
+    "rank_5_9": [30, 31, 32, 33, 34],
+    "rank_10_16": [38, 39, 40, 41, 42, 43, 44]
+  },
+
+  "buttons": {
+    "back": {
+      "slot": 46,
+      "material": "ARROW",
+      "custom_model_data": 0,
+      "displayname": "gui_back_button"
+    },
+    "player_rank": {
+      "slot": 47,
+      "material": "PLAYER_HEAD",
+      "custom_model_data": 0,
+      "displayname": "leaderboard_your_rank"
+    },
+    "format_toggle": {
+      "slot": 50,
+      "material": "COMPASS",
+      "custom_model_data": 0,
+      "displayname": "leaderboard_format_toggle",
+      "lore": [
+        "leaderboard_format_toggle_click",
+        "leaderboard_format_toggle_current"
+      ]
+    }
+  },
+
+  "player_head_display": {
+    "material": "PLAYER_HEAD",
+    "custom_model_data": 0
+  },
+
+  "unranked_display": {
+    "enabled": true,
+    "material": "LIGHT_GRAY_STAINED_GLASS_PANE",
+    "custom_model_data": 0,
+    "displayname": "leaderboard_your_rank"
+  },
+
+  "empty_slot": {
+    "material": "LIGHT_GRAY_STAINED_GLASS_PANE",
+    "custom_model_data": 0,
+    "displayname": " "
+  },
+
+  "disabled_slot": {
+    "material": "GRAY_STAINED_GLASS_PANE",
+    "custom_model_data": 0,
+    "displayname": " "
+  },
+
+  "border": {
+    "enabled": true,
+    "material": "GRAY_STAINED_GLASS_PANE",
+    "custom_model_data": 0,
+    "displayname": " "
+  },
+
+  "fill": {
+    "enabled": false,
+    "material": "BLACK_STAINED_GLASS_PANE",
+    "custom_model_data": 0,
+    "displayname": " "
+  }
+}

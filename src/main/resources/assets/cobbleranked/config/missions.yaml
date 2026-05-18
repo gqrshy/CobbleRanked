@@ -1,0 +1,139 @@
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+#  CobbleRanked v2 - Missions Configuration
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+#
+# Daily and weekly missions (quests) that reward players for ranked battles.
+# Missions reset automatically based on configured times.
+#
+# Trigger types:
+#   WIN        - Win N matches
+#   PLAY       - Play N matches (win or lose)
+#   STREAK     - Achieve N consecutive wins
+#   USE_TYPE   - Win with Pokemon of specific type(s)
+#   FORMAT     - Win in specific format (SINGLES/DOUBLES/TRIPLES)
+#   DEFEAT     - Defeat N opposing Pokemon total
+#   GENERATION - Win using Pokemon from specific generation(s)
+#   EVOLUTION  - Win using Pokemon at specific evolution stage (FIRST/MIDDLE/FINAL/SINGLE)
+#
+# Per-trigger extra fields:
+#   USE_TYPE   → types: [FIRE, WATER, ...]
+#   FORMAT     → format: "SINGLES" or "DOUBLES" or "TRIPLES"
+#   DEFEAT     → minDefeated: 5
+#   GENERATION → generations: [1, 2, ...]
+#   EVOLUTION  → evolution: "FINAL"
+#   PLAY       → requireWin: true  (to count only wins)
+#
+# Placeholders for rewards:
+#   {player}      - Player's username
+#   {uuid}        - Player's UUID
+#
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  GENERAL SETTINGS
+# ─────────────────────────────────────────────────────────────────────────────
+# Master toggle for the missions system
+enabled: false
+
+# When daily missions reset (HH:mm in 24-hour format)
+# Note: timezone is now configured globally in config.yaml
+dailyResetTime: "00:00"
+
+# When weekly missions reset
+weeklyResetDay: "MONDAY"             # MONDAY, TUESDAY, etc.
+weeklyResetTime: "00:00"
+
+# Automatically claim rewards when mission is completed
+autoClaim: false
+
+# Send chat message when player completes a mission
+announceCompletion: false
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  DAILY MISSIONS
+# ─────────────────────────────────────────────────────────────────────────────
+# Reset every day at dailyResetTime.
+# Each mission is a numbered entry with a title, trigger, and rewards.
+#
+daily:
+  1:
+    title: "Win 1 Ranked Match"
+    trigger: WIN
+    required: 1
+    rewards:
+      - "give {player} minecraft:diamond 1"
+
+  2:
+    title: "Win 3 Ranked Matches"
+    trigger: WIN
+    required: 3
+    rewards:
+      - "give {player} minecraft:diamond 3"
+
+  3:
+    title: "Play 3 Ranked Matches"
+    trigger: PLAY
+    required: 3
+    rewards:
+      - "give {player} cobblemon:poke_ball 5"
+
+  4:
+    title: "Win a Singles Match"
+    trigger: FORMAT
+    format: "SINGLES"
+    required: 1
+    rewards:
+      - "give {player} minecraft:gold_ingot 2"
+
+  5:
+    title: "Win a Doubles Match"
+    trigger: FORMAT
+    format: "DOUBLES"
+    required: 1
+    rewards:
+      - "give {player} minecraft:gold_ingot 2"
+
+  6:
+    title: "Win with Fire-type"
+    trigger: USE_TYPE
+    types: [FIRE]
+    required: 1
+    rewards:
+      - "give {player} minecraft:blaze_rod 3"
+
+  7:
+    title: "Win with Water-type"
+    trigger: USE_TYPE
+    types: [WATER]
+    required: 1
+    rewards:
+      - "give {player} minecraft:prismarine_shard 5"
+
+  8:
+    title: "Defeat 5 Pokemon"
+    trigger: DEFEAT
+    minDefeated: 5
+    required: 5
+    rewards:
+      - "give {player} cobblemon:rare_candy 1"
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  WEEKLY MISSIONS
+# ─────────────────────────────────────────────────────────────────────────────
+# Reset every week on weeklyResetDay at weeklyResetTime.
+# Typically harder with better rewards.
+#
+weekly:
+  1:
+    title: "Win 10 Ranked Matches"
+    trigger: WIN
+    required: 10
+    rewards:
+      - "give {player} minecraft:diamond_block 1"
+
+  2:
+    title: "Achieve 5 Win Streak"
+    trigger: STREAK
+    required: 5
+    rewards:
+      - "give {player} cobblemon:master_ball 1"

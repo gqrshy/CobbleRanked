@@ -1,0 +1,33 @@
+# Rating system configuration (POKEMON_SHOWDOWN or GLICKO2)
+ratingSystem: POKEMON_SHOWDOWN
+
+startingElo: 1000
+floorElo: 1000
+
+pokemonShowdown:
+  kFactorBands:
+    - { maxElo: 1500, kFactor: 48 }
+    - { maxElo: 1700, kFactor: 36 }
+    - { maxElo: 2000, kFactor: 24 }
+    - { maxElo: 2500, kFactor: 18 }
+    - { maxElo: 999999, kFactor: 12 }
+  streakBonus:
+    enabled: true
+    threshold3Wins: 3
+    threshold5Wins: 5
+
+glicko2:
+  startingRD: 150.0
+  startingVolatility: 0.06
+  systemConstant: 0.5
+  rdDecayDays: 30
+  maxRatingChange: 100
+
+# Rank tiers (cosmetic badges based on Elo)
+rankTiers:
+  - { name: "POKEBALL", displayName: "Poke Ball", minElo: 0 }
+  - { name: "GREATBALL", displayName: "Great Ball", minElo: 1300 }
+  - { name: "ULTRABALL", displayName: "Ultra Ball", minElo: 1500 }
+  - { name: "MASTERBALL", displayName: "Master Ball", minElo: 1700 }
+  - { name: "BEASTBALL", displayName: "Beast Ball", minElo: 1900 }
+  - { name: "CHERISH", displayName: "Cherish Ball", minElo: 2100 }

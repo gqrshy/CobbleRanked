@@ -1,0 +1,102 @@
+package com.gashi.cobbleranked.feature.arena
+
+import com.gashi.cobbleranked.CobbleRankedMod
+import com.gashi.cobbleranked.ServiceLocator
+import net.minecraft.registry.RegistryKey
+import net.minecraft.registry.RegistryKeys
+import net.minecraft.server.network.ServerPlayerEntity
+import net.minecraft.util.Identifier
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Manages player positions for teleportation after battles.
+ */
+object PositionService {
+    private val positions = ConcurrentHashMap<UUID, SavedPosition>()
+    private const val TTL_MS = 3600_000L // 1 hour
+
+    data class SavedPosition(
+        val x: Double,
+        val y: Double,
+        val z: Double,
+        val yaw: Float,
+        val pitch: Float,
+        val worldId: String,
+        val timestamp: Long = System.currentTimeMillis()
+    )
+
+    /**
+     * Save player's current position.
+     */
+    fun save(player: ServerPlayerEntity) {
+        positions[player.uuid] = SavedPosition(
+            x = player.x,
+            y = player.y,
+            z = player.z,
+            yaw = player.yaw,
+            pitch = player.pitch,
+            worldId = player.world.registryKey.value.toString()
+        )
+    }
+
+    /**
+     * Restore player to their saved position.
+     * Does NOT remove the position - caller must call clear() after successful teleport.
+     */
+    fun restore(player: ServerPlayerEntity): Boolean {
+        val pos = positions[player.uuid] ?: run {
+            CobbleRankedMod.logger.warn("[PositionService] No saved position for player ${player.uuid}")
+            return false
+        }
+
+        val server = ServiceLocator.server ?: run {
+            CobbleRankedMod.logger.error("[PositionService] Server is null, cannot restore position for ${player.uuid}")
+            return false
+        }
+
+        val worldId = Identifier.of(pos.worldId) ?: run {
+            CobbleRankedMod.logger.error("[PositionService] Invalid world ID: ${pos.worldId} for player ${player.uuid}")
+            return false
+        }
+        val worldKey = RegistryKey.of(RegistryKeys.WORLD, worldId)
+        val world = server.getWorld(worldKey) ?: run {
+            CobbleRankedMod.logger.error("[PositionService] World not found: $worldId for player ${player.uuid}")
+            return false
+        }
+
+        CobbleRankedMod.logger.info("[PositionService] Restoring ${player.uuid} to $worldId at (${pos.x}, ${pos.y}, ${pos.z})")
+        // Teleport on main thread - position removed AFTER successful teleport by caller
+        server.execute {
+            try {
+                player.teleport(world, pos.x, pos.y, pos.z, setOf(), pos.yaw, pos.pitch)
+                CobbleRankedMod.logger.info("[PositionService] Successfully teleported ${player.uuid} to $worldId")
+            } catch (e: Exception) {
+                CobbleRankedMod.logger.error("Failed to teleport player ${player.uuid}: ${e.message}", e)
+            }
+        }
+        return true
+    }
+
+    /**
+     * Get saved position without removing.
+     */
+    fun get(uuid: UUID): SavedPosition? = positions[uuid]
+
+    /**
+     * Clear saved position.
+     */
+    fun clear(uuid: UUID) {
+        positions.remove(uuid)
+    }
+
+    /**
+     * Clear expired entries.
+     */
+    fun cleanupExpired() {
+        val now = System.currentTimeMillis()
+        positions.entries.removeIf { now - it.value.timestamp > TTL_MS }
+    }
+
+    fun clearAll() = positions.clear()
+}

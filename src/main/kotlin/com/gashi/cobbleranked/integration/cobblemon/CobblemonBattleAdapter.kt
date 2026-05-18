@@ -1,0 +1,201 @@
+package com.gashi.cobbleranked.integration.cobblemon
+
+import com.cobblemon.mod.common.api.battles.model.PokemonBattle
+import com.cobblemon.mod.common.api.storage.party.PartyStore
+import com.cobblemon.mod.common.api.storage.party.PlayerPartyStore
+import com.cobblemon.mod.common.battles.BattleBuilder
+import com.cobblemon.mod.common.battles.BattleFormat
+import com.cobblemon.mod.common.battles.BattleRegistry
+import com.cobblemon.mod.common.battles.BattleStartResult
+import com.cobblemon.mod.common.battles.ErroredBattleStart
+import com.cobblemon.mod.common.battles.SuccessfulBattleStart
+import com.cobblemon.mod.common.battles.pokemon.BattlePokemon
+import com.cobblemon.mod.common.pokemon.Pokemon
+import com.gashi.cobbleranked.core.model.BattleFormat as CRBattleFormat
+import com.gashi.cobbleranked.util.AsyncExecutor
+import net.minecraft.server.network.ServerPlayerEntity
+import org.slf4j.LoggerFactory
+import java.util.UUID
+
+/**
+ * Adapter for Cobblemon battle system integration.
+ */
+class CobblemonBattleAdapter {
+
+    private val logger = LoggerFactory.getLogger("CobbleRanked-BattleAdapter")
+
+    /**
+     * Start a battle on the main server thread.
+     * Required for thread safety - Cobblemon expects battle operations on the main thread.
+     */
+    fun startBattleOnMainThread(
+        player1: ServerPlayerEntity,
+        player2: ServerPlayerEntity,
+        team1: List<Pokemon>,
+        team2: List<Pokemon>,
+        format: CRBattleFormat,
+        levelCap: Int? = null
+    ): UUID? {
+        return AsyncExecutor.awaitOnMainThread {
+            // Pre-check: ensure neither player is already in battle
+            if (isInBattle(player1)) {
+                logger.warn("[BattleAdapter] Player ${player1.name.string} is already in battle, cannot start new battle")
+                return@awaitOnMainThread null
+            }
+            if (isInBattle(player2)) {
+                logger.warn("[BattleAdapter] Player ${player2.name.string} is already in battle, cannot start new battle")
+                return@awaitOnMainThread null
+            }
+            startBattle(player1, player2, team1, team2, format, levelCap)
+        }
+    }
+
+    /**
+     * Start a PvP battle between two players with their selected teams.
+     */
+    fun startBattle(
+        player1: ServerPlayerEntity,
+        player2: ServerPlayerEntity,
+        team1: List<Pokemon>,
+        team2: List<Pokemon>,
+        format: CRBattleFormat,
+        levelCap: Int? = null
+    ): UUID? {
+        val battleFormat = when (format) {
+            CRBattleFormat.SINGLES -> BattleFormat.GEN_9_SINGLES
+            CRBattleFormat.DOUBLES -> BattleFormat.GEN_9_DOUBLES
+            CRBattleFormat.TRIPLES -> BattleFormat.GEN_9_TRIPLES
+            CRBattleFormat.RANDOM_SINGLES -> BattleFormat.GEN_9_SINGLES
+            CRBattleFormat.RANDOM_DOUBLES -> BattleFormat.GEN_9_DOUBLES
+            CRBattleFormat.RANDOM_TRIPLES -> BattleFormat.GEN_9_TRIPLES
+        }
+
+        // Validate teams not empty
+        if (team1.isEmpty()) {
+            logger.error("[BattleAdapter] Cannot start battle: Player1 ${player1.name.string} has no Pokemon selected")
+            return null
+        }
+        if (team2.isEmpty()) {
+            logger.error("[BattleAdapter] Cannot start battle: Player2 ${player2.name.string} has no Pokemon selected")
+            return null
+        }
+
+        // Log fainted Pokemon warnings
+        val team1Fainted = team1.filter { it.isFainted() }
+        val team2Fainted = team2.filter { it.isFainted() }
+        if (team1Fainted.isNotEmpty()) {
+            logger.warn("[BattleAdapter] Player1 ${player1.name.string} has ${team1Fainted.size} fainted Pokemon: ${team1Fainted.map { it.species.name }}")
+        }
+        if (team2Fainted.isNotEmpty()) {
+            logger.warn("[BattleAdapter] Player2 ${player2.name.string} has ${team2Fainted.size} fainted Pokemon: ${team2Fainted.map { it.species.name }}")
+        }
+
+        // Log battle details
+        logger.info("[BattleAdapter] Starting battle: ${player1.name.string} vs ${player2.name.string}")
+        logger.info("[BattleAdapter] Team1 (${team1.size}): ${team1.map { "${it.species.name} Lv${it.level} HP:${it.currentHealth}/${it.maxHealth}" }}")
+        logger.info("[BattleAdapter] Team2 (${team2.size}): ${team2.map { "${it.species.name} Lv${it.level} HP:${it.currentHealth}/${it.maxHealth}" }}")
+        logger.info("[BattleAdapter] Format: ${format.name}, LevelCap: ${levelCap ?: "none"}")
+
+        // Track battle party stores for adding to battle
+        val battlePartyStores = mutableListOf<PlayerPartyStore>()
+
+        val result = BattleBuilder.pvp1v1(
+            player1 = player1,
+            player2 = player2,
+            leadingPokemonPlayer1 = null,
+            leadingPokemonPlayer2 = null,
+            battleFormat = battleFormat,
+            cloneParties = false,
+            healFirst = true,
+            partyAccessor = { player ->
+                val selectedTeam = when (player.uuid) {
+                    player1.uuid -> team1
+                    player2.uuid -> team2
+                    else -> emptyList()
+                }
+                val tempStore = PlayerPartyStore(player.uuid)
+                selectedTeam.forEachIndexed { index, pokemon ->
+                    try {
+                        val clonedPokemon = pokemon.clone()
+                        clonedPokemon.storeCoordinates.set(null)
+                        if (levelCap != null && levelCap > 0) {
+                            clonedPokemon.level = levelCap
+                        }
+                        clonedPokemon.heal()
+                        // Fallback: other mods can cancel PokemonHealedEvent leaving HP at 0
+                        if (clonedPokemon.currentHealth <= 0) {
+                            clonedPokemon.currentHealth = clonedPokemon.maxHealth
+                        }
+                        tempStore.set(index, clonedPokemon)
+                    } catch (e: Exception) {
+                        logger.error("[BattleAdapter] Failed to clone Pokemon ${pokemon.species.name}: ${e.message}")
+                        // Skip slot — using the original Pokemon would let the battle modify the player's real party
+                    }
+                }
+                battlePartyStores.add(tempStore)
+                tempStore as PartyStore
+            }
+        )
+
+        return when (result) {
+            is SuccessfulBattleStart -> {
+                // Add temp stores to battle party stores
+                battlePartyStores.forEach { tempStore ->
+                    result.battle.battlePartyStores.add(tempStore)
+                }
+                logger.info("[BattleAdapter] Battle started successfully: ${result.battle.battleId}")
+                logger.info("[BattleAdapter] Added ${battlePartyStores.size} temp stores to battlePartyStores")
+                result.battle.battleId
+            }
+            is ErroredBattleStart -> {
+                logger.error("[BattleAdapter] Battle start FAILED!")
+                result.generalErrors.forEach { err ->
+                    logger.error("[BattleAdapter] General error: ${err.javaClass.simpleName} - ${err.getMessageFor(player1).string}")
+                }
+                result.participantErrors.forEach { (actor, errors) ->
+                    logger.error("[BattleAdapter] Participant '${actor.getName().string}' errors:")
+                    actor.pokemonList.forEachIndexed { idx, bp ->
+                        logger.error("[BattleAdapter]   Pokemon[$idx]: ${bp.effectedPokemon.species.name} Lv${bp.effectedPokemon.level} HP:${bp.health}/${bp.maxHealth}")
+                    }
+                    if (actor.pokemonList.isEmpty()) {
+                        logger.error("[BattleAdapter]   (pokemonList is EMPTY)")
+                    }
+                    errors.forEach { err ->
+                        logger.error("[BattleAdapter]   Error: ${err.javaClass.simpleName} - ${err.getMessageFor(player1).string}")
+                    }
+                }
+                null
+            }
+            else -> {
+                logger.error("[BattleAdapter] Battle start failed with unexpected result: ${result.javaClass.simpleName}")
+                logger.error("[BattleAdapter] Result details: $result")
+                null
+            }
+        }
+    }
+
+    fun getBattle(battleId: UUID): PokemonBattle? = BattleRegistry.getBattle(battleId)
+
+    fun getBattleByPlayer(player: ServerPlayerEntity): PokemonBattle? {
+        return BattleRegistry.getBattleByParticipatingPlayer(player)
+    }
+
+    fun isInBattle(player: ServerPlayerEntity): Boolean =
+        getBattleByPlayer(player) != null
+
+    /**
+     * Force-end any existing battle for a player.
+     * Used before starting a new battle to prevent duplicate battle errors.
+     */
+    fun endExistingBattle(player: ServerPlayerEntity): Boolean {
+        val existingBattle = getBattleByPlayer(player) ?: return false
+        return try {
+            logger.warn("[BattleAdapter] Force-ending existing battle ${existingBattle.battleId} for player ${player.name.string} before starting new battle")
+            BattleRegistry.closeBattle(existingBattle)
+            true
+        } catch (e: Exception) {
+            logger.error("[BattleAdapter] Failed to end existing battle for player ${player.name.string}: ${e.message}", e)
+            false
+        }
+    }
+}

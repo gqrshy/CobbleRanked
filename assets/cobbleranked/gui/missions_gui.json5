@@ -1,0 +1,76 @@
+{
+  // Missions GUI Configuration
+  "title": "missions_gui_title",
+  "rows": 6,
+
+  "daily_header_slot": 5,
+  "daily_header": {
+    "material": "cobblemon:sun_stone",
+    "custom_model_data": 0,
+    "displayname": "missions_daily_header"
+  },
+  "daily_mission_slots": [11, 12, 13, 14, 15, 16, 17],
+
+  "weekly_header_slot": 23,
+  "weekly_header": {
+    "material": "cobblemon:nugget",
+    "custom_model_data": 0,
+    "displayname": "missions_weekly_header"
+  },
+  "weekly_mission_slots": [
+    29, 30, 31, 32, 33, 34, 35,
+    38, 39, 40, 41, 42, 43, 44
+  ],
+
+  "mission_status": {
+    "pending": {
+      "material": "PAPER",
+      "custom_model_data": 0,
+      "displayname": "missions_status_pending"
+    },
+    "completed": {
+      "material": "EMERALD",
+      "custom_model_data": 0,
+      "displayname": "missions_status_completed"
+    },
+    "claimed": {
+      "material": "LIME_DYE",
+      "custom_model_data": 0,
+      "displayname": "missions_status_claimed"
+    }
+  },
+
+  "buttons": {
+    "back": {
+      "slot": 50,
+      "material": "ARROW",
+      "custom_model_data": 0,
+      "displayname": "missions_back_button"
+    },
+    "info": {
+      "slot": 54,
+      "material": "BOOK",
+      "custom_model_data": 0,
+      "displayname": "missions_info_title"
+    },
+    "disabled": {
+      "material": "BARRIER",
+      "custom_model_data": 0,
+      "displayname": "missions_disabled_title"
+    }
+  },
+
+  "border": {
+    "enabled": true,
+    "material": "GRAY_STAINED_GLASS_PANE",
+    "custom_model_data": 0,
+    "displayname": " "
+  },
+
+  "fill": {
+    "enabled": false,
+    "material": "BLACK_STAINED_GLASS_PANE",
+    "custom_model_data": 0,
+    "displayname": " "
+  }
+}

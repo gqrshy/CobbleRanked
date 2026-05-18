@@ -1,0 +1,8 @@
+# Global matchmaking settings (format-specific settings are in season_presets/)
+
+recentOpponentAvoidance:
+  enabled: true
+  avoidCount: 3
+  expirationSeconds: 300
+  relaxAfterSeconds: 120
+  minimumQueueSize: 4

@@ -1,0 +1,58 @@
+package com.gashi.cobbleranked.infrastructure.database.sql
+
+import com.gashi.cobbleranked.CobbleRankedMod
+import com.gashi.cobbleranked.infrastructure.config.model.MysqlConfig
+import com.gashi.cobbleranked.infrastructure.database.DatabaseType
+import com.gashi.shaded.hikari.HikariConfig
+import com.gashi.shaded.hikari.HikariDataSource
+import java.sql.DriverManager
+import javax.sql.DataSource
+
+class MySqlDatabase(private val config: MysqlConfig) : SqlDatabase() {
+
+    private var hikariDataSource: HikariDataSource? = null
+
+    private fun ensureDatabaseExists() {
+        val url = "jdbc:mysql://${config.host}:${config.port}/?useSSL=false&allowPublicKeyRetrieval=true"
+
+        try {
+            DriverManager.getConnection(url, config.username, config.password).use { conn ->
+                conn.createStatement().use { stmt ->
+                    stmt.executeUpdate("CREATE DATABASE IF NOT EXISTS `${config.database}`")
+                    CobbleRankedMod.logger.info("Ensured database '${config.database}' exists")
+                }
+            }
+        } catch (e: Exception) {
+            CobbleRankedMod.logger.error("Failed to create database '${config.database}'", e)
+            throw e
+        }
+    }
+
+    override val dataSource: DataSource by lazy {
+        ensureDatabaseExists()
+        HikariDataSource(HikariConfig().apply {
+            jdbcUrl = "jdbc:mysql://${config.host}:${config.port}/${config.database}?useSSL=false&allowPublicKeyRetrieval=true"
+            username = config.username
+            password = config.password
+            maximumPoolSize = config.pool.maxSize
+            minimumIdle = config.pool.minIdle
+        }).also { hikariDataSource = it }
+    }
+
+    override val dialect: SqlDialect = MySqlDialect
+
+    override suspend fun initialize() {
+        withConnection { conn ->
+            SchemaInitializer.initialize(conn, dialect)
+        }
+    }
+
+    override suspend fun isConnected(): Boolean =
+        runCatching { withConnection { it.isValid(5) } }.getOrDefault(false)
+
+    override fun getDatabaseType() = DatabaseType.MYSQL
+
+    override fun close() {
+        (dataSource as? HikariDataSource)?.close()
+    }
+}

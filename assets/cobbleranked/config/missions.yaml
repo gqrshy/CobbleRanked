@@ -1,0 +1,181 @@
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+#  CobbleRanked Reloaded v2.0 - Missions Configuration
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+#
+# Daily and weekly missions (quests) that reward players for ranked battles.
+# Missions reset automatically based on configured times.
+#
+# Available mission types:
+#   WIN_COUNT           - Win N matches
+#   MATCH_COUNT         - Play N matches (win or lose)
+#   WIN_STREAK          - Achieve N win streak
+#   FORMAT_PARTICIPATION - Win in specific format (SINGLES/DOUBLES/TRIPLES)
+#   POKEMON_TYPE_USAGE  - Win with Pokemon of specific type(s)
+#   POKEMON_DEFEATED    - Defeat N opposing Pokemon total
+#
+# Placeholders for rewards:
+#   {player}      - Player's username
+#   {uuid}        - Player's UUID
+#
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  GENERAL SETTINGS
+# ─────────────────────────────────────────────────────────────────────────────
+# Master toggle for the missions system
+enabled: false
+
+# When daily missions reset (HH:mm in 24-hour format)
+dailyResetTime: "00:00"
+dailyResetTimezone: "UTC"
+
+# When weekly missions reset
+weeklyResetDay: "MONDAY"             # MONDAY, TUESDAY, etc.
+weeklyResetTime: "00:00"
+weeklyResetTimezone: "UTC"
+
+# Automatically claim rewards when mission is completed
+autoClaim: false
+
+# Send chat message when player completes a mission
+announceCompletion: false
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  DAILY MISSIONS
+# ─────────────────────────────────────────────────────────────────────────────
+# Reset every day at dailyResetTime.
+#
+# Mission structure:
+#   id          - Unique identifier (no spaces)
+#   type        - Mission type (see list above)
+#   targetValue - How many times to complete the objective
+#   displayName - Shown in GUI
+#   description - List of description lines
+#   rewards     - Commands to run when claimed
+#   parameters  - Type-specific settings (see examples below)
+#
+dailyMissions:
+  # ── Win Count Missions ──
+  - id: "daily_win_1"
+    type: "WIN_COUNT"
+    targetValue: 1
+    displayName: "Win 1 Ranked Match"
+    description:
+      - "Win 1 ranked match today"
+    rewards:
+      - "give {player} minecraft:diamond 1"
+    parameters: {}
+
+  - id: "daily_win_3"
+    type: "WIN_COUNT"
+    targetValue: 3
+    displayName: "Win 3 Ranked Matches"
+    description:
+      - "Win 3 ranked matches today"
+    rewards:
+      - "give {player} minecraft:diamond 3"
+    parameters: {}
+
+  # ── Match Count Mission ──
+  - id: "daily_match_3"
+    type: "MATCH_COUNT"
+    targetValue: 3
+    displayName: "Play 3 Ranked Matches"
+    description:
+      - "Play 3 ranked matches today"
+    rewards:
+      - "give {player} cobblemon:poke_ball 5"
+    parameters: {}
+
+  # ── Format Participation Missions ──
+  # Parameters: format (SINGLES, DOUBLES, TRIPLES)
+  - id: "daily_singles"
+    type: "FORMAT_PARTICIPATION"
+    targetValue: 1
+    displayName: "Win a Singles Match"
+    description:
+      - "Win a match in Singles format"
+    rewards:
+      - "give {player} minecraft:gold_ingot 2"
+    parameters:
+      format: "SINGLES"
+
+  - id: "daily_doubles"
+    type: "FORMAT_PARTICIPATION"
+    targetValue: 1
+    displayName: "Win a Doubles Match"
+    description:
+      - "Win a match in Doubles format"
+    rewards:
+      - "give {player} minecraft:gold_ingot 2"
+    parameters:
+      format: "DOUBLES"
+
+  # ── Pokemon Type Usage Missions ──
+  # Parameters: pokemonTypes (list of types: FIRE, WATER, GRASS, etc.)
+  - id: "daily_fire_type"
+    type: "POKEMON_TYPE_USAGE"
+    targetValue: 1
+    displayName: "Win with Fire-type"
+    description:
+      - "Win a match with a Fire-type Pokemon"
+    rewards:
+      - "give {player} minecraft:blaze_rod 3"
+    parameters:
+      pokemonTypes:
+        - "FIRE"
+
+  - id: "daily_water_type"
+    type: "POKEMON_TYPE_USAGE"
+    targetValue: 1
+    displayName: "Win with Water-type"
+    description:
+      - "Win a match with a Water-type Pokemon"
+    rewards:
+      - "give {player} minecraft:prismarine_shard 5"
+    parameters:
+      pokemonTypes:
+        - "WATER"
+
+  # ── Pokemon Defeated Mission ──
+  # Parameters: minDefeated (minimum Pokemon to defeat)
+  - id: "daily_defeat_5"
+    type: "POKEMON_DEFEATED"
+    targetValue: 5
+    displayName: "Defeat 5 Pokemon"
+    description:
+      - "Defeat 5 opposing Pokemon in battles"
+    rewards:
+      - "give {player} cobblemon:rare_candy 1"
+    parameters:
+      minDefeated: 5
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  WEEKLY MISSIONS
+# ─────────────────────────────────────────────────────────────────────────────
+# Reset every week on weeklyResetDay at weeklyResetTime.
+# Same structure as daily missions, but typically harder with better rewards.
+#
+weeklyMissions:
+  # ── Win Count Mission ──
+  - id: "weekly_win_10"
+    type: "WIN_COUNT"
+    targetValue: 10
+    displayName: "Win 10 Ranked Matches"
+    description:
+      - "Win 10 ranked matches this week"
+    rewards:
+      - "give {player} minecraft:diamond_block 1"
+    parameters: {}
+
+  # ── Win Streak Mission ──
+  # Note: Must achieve streak, not cumulative
+  - id: "weekly_streak_5"
+    type: "WIN_STREAK"
+    targetValue: 5
+    displayName: "Achieve 5 Win Streak"
+    description:
+      - "Achieve a 5 win streak this week"
+    rewards:
+      - "give {player} cobblemon:master_ball 1"
+    parameters: {}

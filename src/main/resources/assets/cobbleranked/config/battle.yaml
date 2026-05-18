@@ -1,0 +1,60 @@
+# Battle configuration (format-specific rules are in season_presets/)
+
+# Timer settings for battle phases
+timers:
+  teamSelectionSeconds: 60
+  leadSelectionSeconds: 30
+  matchReadySeconds: 17
+  countdownSeconds: 5
+  battleTimeWarningSeconds: [300, 60, 30]
+
+# Cooldowns between battles
+cooldowns:
+  matchCooldownSeconds: 10
+  queueJoinCooldownSeconds: 3
+
+# Competitive battle settings
+competitive:
+  fleePenalty:
+    enabled: true
+    tiers:
+      - { minFlees: 1, maxFlees: 5, penaltyMinutes: 5 }
+      - { minFlees: 6, maxFlees: 10, penaltyMinutes: 15 }
+      - { minFlees: 11, maxFlees: 999, penaltyMinutes: 30 }
+  fleeDecay:
+    enabled: true
+    decayRate: 1
+    decayIntervalHours: 24
+  pendingMatchTimeoutMinutes: 5
+
+# Daily limits (prevents Elo farming)
+# Note: timezone is now configured globally in config.yaml
+dailyLimits:
+  eloGainLimit: 200
+
+# Battle reward commands (rewards.yaml is used for season rewards)
+rewards:
+  victoryCommands:
+    - "cobblemon give {player} exp_candy_m 1"
+    - "cobblemon give {player} rare_candy 1"
+  defeatCommands:
+    - "cobblemon give {player} exp_candy_s 1"
+
+# Announcement settings
+announcements:
+  broadcastMatchStart: true
+  broadcastMatchResult: true
+  showActionbarWhileQueued: true
+  queueJoin:
+    enabled: false
+    showPlayerName: true
+    showFormat: true
+    showQueueCount: true
+    showTier: false
+    showElo: false
+
+# GUI behavior settings (layout is in gui/*.json5 files)
+gui:
+  statsRefreshCooldownMs: 5000
+  leaderboardPageSize: 25
+  blacklistPageSize: 45

@@ -1,0 +1,59 @@
+{
+  // Casual Battle GUI Configuration
+  "title": "casual_gui_title",
+  "rows": 6,
+  "player_info_slot": 5,
+  "format_slots": [21, 23, 25],
+
+  // Format button materials and custom model data
+  "format_buttons": {
+    "singles": {
+      "material": "WOODEN_SWORD",
+      "custom_model_data": 0
+    },
+    "doubles": {
+      "material": "STONE_SWORD",
+      "custom_model_data": 0
+    },
+    "triples": {
+      "material": "IRON_SWORD",
+      "custom_model_data": 0
+    },
+    // When player is in this queue (ready to leave)
+    "in_queue": {
+      "material": "DIAMOND_SWORD",
+      "custom_model_data": 0
+    },
+    // When player is in another queue (blocked)
+    "in_other_queue": {
+      "material": "BARRIER",
+      "custom_model_data": 0
+    }
+  },
+
+  "missions": {
+    "slot": 41,
+    "material": "BOOK",
+    "custom_model_data": 0,
+    "displayname": "casual_missions_enabled",
+    "lore": [
+      "casual_missions_desc",
+      "",
+      "casual_missions_click"
+    ]
+  },
+
+  "border": {
+    "enabled": true,
+    "material": "LIME_STAINED_GLASS_PANE",
+    "custom_model_data": 0,
+    "displayname": " "
+  },
+
+  "fill": {
+    "enabled": false,
+    "material": "BLACK_STAINED_GLASS_PANE",
+    "custom_model_data": 0,
+    "displayname": " "
+  }
+}

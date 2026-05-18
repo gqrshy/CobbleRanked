@@ -1,0 +1,69 @@
+{
+  // Ranked Battle GUI Configuration
+  "title": "ranked_gui_title",
+  "rows": 6,
+  "player_info_slot": 5,
+  "player_info_display": {
+    "slot": 5,
+    "material": "PLAYER_HEAD",
+    "custom_model_data": 0,
+    "displayname": "player_info_title"
+  },
+  "format_slots": [21, 23, 25],
+
+  "format_buttons": {
+    "singles": {
+      "slot": 21,
+      "material": "minecraft:iron_sword",
+      "custom_model_data": 0,
+      "displayname": "ranked_gui_format_title"
+    },
+    "doubles": {
+      "slot": 23,
+      "material": "minecraft:diamond_sword",
+      "custom_model_data": 0,
+      "displayname": "ranked_gui_format_title"
+    },
+    "triples": {
+      "slot": 25,
+      "material": "minecraft:netherite_sword",
+      "custom_model_data": 0,
+      "displayname": "ranked_gui_format_title"
+    }
+  },
+
+  "buttons": {
+    "blacklist": {
+      "slot": 38,
+      "material": "cobblemon:poke_ball",
+      "custom_model_data": 0,
+      "displayname": "ranked_gui_blacklist_button"
+    },
+    "leaderboard": {
+      "slot": 41,
+      "material": "COMPASS",
+      "custom_model_data": 0,
+      "displayname": "ranked_gui_leaderboard_button"
+    },
+    "rewards": {
+      "slot": 44,
+      "material": "cobblemon:gilded_chest",
+      "custom_model_data": 0,
+      "displayname": "ranked_gui_rewards_button"
+    }
+  },
+
+  "border": {
+    "enabled": true,
+    "material": "GRAY_STAINED_GLASS_PANE",
+    "custom_model_data": 0,
+    "displayname": " "
+  },
+
+  "fill": {
+    "enabled": false,
+    "material": "BLACK_STAINED_GLASS_PANE",
+    "custom_model_data": 0,
+    "displayname": " "
+  }
+}

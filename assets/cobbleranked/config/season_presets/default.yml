@@ -1,0 +1,97 @@
+# Default season preset
+# Documentation: https://www.gashistudios.site/docs/cobbleranked/configuration/config#format-settings-season-presets
+
+name: "Default"
+
+singles:
+  enabled: true
+  teamSize: 3
+  selectCount: 3
+  levelCap: 100
+  turnTimer: 90
+  matchDuration: 15
+  megaEvolution: true
+  zMoves: true
+  dynamax: false
+  terastallize: false
+  speciesClause: true
+  itemClause: 1
+  ohkoClause: true
+  evasionClause: true
+  endlessBattleClause: true
+  restrictedCount: 1
+
+  blacklist:
+    pokemon:
+      - "Koraidon"
+      - "Miraidon"
+    moves:
+      - "sheercold"
+      - "doubleteam"
+    abilities:
+      - "moody"
+    heldItems:
+      - "cobblemon:focus_sash"
+    inventoryItems:
+      - "#cobblemon:potions"
+    consumables:
+      blockAllHealingItems: true
+      blockedHealingItems:
+        - "cobblemon:potion"
+        - "cobblemon:super_potion"
+      blockStatusHealingItems: true
+      blockedStatusItems:
+        - "cobblemon:antidote"
+      blockRevivalItems: true
+      blockedRevivalItems:
+        - "cobblemon:revive"
+
+doubles:
+  enabled: true
+  teamSize: 4
+  selectCount: 4
+  levelCap: 50
+  turnTimer: 120
+  matchDuration: 20
+  megaEvolution: false
+  zMoves: false
+  dynamax: false
+  terastallize: true
+  speciesClause: true
+  itemClause: 1
+  ohkoClause: true
+  evasionClause: true
+  endlessBattleClause: true
+  restrictedCount: 2
+
+  blacklist:
+    pokemon:
+      - "Koraidon"
+      - "Miraidon"
+    moves:
+      - "sheercold"
+      - "doubleteam"
+    abilities:
+      - "moody"
+    heldItems:
+      - "cobblemon:focus_sash"
+    labels:
+      - "restricted"
+      - "mythical"
+    labelLimits:
+      "legendary": 2
+    inventoryItems:
+      - "#cobblemon:potions"
+    consumables:
+      blockAllHealingItems: true
+      blockedHealingItems:
+        - "cobblemon:potion"
+      blockStatusHealingItems: true
+      blockedStatusItems:
+        - "cobblemon:antidote"
+      blockRevivalItems: true
+      blockedRevivalItems:
+        - "cobblemon:revive"
+
+triples:
+  enabled: false

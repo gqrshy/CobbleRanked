@@ -1,0 +1,137 @@
+package com.gashi.cobbleranked
+
+import com.gashi.cobbleranked.feature.restriction.ActionRestrictionListener
+import com.gashi.cobbleranked.feature.restriction.RestrictionService
+import com.gashi.cobbleranked.infrastructure.config.gui.GuiConfigLoader
+import com.gashi.cobbleranked.infrastructure.network.NetworkRegistry
+import com.gashi.cobbleranked.integration.cobblemon.CobblemonEventListener
+import com.gashi.cobbleranked.integration.fabric.DeathListener
+import com.gashi.cobbleranked.integration.fabric.PlayerConnectionListener
+import com.gashi.cobbleranked.integration.maillib.MailLibIntegration
+import com.gashi.cobbleranked.integration.placeholder.TextPlaceholderApiIntegration
+import com.gashi.cobbleranked.presentation.command.AdminCommand
+import com.gashi.cobbleranked.presentation.command.CasualCommand
+import com.gashi.cobbleranked.presentation.command.RankedCommand
+import kotlinx.coroutines.runBlocking
+import net.fabricmc.api.ModInitializer
+import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents
+import net.fabricmc.loader.api.FabricLoader
+import org.slf4j.LoggerFactory
+import java.util.Locale
+
+object CobbleRankedMod : ModInitializer {
+    const val MOD_ID = "cobbleranked"
+    val logger = LoggerFactory.getLogger(MOD_ID)
+
+    /**
+     * Debug logging that checks config.debug.enabled setting.
+     * Only logs when debug mode is enabled in config.yaml.
+     */
+    fun debug(message: String) {
+        if (ServiceLocator.isInitialized() && ServiceLocator.config.main.debug.enabled) {
+            logger.info("[DEBUG] $message")
+        }
+    }
+
+    /**
+     * Debug logging for matchmaking that checks config.debug.logMatchmaking setting.
+     */
+    fun debugMatchmaking(message: String) {
+        if (ServiceLocator.isInitialized() && ServiceLocator.config.main.debug.logMatchmaking) {
+            logger.info("[MATCHMAKING] $message")
+        }
+    }
+
+    /**
+     * Debug logging for battle events that checks config.debug.logBattleEvents setting.
+     */
+    fun debugBattle(message: String) {
+        if (ServiceLocator.isInitialized() && ServiceLocator.config.main.debug.logBattleEvents) {
+            logger.info("[BATTLE] $message")
+        }
+    }
+
+    /**
+     * Debug logging for GUI interactions that checks config.debug.logGuiInteractions setting.
+     */
+    fun debugGui(message: String) {
+        if (ServiceLocator.isInitialized() && ServiceLocator.config.main.debug.logGuiInteractions) {
+            logger.info("[GUI] $message")
+        }
+    }
+
+    override fun onInitialize() {
+        logger.info("[$MOD_ID] Initializing CobbleRanked v2...")
+
+        NetworkRegistry.register()
+
+        CommandRegistrationCallback.EVENT.register { dispatcher, _, _ ->
+            RankedCommand.register(dispatcher)
+            CasualCommand.register(dispatcher)
+            AdminCommand.register(dispatcher)
+        }
+
+        // Register event listeners
+        CobblemonEventListener.register()
+        ActionRestrictionListener.register()
+        PlayerConnectionListener.register()
+        DeathListener.register()
+
+        ServerLifecycleEvents.SERVER_STARTED.register { server ->
+            logger.info("[$MOD_ID] Server started, initializing services...")
+            runBlocking { ServiceLocator.initialize(server) }
+
+            // Extract default GUI configs
+            GuiConfigLoader.extractAllConfigs()
+
+            TextPlaceholderApiIntegration.register(server)
+            MailLibIntegration.initialize()
+            logger.info("[$MOD_ID] Services initialized")
+            printConfigurationSummary()
+        }
+
+        ServerLifecycleEvents.SERVER_STOPPING.register { _ ->
+            logger.info("[$MOD_ID] Server stopping...")
+            CobblemonEventListener.unregister()
+            RestrictionService.clearAll()
+            ServiceLocator.shutdown()
+        }
+
+        logger.info("[$MOD_ID] Initialization complete")
+    }
+
+    private fun printConfigurationSummary() {
+        val loader = FabricLoader.getInstance()
+
+        // Get mod versions
+        val modVersion = loader.getModContainer(MOD_ID)
+            .map { it.metadata.version.friendlyString }
+            .orElse("Unknown")
+
+        val cobblemonVersion = loader.getModContainer("cobblemon")
+            .map { it.metadata.version.friendlyString }
+            .orElse("Unknown")
+
+        // Get configuration values
+        val config = ServiceLocator.config
+        val mode = if (config.main.crossServer.enabled) "Cross-Server" else "Single-Server"
+        val dbType = config.main.database.type.uppercase(Locale.ROOT)
+        val language = config.main.language
+
+        // Print ASCII art banner and configuration summary
+        logger.info("")
+        logger.info("""   ___      _     _     _        __             _            _ """)
+        logger.info("""  / __\___ | |__ | |__ | | ___  /__\ __ _ _ __ | | _____  __| |""")
+        logger.info(""" / /  / _ \| '_ \| '_ \| |/ _ \/ \/// _` | '_ \| |/ / _ \/ _` |""")
+        logger.info("""/ /__| (_) | |_) | |_) | |  __/ _  \ (_| | | | |   <  __/ (_| |""")
+        logger.info("""\____/\___/|_.__/|_.__/|_|\___\/ \_/\__,_|_| |_|_|\_\___|\__,_|""")
+        logger.info("")
+        logger.info("  Version: $modVersion")
+        logger.info("  Cobblemon: $cobblemonVersion")
+        logger.info("  Mode: $mode")
+        logger.info("  Database: $dbType")
+        logger.info("  Language: $language")
+        logger.info("")
+    }
+}

@@ -1,0 +1,124 @@
+{
+  // Blacklist GUI Configuration
+  "title": "blacklist_gui_title",
+  "rows": 6,
+
+  "content_slots": [
+    11, 12, 13, 14, 15, 16, 17,
+    20, 21, 22, 23, 24, 25, 26,
+    29, 30, 31, 32, 33, 34, 35,
+    38, 39, 40, 41, 42, 43, 44
+  ],
+
+  "category_icons": {
+    "pokemon": {
+      "material": "cobblemon:poke_ball",
+      "custom_model_data": 0,
+      "displayname": "blacklist_category_pokemon"
+    },
+    "moves": {
+      "material": "cobblemon:tm",
+      "custom_model_data": 0,
+      "displayname": "blacklist_category_moves"
+    },
+    "held_items": {
+      "material": "cobblemon:orb",
+      "custom_model_data": 0,
+      "displayname": "blacklist_category_held_items"
+    },
+    "abilities": {
+      "material": "ENCHANTED_BOOK",
+      "custom_model_data": 0,
+      "displayname": "blacklist_category_abilities"
+    },
+    "consumables": {
+      "material": "cobblemon:potion",
+      "custom_model_data": 0,
+      "displayname": "blacklist_category_consumables"
+    }
+  },
+
+  "buttons": {
+    "category_selector": {
+      "slot": 48,
+      "material": "ENDER_EYE",
+      "custom_model_data": 0,
+      "displayname": "blacklist_category_selector"
+    },
+    "prev_page": {
+      "slot": 49,
+      "material": "ARROW",
+      "custom_model_data": 0,
+      "displayname": "gui_prev_page"
+    },
+    "format_toggle": {
+      "slot": 50,
+      "material": "COMPASS",
+      "custom_model_data": 0,
+      "displayname": "blacklist_format_toggle"
+    },
+    "next_page": {
+      "slot": 51,
+      "material": "ARROW",
+      "custom_model_data": 0,
+      "displayname": "gui_next_page"
+    },
+    "sort": {
+      "slot": 52,
+      "material": "HOPPER",
+      "custom_model_data": 0,
+      "displayname": "blacklist_sort"
+    },
+    "back": {
+      "slot": 46,
+      "material": "BARRIER",
+      "custom_model_data": 0,
+      "displayname": "gui_back_button"
+    }
+  },
+
+  "special_items": {
+    "label_limit": {
+      "material": "YELLOW_STAINED_GLASS_PANE",
+      "custom_model_data": 0
+    },
+    "banned_label": {
+      "material": "BARRIER",
+      "custom_model_data": 0
+    },
+    "banned_pokemon_not_found": {
+      "material": "BARRIER",
+      "custom_model_data": 0
+    },
+    "consumables_all_blocked": {
+      "material": "BARRIER",
+      "custom_model_data": 0
+    },
+    "consumables_no_restrictions": {
+      "material": "LIME_CONCRETE",
+      "custom_model_data": 0
+    },
+    "tag_item": {
+      "material": "NAME_TAG",
+      "custom_model_data": 0
+    },
+    "paper_item": {
+      "material": "PAPER",
+      "custom_model_data": 0
+    }
+  },
+
+  "border": {
+    "enabled": true,
+    "material": "GRAY_STAINED_GLASS_PANE",
+    "custom_model_data": 0,
+    "displayname": " "
+  },
+
+  "fill": {
+    "enabled": false,
+    "material": "BLACK_STAINED_GLASS_PANE",
+    "custom_model_data": 0,
+    "displayname": " "
+  }
+}
