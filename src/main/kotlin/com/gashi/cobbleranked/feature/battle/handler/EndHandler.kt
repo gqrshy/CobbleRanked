@@ -20,6 +20,7 @@ import com.gashi.cobbleranked.core.service.DailyEloTracker
 import com.gashi.cobbleranked.core.service.RatingService
 import com.gashi.cobbleranked.feature.arena.PositionService
 import com.gashi.cobbleranked.feature.leaderboard.LeaderboardCache
+import com.gashi.cobbleranked.feature.restriction.RestrictionService
 import com.gashi.cobbleranked.feature.music.MusicService
 import com.gashi.cobbleranked.infrastructure.lang.LangService
 import com.gashi.cobbleranked.presentation.util.SoundUtil
@@ -190,18 +191,34 @@ class EndHandler(
         // (Titles already sent above before delays)
         // Note: Reward commands are saved to Redis and executed on origin server after result display
         if (isCrossServerBattle) {
-            // Publish MATCH_ENDED to trigger player return transfer
-            // If origin server is unknown (Redis key expired), use empty string so
-            // handleMatchEnded skips the transfer and keeps player on battle server
-            val player1Server = crossServerManager?.getPlayerOriginServer(winnerUuid) ?: ""
-            val player2Server = crossServerManager?.getPlayerOriginServer(loserUuid) ?: ""
-            if (player1Server.isEmpty()) {
+            val crossServer = crossServerManager!!
+            val winnerOrigin = crossServer.getPlayerOriginServer(winnerUuid).orEmpty()
+            val loserOrigin = crossServer.getPlayerOriginServer(loserUuid).orEmpty()
+            if (winnerOrigin.isEmpty()) {
                 CobbleRankedMod.logger.warn("[EndHandler] No origin server found for winner $winnerUuid, player will remain on battle server")
             }
-            if (player2Server.isEmpty()) {
+            if (loserOrigin.isEmpty()) {
                 CobbleRankedMod.logger.warn("[EndHandler] No origin server found for loser $loserUuid, player will remain on battle server")
             }
-            crossServerManager?.publishMatchEnded(winnerUuid, loserUuid, player1Server, player2Server)
+            // Queue-on-battle: stay on this node — restore saved positions (lobby players transfer via MATCH_ENDED)
+            val stayingOnBattle = match.players.filter { mp ->
+                !crossServer.shouldReturnToLobby(crossServer.getPlayerOriginServer(mp.uuid).orEmpty())
+            }
+            if (stayingOnBattle.isNotEmpty()) {
+                teleportPlayersToExit(match, stayingOnBattle.map { it.uuid }.toSet())
+                stayingOnBattle.forEach { mp ->
+                    RestrictionService.clear(mp.uuid)
+                }
+                delay(2000)
+                sendCrossServerStayResultMessages(
+                    winner, loser, winnerUuid, loserUuid, stayingOnBattle.map { it.uuid }.toSet(),
+                    isRanked, winnerEloChange, loserEloChange
+                )
+                stayingOnBattle.forEach { mp ->
+                    crossServer.getRedisManager()?.delete("battle_result:${mp.uuid}")
+                }
+            }
+            crossServer.publishMatchEnded(winnerUuid, loserUuid, winnerOrigin, loserOrigin)
             return
         }
 
@@ -330,10 +347,51 @@ class EndHandler(
         }
     }
 
-    private fun teleportPlayersToExit(match: Match) {
+    private fun sendCrossServerStayResultMessages(
+        winner: ServerPlayerEntity?,
+        loser: ServerPlayerEntity?,
+        winnerUuid: UUID,
+        loserUuid: UUID,
+        stayingUuids: Set<UUID>,
+        isRanked: Boolean,
+        winnerEloChange: Int,
+        loserEloChange: Int
+    ) {
+        if (isRanked) {
+            winner?.takeIf { it.uuid in stayingUuids }?.let { player ->
+                val eloChangeText = LangService.getColored("battle_result_elo_gain",
+                    "{elo_change}" to winnerEloChange.toString())
+                player.sendMessage(LangService.getText("battle_result_victory"))
+                player.sendMessage(LangService.getText("battle_result_elo_change",
+                    "{battle_elo_change}" to eloChangeText))
+                SoundUtil.playBattleWin(player)
+                executeRewardCommands(player, config.rewards.victoryCommands)
+            }
+            loser?.takeIf { it.uuid in stayingUuids }?.let { player ->
+                val eloChangeText = LangService.getColored("battle_result_elo_loss",
+                    "{elo_change}" to loserEloChange.toString())
+                player.sendMessage(LangService.getText("battle_result_defeat"))
+                player.sendMessage(LangService.getText("battle_result_elo_change",
+                    "{battle_elo_change}" to eloChangeText))
+                SoundUtil.playBattleLose(player)
+                executeRewardCommands(player, config.rewards.defeatCommands)
+            }
+        } else {
+            winner?.takeIf { it.uuid in stayingUuids }?.let { player ->
+                player.sendMessage(LangService.getText("battle_result_victory"))
+                SoundUtil.playBattleWin(player)
+            }
+            loser?.takeIf { it.uuid in stayingUuids }?.let { player ->
+                player.sendMessage(LangService.getText("battle_result_defeat"))
+                SoundUtil.playBattleLose(player)
+            }
+        }
+    }
+
+    private fun teleportPlayersToExit(match: Match, onlyPlayerUuids: Set<UUID>? = null) {
         // Pre-compute arena world key for fallback teleport (use arena's world, not player's current world)
         val arenaWorldKey = RegistryKey.of(RegistryKeys.WORLD, match.arena.world)
-        match.players.forEach { player ->
+        match.players.filter { onlyPlayerUuids == null || it.uuid in onlyPlayerUuids }.forEach { player ->            
             getPlayer(player.uuid)?.let { serverPlayer ->
                 // Try to restore to saved position, fallback to arena exit
                 if (!PositionService.restore(serverPlayer)) {
@@ -376,27 +434,42 @@ class EndHandler(
             ServiceLocator.queueManager.addMatchCooldown(player.uuid, config.cooldowns.matchCooldownSeconds)
         }
 
-        // Cross-server: save draw result to Redis
         val crossServerManager = ServiceLocator.crossServerManager
         val isCrossServerBattle = crossServerManager?.isEnabled == true && crossServerManager.isBattleServer()
 
+        // Cross-server: Redis result only for lobby return (draw has no ELO; battle-stay already saw draw chat)
         if (isCrossServerBattle) {
+            val crossServer = crossServerManager!!
             match.players.forEach { player ->
-                saveBattleResultToRedis(
-                    player.uuid, false, 0,
-                    0, 0, 0, 0, emptyList()
-                )
+                val origin = crossServer.getPlayerOriginServer(player.uuid).orEmpty()
+                if (crossServer.shouldReturnToLobby(origin)) {
+                    saveBattleResultToRedis(
+                        player.uuid, false, 0,
+                        0, 0, 0, 0, emptyList()
+                    )
+                }
             }
         }
 
         delay(3000)
 
         if (isCrossServerBattle) {
+            val crossServer = crossServerManager!!
             val player1 = match.players[0]
             val player2 = match.players[1]
-            val player1Server = crossServerManager?.getPlayerOriginServer(player1.uuid) ?: ""
-            val player2Server = crossServerManager?.getPlayerOriginServer(player2.uuid) ?: ""
-            crossServerManager?.publishMatchEnded(player1.uuid, player2.uuid, player1Server, player2Server)
+            val player1Origin = crossServer.getPlayerOriginServer(player1.uuid).orEmpty()
+            val player2Origin = crossServer.getPlayerOriginServer(player2.uuid).orEmpty()
+            val staying = match.players.filter { mp ->
+                !crossServer.shouldReturnToLobby(crossServer.getPlayerOriginServer(mp.uuid).orEmpty())
+            }
+            if (staying.isNotEmpty()) {
+                teleportPlayersToExit(match, staying.map { it.uuid }.toSet())
+                staying.forEach { mp ->
+                    RestrictionService.clear(mp.uuid)
+                    crossServer.getRedisManager()?.delete("battle_result:${mp.uuid}")
+                }
+            }
+            crossServer.publishMatchEnded(player1.uuid, player2.uuid, player1Origin, player2Origin)
             return
         }
 

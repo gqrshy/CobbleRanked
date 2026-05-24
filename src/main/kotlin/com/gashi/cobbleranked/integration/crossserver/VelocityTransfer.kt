@@ -10,7 +10,6 @@ import net.minecraft.network.packet.CustomPayload
 import net.minecraft.server.network.ServerPlayerEntity
 import net.minecraft.util.Identifier
 import org.slf4j.LoggerFactory
-import kotlin.NoWhenBranchMatchedException
 
 /**
  * Handles server transfers via Velocity proxy using multiple methods.
@@ -18,6 +17,9 @@ import kotlin.NoWhenBranchMatchedException
  * Supported transfer methods:
  * - PLUGIN_MESSAGE: Uses BungeeCord plugin messaging channel (recommended)
  * - PROXY_COMMAND: Uses proxy command packet (legacy method)
+ *
+ * On Arclight hybrid servers, PLUGIN_MESSAGE uses the Bukkit API instead of Fabric CustomPayload
+ * to avoid encoder incompatibilities with [io.izzel.arclight.common.mod.plugin.messaging.ArclightRawPayload].
  */
 object VelocityTransfer {
     private val logger = LoggerFactory.getLogger("CobbleRanked-VelocityTransfer")
@@ -26,7 +28,7 @@ object VelocityTransfer {
     private val PROXY_COMMAND_PACKET_ID = "proxycommand:command_packet"
 
     /**
-     * BungeeCord Connect payload for server transfer via plugin message.
+     * BungeeCord Connect payload for server transfer via plugin message (Fabric dedicated servers).
      */
     data class BungeeCordConnectPacket(val serverName: String) : CustomPayload {
         companion object {
@@ -34,12 +36,11 @@ object VelocityTransfer {
 
             val PACKET_CODEC: PacketCodec<PacketByteBuf, BungeeCordConnectPacket> = PacketCodec.of(
                 { value, buf ->
-                    // BungeeCord format: write sub-channel "Connect" as UTF, then server name as UTF
                     writeUtf(buf, "Connect")
                     writeUtf(buf, value.serverName)
                 },
                 { buf ->
-                    readUtf(buf) // Skip sub-channel "Connect"
+                    readUtf(buf)
                     BungeeCordConnectPacket(readUtf(buf))
                 }
             )
@@ -49,7 +50,7 @@ object VelocityTransfer {
     }
 
     /**
-     * Proxy command payload for server transfer via command execution.
+     * Proxy command payload for server transfer via command execution (Fabric dedicated servers).
      */
     data class ProxyCommandPacket(val command: String) : CustomPayload {
         companion object {
@@ -67,10 +68,13 @@ object VelocityTransfer {
     }
 
     /**
-     * Register the packet types.
+     * Register Fabric packet types (skipped on Arclight where Bukkit messaging is used).
      */
     fun register() {
-        // Register proxy command packet
+        if (ArclightTransferHelper.isAvailable()) {
+            return
+        }
+
         try {
             PayloadTypeRegistry.playS2C().register(ProxyCommandPacket.PACKET_ID, ProxyCommandPacket.PACKET_CODEC)
             logger.info("Registered proxy command packet: $PROXY_COMMAND_PACKET_ID")
@@ -78,7 +82,6 @@ object VelocityTransfer {
             logger.debug("Proxy command packet already registered or failed: ${e.message}")
         }
 
-        // Register BungeeCord plugin message packet
         try {
             PayloadTypeRegistry.playS2C().register(BungeeCordConnectPacket.PACKET_ID, BungeeCordConnectPacket.PACKET_CODEC)
             logger.info("Registered BungeeCord plugin messaging channel: $BUNGEECORD_CHANNEL")
@@ -89,16 +92,10 @@ object VelocityTransfer {
 
     /**
      * Transfer a player to another server via Velocity.
-     * Uses the configured transfer method from CrossServerConfig.
-     *
-     * @param player The player to transfer
-     * @param targetServer The name of the target server as configured in Velocity
-     * @return true if the transfer packet was sent successfully
      */
     fun transferPlayer(player: ServerPlayerEntity, targetServer: String): Boolean {
         if (targetServer.isBlank()) {
             logger.error("[Transfer] Cannot transfer player ${player.name.string}: target server is blank!")
-            logger.error("[Transfer] This usually indicates a cross-server configuration issue.")
             logger.error("[Transfer] Check your config.yaml crossServer.battleServer setting")
             return false
         }
@@ -111,17 +108,23 @@ object VelocityTransfer {
         }
 
         val config = ServiceLocator.config.main.crossServer
-        logger.info("[Transfer] Transferring ${player.name.string} -> $cleanServerName via ${config.transferMethod}")
+        val platform = if (ArclightTransferHelper.isAvailable()) "Arclight/Bukkit" else "Fabric"
+        logger.info("[Transfer] Transferring ${player.name.string} -> $cleanServerName via ${config.transferMethod} ($platform)")
+
         return when (config.transferMethod) {
             TransferMethod.PLUGIN_MESSAGE -> transferViaPluginMessage(player, cleanServerName)
             TransferMethod.PROXY_COMMAND -> transferViaProxyCommand(player, cleanServerName)
         }
     }
 
-    /**
-     * Transfer player using BungeeCord plugin messaging channel.
-     */
     private fun transferViaPluginMessage(player: ServerPlayerEntity, targetServer: String): Boolean {
+        if (ArclightTransferHelper.isAvailable()) {
+            return ArclightTransferHelper.transferPlayer(player, targetServer)
+        }
+        return transferViaFabricPluginMessage(player, targetServer)
+    }
+
+    private fun transferViaFabricPluginMessage(player: ServerPlayerEntity, targetServer: String): Boolean {
         return try {
             ServerPlayNetworking.send(player, BungeeCordConnectPacket(targetServer))
             logger.info("Sent BungeeCord Connect packet: ${player.name.string} -> $targetServer")
@@ -132,10 +135,11 @@ object VelocityTransfer {
         }
     }
 
-    /**
-     * Transfer player using proxy command packet.
-     */
     private fun transferViaProxyCommand(player: ServerPlayerEntity, targetServer: String): Boolean {
+        if (ArclightTransferHelper.isAvailable()) {
+            logger.warn("[Transfer] PROXY_COMMAND is not supported on Arclight; set transferMethod to PLUGIN_MESSAGE")
+            return false
+        }
         return try {
             val playerName = player.name.string
             val command = ServiceLocator.config.main.crossServer.buildTransferCommand(playerName, targetServer)
@@ -147,8 +151,6 @@ object VelocityTransfer {
             false
         }
     }
-
-    // Helper methods for UTF string encoding (matching CFR decompilation)
 
     private fun writeUtf(buf: PacketByteBuf, str: String) {
         val bytes = str.toByteArray(Charsets.UTF_8)

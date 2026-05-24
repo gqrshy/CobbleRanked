@@ -15,6 +15,7 @@ crossServer:
   battleServer: ""
   transferMethod: "PLUGIN_MESSAGE"
   transferCommand: "server {server}"
+  # Allow queue + ready-check on the battle node (both players can match without returning to lobby)
   allowQueueOnBattleServer: false
 
   redis:

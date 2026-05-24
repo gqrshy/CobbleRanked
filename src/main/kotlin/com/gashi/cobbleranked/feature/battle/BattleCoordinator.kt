@@ -431,12 +431,12 @@ class BattleCoordinator(
                     ServiceLocator.server?.playerManager?.getPlayer(player.uuid)?.let { serverPlayer ->
                         serverPlayer.sendMessage(cancelMessage)
                         MusicService.stopAll(serverPlayer)
-                        val originServer = crossServer.getPlayerOriginServer(player.uuid)
-                        if (!originServer.isNullOrBlank()) {
-                            CobbleRankedMod.logger.info("[cancelMatch] Sending ${serverPlayer.name.string} back to origin server: $originServer")
+                        val originServer = crossServer.getPlayerOriginServer(player.uuid).orEmpty()
+                        if (crossServer.shouldReturnToLobby(originServer)) {
+                            CobbleRankedMod.logger.info("[cancelMatch] Sending ${serverPlayer.name.string} back to lobby: $originServer")
                             VelocityTransfer.transferPlayer(serverPlayer, originServer)
                         } else {
-                            CobbleRankedMod.logger.warn("[cancelMatch] No origin server found for ${serverPlayer.name.string}, using PositionService.restore()")
+                            CobbleRankedMod.logger.info("[cancelMatch] Restoring ${serverPlayer.name.string} to pre-match position on battle server")
                             PositionService.restore(serverPlayer)
                         }
                     }

@@ -136,14 +136,20 @@ class CrossServerManager(
             val uuid = UUID.fromString(playerUuid)
             val player = server.playerManager.getPlayer(uuid) ?: return
 
+            // Only skip when this JVM is the destination (player already on battle node).
+            // Do not compare to battleServer config on lobby — that wrongly skips Connect to showdown.
             if (targetServer == serverId) {
-                logger.info("[Transfer] ${player.name.string} is already on target server $targetServer, skipping transfer")
+                logger.info("[Transfer] ${player.name.string} is already on $serverId, skipping transfer")
+                maybeStartPendingMatchAfterLocalArrival(uuid)
                 return
             }
             logger.info("[Transfer] Transferring ${player.name.string} to $targetServer")
             VelocityTransfer.transferPlayer(player, targetServer)
         }
     }
+
+    private fun shouldOpenMatchReadyGui(): Boolean =
+        !isBattleServer() || config.allowQueueOnBattleServer
 
     private fun handleCacheInvalidation(message: RedisMessage) {
         if (message.type != RedisMessageType.CACHE_INVALIDATE) return
@@ -237,53 +243,74 @@ class CrossServerManager(
             onPlayerLeaveQueue(player2Uuid, clearRestriction = false)
         }
 
-        if (!isBattleServer()) {
-            scope.launch {
-                server.execute {
-                    p1?.let { showMatchFoundTitle(it) }
-                    p2?.let { showMatchFoundTitle(it) }
+        if (shouldOpenMatchReadyGui()) {
+            openMatchReadyFlow(
+                player1Uuid = player1Uuid,
+                player2Uuid = player2Uuid,
+                localPlayer1 = p1,
+                localPlayer2 = p2,
+                format = format,
+                isRanked = isRanked,
+                targetServer = targetServer
+            )
+        }
+    }
+
+    private fun openMatchReadyFlow(
+        player1Uuid: UUID,
+        player2Uuid: UUID,
+        localPlayer1: ServerPlayerEntity?,
+        localPlayer2: ServerPlayerEntity?,
+        format: BattleFormat,
+        isRanked: Boolean,
+        targetServer: String
+    ) {
+        scope.launch {
+            server.execute {
+                localPlayer1?.let { showMatchFoundTitle(it) }
+                localPlayer2?.let { showMatchFoundTitle(it) }
+            }
+
+            delay(5000)
+
+            server.execute {
+                localPlayer1?.let { SimpleGui.forceClearOpeningState(it.uuid) }
+                localPlayer2?.let { SimpleGui.forceClearOpeningState(it.uuid) }
+
+                localPlayer1?.closeHandledScreen()
+                localPlayer2?.closeHandledScreen()
+
+                localPlayer1?.let { player ->
+                    openMatchReadyGuiForPlayer(player, player1Uuid, player2Uuid, format, isRanked, targetServer)
                 }
 
-                delay(5000)
-
-                server.execute {
-                    p1?.let { SimpleGui.forceClearOpeningState(it.uuid) }
-                    p2?.let { SimpleGui.forceClearOpeningState(it.uuid) }
-
-                    p1?.closeHandledScreen()
-                    p2?.closeHandledScreen()
-
-                    p1?.let { player ->
-                        val level = RestrictionService.getLevel(player1Uuid)
-                        if (level == RestrictionLevel.ARENA || level == RestrictionLevel.READY_CHECK) {
-                            logger.warn("Skipping MatchReadyGui for ${player.name.string} - has active restriction: $level")
-                            redisManager?.del("match_ready:$player1Uuid", "match_ready:$player2Uuid")
-                            return@let
-                        }
-                        if (level == RestrictionLevel.QUEUE) {
-                            RestrictionService.clear(player1Uuid)
-                        }
-                        val gui = MatchReadyGui(player, player2Uuid, 17, format, isRanked, targetServer)
-                        gui.open()
-                        logger.info("Opened MatchReadyGui for ${player.name.string}")
-                    }
-
-                    p2?.let { player ->
-                        val level = RestrictionService.getLevel(player2Uuid)
-                        if (level == RestrictionLevel.ARENA || level == RestrictionLevel.READY_CHECK) {
-                            logger.warn("Skipping MatchReadyGui for ${player.name.string} - has active restriction: $level")
-                            return@let
-                        }
-                        if (level == RestrictionLevel.QUEUE) {
-                            RestrictionService.clear(player2Uuid)
-                        }
-                        val gui = MatchReadyGui(player, player1Uuid, 17, format, isRanked, targetServer)
-                        gui.open()
-                        logger.info("Opened MatchReadyGui for ${player.name.string}")
-                    }
+                localPlayer2?.let { player ->
+                    openMatchReadyGuiForPlayer(player, player2Uuid, player1Uuid, format, isRanked, targetServer)
                 }
             }
         }
+    }
+
+    private fun openMatchReadyGuiForPlayer(
+        player: ServerPlayerEntity,
+        playerUuid: UUID,
+        opponentUuid: UUID,
+        format: BattleFormat,
+        isRanked: Boolean,
+        targetServer: String
+    ) {
+        val level = RestrictionService.getLevel(playerUuid)
+        if (level == RestrictionLevel.ARENA || level == RestrictionLevel.READY_CHECK) {
+            logger.warn("Skipping MatchReadyGui for ${player.name.string} - has active restriction: $level")
+            redisManager?.del("match_ready:$playerUuid", "match_ready:$opponentUuid")
+            return
+        }
+        if (level == RestrictionLevel.QUEUE) {
+            RestrictionService.clear(playerUuid)
+        }
+        val gui = MatchReadyGui(player, opponentUuid, 17, format, isRanked, targetServer)
+        gui.open()
+        logger.info("Opened MatchReadyGui for ${player.name.string} on $serverId")
     }
 
     private fun showMatchFoundTitle(player: ServerPlayerEntity) {
@@ -325,22 +352,25 @@ class CrossServerManager(
         scope.launch {
             delay(5000)
             if (isBattleServer()) {
-                val knownLobbyServers = detectedLobbyServers.keys
-                val p1ServerValid = isValidTarget(player1Server, knownLobbyServers)
-                val p2ServerValid = isValidTarget(player2Server, knownLobbyServers)
+                val p1ServerValid = shouldReturnToLobby(player1Server)
+                val p2ServerValid = shouldReturnToLobby(player2Server)
 
                 if (p1ServerValid) {
-                    logger.info("[MatchEnded] Transferring player1 to origin: $player1Server")
+                    logger.info("[MatchEnded] Transferring player1 to lobby: $player1Server")
                     publishTransferRequest(player1Uuid, player1Server)
                 } else {
-                    logger.warn("[MatchEnded] Keeping player1 on battle server: invalid origin='$player1Server' (known_lobbies=$knownLobbyServers)")
+                    logger.info(
+                        "[MatchEnded] Player1 remains on battle server (origin='$player1Server', already handled locally or queue-on-battle)"
+                    )
                 }
 
                 if (p2ServerValid) {
-                    logger.info("[MatchEnded] Transferring player2 to origin: $player2Server")
+                    logger.info("[MatchEnded] Transferring player2 to lobby: $player2Server")
                     publishTransferRequest(player2Uuid, player2Server)
                 } else {
-                    logger.warn("[MatchEnded] Keeping player2 on battle server: invalid origin='$player2Server' (known_lobbies=$knownLobbyServers)")
+                    logger.info(
+                        "[MatchEnded] Player2 remains on battle server (origin='$player2Server', already handled locally or queue-on-battle)"
+                    )
                 }
 
                 redisManager?.del("player_origin:$player1Uuid", "player_origin:$player2Uuid")
@@ -372,7 +402,7 @@ class CrossServerManager(
     }
 
     private fun handlePlayerReady(message: RedisMessage) {
-        if (isBattleServer()) return
+        if (isBattleServer() && !config.allowQueueOnBattleServer) return
 
         val playerUuid = UUID.fromString(message.payload.get("player_uuid").asString)
         val opponentUuid = UUID.fromString(message.payload.get("opponent_uuid").asString)
@@ -380,18 +410,89 @@ class CrossServerManager(
         val p1Ready = redisManager?.get("match_ready:$playerUuid") == "true"
         val p2Ready = redisManager?.get("match_ready:$opponentUuid") == "true"
 
-        if (p1Ready && p2Ready) {
-            val lockKey = "transfer_lock:$playerUuid:$opponentUuid"
-            if (redisManager?.setnx(lockKey, serverId, 30) == true) {
-                logger.info("Both ready, initiating transfer")
-                redisManager?.del("match_ready:$playerUuid", "match_ready:$opponentUuid")
-                publishTransferRequest(playerUuid.toString(), battleServer)
-                publishTransferRequest(opponentUuid.toString(), battleServer)
-                ServiceLocator.server?.execute {
-                    MatchReadyGui.getGui(playerUuid)?.onOpponentReady()
-                    MatchReadyGui.getGui(opponentUuid)?.onOpponentReady()
-                }
-            }
+        if (!p1Ready || !p2Ready) return
+
+        val localPlayer = server.playerManager.getPlayer(playerUuid)
+        val localOpponent = server.playerManager.getPlayer(opponentUuid)
+
+        // Battle node only orchestrates when both players are on this server (queue-on-battle).
+        // Otherwise the lobby must handle transfer + GUI callbacks — battle must not win the Redis lock.
+        if (isBattleServer()) {
+            if (localPlayer == null || localOpponent == null) return
+            val lockKey = transferLockKey(playerUuid, opponentUuid)
+            if (redisManager?.setnx(lockKey, serverId, 30) != true) return
+
+            logger.info("[CrossServer/Battle] Both ready and both online on $serverId")
+            redisManager?.del("match_ready:$playerUuid", "match_ready:$opponentUuid")
+            handleBothReadyOnBattleServer(playerUuid, opponentUuid, localPlayer, localOpponent)
+            return
+        }
+
+        val lockKey = transferLockKey(playerUuid, opponentUuid)
+        if (redisManager?.setnx(lockKey, serverId, 30) != true) return
+
+        logger.info("Both ready on lobby $serverId, initiating transfer")
+        redisManager?.del("match_ready:$playerUuid", "match_ready:$opponentUuid")
+        handleBothReadyFromLobby(playerUuid, opponentUuid)
+    }
+
+    private fun transferLockKey(playerA: UUID, playerB: UUID): String {
+        val sorted = listOf(playerA, playerB).sortedBy { it.toString() }
+        return "transfer_lock:${sorted[0]}:${sorted[1]}"
+    }
+
+    private fun handleBothReadyFromLobby(playerUuid: UUID, opponentUuid: UUID) {
+        // Use configured Velocity battle name (original behavior). resolveTransferTarget() falls back to
+        // serverId when battleServer is empty, which would skip transfer on lobby incorrectly.
+        if (battleServer.isBlank()) {
+            logger.error("[CrossServer] Cannot transfer: battleServer is not configured on lobby $serverId")
+            return
+        }
+        logger.info("Both ready, initiating transfer to $battleServer")
+        publishTransferRequest(playerUuid.toString(), battleServer)
+        publishTransferRequest(opponentUuid.toString(), battleServer)
+        server.execute {
+            MatchReadyGui.getGui(playerUuid)?.onOpponentReady()
+            MatchReadyGui.getGui(opponentUuid)?.onOpponentReady()
+        }
+    }
+
+    private fun handleBothReadyOnBattleServer(
+        playerUuid: UUID,
+        opponentUuid: UUID,
+        localPlayer: ServerPlayerEntity,
+        localOpponent: ServerPlayerEntity
+    ) {
+        server.execute {
+            MatchReadyGui.getGui(playerUuid)?.onOpponentReady()
+            MatchReadyGui.getGui(opponentUuid)?.onOpponentReady()
+        }
+
+        logger.info("[CrossServer/Battle] Both players on $serverId — starting pending match")
+        schedulePendingMatchStart(
+            playerUuid,
+            opponentUuid,
+            localPlayer.name.string,
+            initialDelayMs = 500L
+        )
+    }
+
+    private fun maybeStartPendingMatchAfterLocalArrival(arrivedPlayerUuid: UUID) {
+        if (!isBattleServer()) return
+
+        val matchKey = "pending_match:$arrivedPlayerUuid"
+        if (redisManager?.hget(matchKey, "match_id") == null) return
+
+        val player1Str = redisManager?.hget(matchKey, "player1") ?: return
+        val player2Str = redisManager?.hget(matchKey, "player2") ?: return
+        val player1Uuid = UUID.fromString(player1Str)
+        val player2Uuid = UUID.fromString(player2Str)
+
+        val p1 = server.playerManager.getPlayer(player1Uuid)
+        val p2 = server.playerManager.getPlayer(player2Uuid)
+        if (p1 != null && p2 != null) {
+            val name = server.playerManager.getPlayer(arrivedPlayerUuid)?.name?.string ?: arrivedPlayerUuid.toString()
+            schedulePendingMatchStart(player1Uuid, player2Uuid, name, initialDelayMs = 500L)
         }
     }
 
@@ -604,7 +705,6 @@ class CrossServerManager(
         val uuid = player.uuid
         val matchKey = "pending_match:$uuid"
 
-        // Read match data from Redis
         val matchId = redisManager?.hget(matchKey, "match_id") ?: run {
             logger.info("[CrossServer] ${player.name.string} joined battle server but no pending_match found")
             return
@@ -615,6 +715,32 @@ class CrossServerManager(
 
         logger.info("[CrossServer] ${player.name.string} arrived with pending match: id=$matchId, p1=$player1Str, p2=$player2Str, format=$formatStr")
 
+        RestrictionService.setLevel(uuid, RestrictionLevel.ARENA)
+
+        schedulePendingMatchStart(
+            player1Uuid = UUID.fromString(player1Str),
+            player2Uuid = UUID.fromString(player2Str),
+            triggeredBy = player.name.string,
+            initialDelayMs = 1000L
+        )
+    }
+
+    private fun schedulePendingMatchStart(
+        player1Uuid: UUID,
+        player2Uuid: UUID,
+        triggeredBy: String,
+        initialDelayMs: Long
+    ) {
+        val player1Str = player1Uuid.toString()
+        val player2Str = player2Uuid.toString()
+        val matchKey = "pending_match:$player1Str"
+        val matchId = redisManager?.hget(matchKey, "match_id")
+            ?: redisManager?.hget("pending_match:$player2Str", "match_id")
+            ?: return
+        val formatStr = redisManager?.hget(matchKey, "format")
+            ?: redisManager?.hget("pending_match:$player2Str", "format")
+            ?: return
+
         val format = try {
             BattleFormat.valueOf(formatStr)
         } catch (e: IllegalArgumentException) {
@@ -622,17 +748,13 @@ class CrossServerManager(
             return
         }
 
-        logger.info("[CrossServer] ${player.name.string} ($uuid) joined battle server, checking for pending match")
+        RestrictionService.setLevel(player1Uuid, RestrictionLevel.ARENA)
+        RestrictionService.setLevel(player2Uuid, RestrictionLevel.ARENA)
 
-        RestrictionService.setLevel(uuid, RestrictionLevel.ARENA)
-
-        val player1Uuid = UUID.fromString(player1Str)
-        val player2Uuid = UUID.fromString(player2Str)
-
-        logger.info("[CrossServer] Match data - P1_UUID=$player1Uuid, P2_UUID=$player2Uuid")
+        logger.info("[CrossServer] Scheduling pending match $matchId (triggered by $triggeredBy)")
 
         scope.launch {
-            delay(1000)
+            delay(initialDelayMs)
 
             var attempts = 0
             val maxAttempts = 22
@@ -647,13 +769,12 @@ class CrossServerManager(
 
                 val p1Status = p1?.name?.string ?: "NOT_FOUND"
                 val p2Status = p2?.name?.string ?: "NOT_FOUND"
-                logger.info("[CrossServer] Attempt $attempts/$maxAttempts (triggered by ${player.name.string}) - P1=$p1Status, P2=$p2Status")
+                logger.info("[CrossServer] Attempt $attempts/$maxAttempts (triggered by $triggeredBy) - P1=$p1Status, P2=$p2Status")
 
                 if (p1 != null && p2 != null) {
                     foundBoth = true
                     logger.info("[CrossServer] Both players found after ${attempts * 250}ms")
 
-                    // Use SETNX for distributed lock to prevent duplicate match starts
                     val lockKey = "match_started:$matchId"
                     val acquired = redisManager?.setnx(lockKey, "true", 300) ?: false
 
@@ -689,9 +810,10 @@ class CrossServerManager(
                 val p1FinalStatus = if (server.playerManager.getPlayer(player1Uuid) != null) "FOUND" else "NOT_FOUND"
                 val p2FinalStatus = if (server.playerManager.getPlayer(player2Uuid) != null) "FOUND" else "NOT_FOUND"
                 logger.warn("[CrossServer] Failed to find both players after $maxAttempts attempts - P1($player1Uuid)=$p1FinalStatus, P2($player2Uuid)=$p2FinalStatus")
-                logger.warn("[CrossServer] This check was triggered by ${player.name.string} ($uuid)")
+                logger.warn("[CrossServer] Triggered by $triggeredBy")
                 redisManager?.del("pending_match:$player1Str", "pending_match:$player2Str")
-                RestrictionService.clear(uuid)
+                RestrictionService.clear(player1Uuid)
+                RestrictionService.clear(player2Uuid)
             }
         }
     }
@@ -929,7 +1051,15 @@ class CrossServerManager(
     }
 
     /**
-     * Check if a target server is valid.
+     * Whether the player should be sent back to a lobby via Velocity after a battle on this node.
+     * False when they queued on the battle server (origin is this [serverId] or empty).
+     */
+    fun shouldReturnToLobby(originServer: String): Boolean {
+        if (originServer.isBlank()) return false
+        return isValidTarget(originServer, detectedLobbyServers.keys)
+    }
+    /**
+     * Check if a target server is valid for proxy transfer (known lobby, not this battle node).
      */
     private fun isValidTarget(serverName: String, knownServers: Set<String>): Boolean {
         if (serverName.isEmpty() || serverName == serverId) {
