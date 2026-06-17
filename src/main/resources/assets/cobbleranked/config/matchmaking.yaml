@@ -1,4 +1,23 @@
-# Global matchmaking settings (format-specific settings are in season_presets/)
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+#  Global matchmaking settings
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+#
+# NOTE: format-specific tuning (ELO range bands, K-factor, etc.) lives PER FORMAT
+#       under config/cobbleranked/season_presets/<preset>.yml → singles/doubles/triples.
+#
+# recentOpponentAvoidance — avoid pairing the same two players over and over.
+#
+#   enabled              : master toggle
+#   avoidCount           : remember the last N opponents per player
+#   expirationSeconds    : drop opponent records older than this
+#   relaxAfterSeconds    : if a player has been queueing for this long, ignore the
+#                          avoidance rule (otherwise sparse queues stall forever)
+#   minimumQueueSize     : avoidance only kicks in once the queue holds at least N
+#                          players. For tiny servers (2-3 players queueing), keep
+#                          this >= 4 OR turn `enabled: false`, otherwise a friend
+#                          pair that just finished a match will be locked apart
+#                          for `relaxAfterSeconds` even though no alternative
+#                          opponents exist.
 
 recentOpponentAvoidance:
   enabled: true

@@ -28,6 +28,12 @@ open class SimpleGui(
     protected val guiScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private var allowClose = false
+    // Guards against an infinite open→close→reopen recursion in onClosed (StackOverflowError that
+    // crashes the whole server on Arclight, where opening an inventory synchronously closes the
+    // previous one and re-fires onClosed). Stays true for the duration of a re-open so the close
+    // it triggers is ignored instead of spawning another re-open.
+    @Volatile
+    private var reopening = false
     private val screenHandlerType: ScreenHandlerType<*> = when (rows) {
         1 -> ScreenHandlerType.GENERIC_9X1
         2 -> ScreenHandlerType.GENERIC_9X2
@@ -87,11 +93,18 @@ open class SimpleGui(
         allowClose = false
         player.openHandledScreen(object : NamedScreenHandlerFactory {
             override fun createMenu(syncId: Int, playerInventory: PlayerInventory, p: PlayerEntity): ScreenHandler {
-                return object : GenericContainerScreenHandler(screenHandlerType, syncId, playerInventory, inventory, rows) {
+                return object : GenericContainerScreenHandler(screenHandlerType, syncId, playerInventory, inventory, rows), CobbleRankedManagedScreen {
                     override fun onSlotClick(slotIndex: Int, button: Int, actionType: SlotActionType, p: PlayerEntity) {
                         if (slotIndex in 0 until inventory.size()) {
-                            if (clickHandlers.containsKey(slotIndex) &&
-                                (actionType == SlotActionType.PICKUP || actionType == SlotActionType.THROW)) {
+                            // Fire handler on every common click family so the player can interact
+                            // via left-click, right-click, shift+click (QUICK_MOVE), Q-drop (THROW)
+                            // and number-row hot-swap (SWAP). Other action types (CLONE in creative,
+                            // PICKUP_ALL, etc.) are ignored to avoid surprising side-effects.
+                            val accepted = actionType == SlotActionType.PICKUP ||
+                                actionType == SlotActionType.QUICK_MOVE ||
+                                actionType == SlotActionType.THROW ||
+                                actionType == SlotActionType.SWAP
+                            if (clickHandlers.containsKey(slotIndex) && accepted) {
                                 val event = ClickEvent(
                                     player = player,
                                     slot = slotIndex,
@@ -112,10 +125,21 @@ open class SimpleGui(
 
                     override fun onClosed(p: PlayerEntity) {
                         super.onClosed(p)
+                        // CRITICAL: this close may have been triggered by our OWN in-progress
+                        // re-open (Arclight closes the previous inventory when opening a new one).
+                        // Re-opening again here is exactly what caused the infinite recursion /
+                        // StackOverflowError that crashed the server. Ignore it, and do NOT cancel
+                        // the scope (the re-open in flight will keep the GUI alive).
+                        if (reopening) return
                         if (p is ServerPlayerEntity && !allowClose && !canPlayerClose(p) && !p.isRemoved) {
                             // GUI prevented from closing — re-open without cancelling scope (timers must continue)
+                            reopening = true
                             p.server.execute {
-                                if (!p.isRemoved) open(p)
+                                try {
+                                    if (!p.isRemoved && !allowClose) open(p)
+                                } finally {
+                                    reopening = false
+                                }
                             }
                         } else {
                             guiScope.cancel()

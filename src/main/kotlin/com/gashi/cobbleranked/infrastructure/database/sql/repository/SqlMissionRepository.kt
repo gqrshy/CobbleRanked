@@ -71,17 +71,27 @@ class SqlMissionRepository(private val db: SqlDatabase) : MissionRepository {
         ) { true } ?: false
 
     override suspend fun claimMilestone(uuid: UUID, milestoneId: String): Boolean {
-        // Use try-catch to handle race condition atomically
-        // This avoids TOCTOU vulnerability between check and insert
+        // CRITICAL FIX (audit B4): only swallow constraint-violation exceptions (= already
+        // claimed). Connection drops or schema errors must NOT silently report success.
         return try {
             db.execute(
                 "INSERT INTO claimed_milestones (uuid, milestone_id, claimed_at) VALUES (?, ?, ?)",
                 uuid.toString(), milestoneId, Instant.now().toEpochMilli()
             )
             true
-        } catch (e: Exception) {
-            // Duplicate key or constraint violation means already claimed
+        } catch (e: java.sql.SQLIntegrityConstraintViolationException) {
+            // Already claimed — duplicate primary key. Expected race-loser path.
             false
+        } catch (e: java.sql.SQLException) {
+            // SQLState 23xxx is the standard family for constraint violations across vendors.
+            if (e.sqlState?.startsWith("23") == true) {
+                false
+            } else {
+                com.gashi.cobbleranked.CobbleRankedMod.logger.error(
+                    "[SqlMissionRepository] claimMilestone DB error for $uuid/$milestoneId (state=${e.sqlState}): ${e.message}", e
+                )
+                throw e
+            }
         }
     }
 
@@ -94,6 +104,9 @@ class SqlMissionRepository(private val db: SqlDatabase) : MissionRepository {
     override suspend fun resetAllMilestones() {
         db.execute("DELETE FROM claimed_milestones")
     }
+
+    override suspend fun resetClaimedMilestones(uuid: UUID): Int =
+        db.execute("DELETE FROM claimed_milestones WHERE uuid = ?", uuid.toString())
 
     private fun ResultSet.toPlayerMission() = PlayerMission(
         uuid = UUID.fromString(getString("uuid")),

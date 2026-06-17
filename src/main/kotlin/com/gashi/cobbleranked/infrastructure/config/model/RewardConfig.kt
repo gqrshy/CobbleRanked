@@ -9,7 +9,7 @@ data class RewardConfig(
     val rankRewards: Map<String, RankRewardData> = defaultRankRewards(),
     val seasonRewards: Map<String, List<SeasonRankReward>> = defaultSeasonRewards(),
     val milestones: Map<String, List<RankedMilestone>> = defaultMilestones(),
-    val rankRewardsEnabled: Boolean = false,
+    val rankRewardsEnabled: Boolean = true,
     val rankRewardsUseHighestElo: Boolean = true
 ) {
     /**

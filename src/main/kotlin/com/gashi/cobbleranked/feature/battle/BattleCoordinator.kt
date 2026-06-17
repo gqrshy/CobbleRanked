@@ -52,6 +52,10 @@ class BattleCoordinator(
     // Cooldown for arena availability notifications (5 minutes)
     private val NOTIFICATION_COOLDOWN = 300000L
     private var lastNoArenaNotification = 0L
+
+    // Accurate reason for the last teleport/countdown failure, so cancelMatch stops blaming a
+    // "disconnect" when the real cause is a missing arena world or a failed teleport.
+    private var lastArenaFailReason: String? = null
     fun startMatch(pair: MatchPair): Match? {
         val arena = arenaManager.acquireArena() ?: run {
             val now = System.currentTimeMillis()
@@ -81,8 +85,9 @@ class BattleCoordinator(
         // Fire MATCH_FOUND event for external integrations
         CobbleRankedEvents.MATCH_FOUND.invoker().onMatchFound(match)
 
-        // Record recent opponents for matchmaking avoidance
-        ServiceLocator.recentOpponentTracker.recordBattle(pair.player1.uuid, pair.player2.uuid)
+        // NOTE (audit A1/A3): `recordBattle` is now called from EndHandler when the match
+        // actually completes — recording at startMatch caused two-player queues to stall for
+        // up to `relaxAfterSeconds` after a cancelled ready check.
 
         match.players.forEach { player ->
             RestrictionService.setLevel(player.uuid, RestrictionLevel.ARENA)
@@ -150,8 +155,9 @@ class BattleCoordinator(
         // Fire MATCH_FOUND event for external integrations
         CobbleRankedEvents.MATCH_FOUND.invoker().onMatchFound(match)
 
-        // Record recent opponents for matchmaking avoidance
-        ServiceLocator.recentOpponentTracker.recordBattle(pair.player1.uuid, pair.player2.uuid)
+        // NOTE (audit A1/A3): `recordBattle` is now called from EndHandler when the match
+        // actually completes — recording at startMatch caused two-player queues to stall for
+        // up to `relaxAfterSeconds` after a cancelled ready check.
 
         scope.launch {
             try {
@@ -195,7 +201,7 @@ class BattleCoordinator(
             teleportAndCountdown(match)
         } ?: false
         if (!teleportSuccess) {
-            cancelMatch(match, "A player disconnected during countdown")
+            cancelMatch(match, lastArenaFailReason ?: "players did not arrive in the arena in time")
             return
         }
 
@@ -248,7 +254,7 @@ class BattleCoordinator(
         // Teleport players to arena and run 5-second countdown
         val teleportSuccess = teleportAndCountdown(match)
         if (!teleportSuccess) {
-            cancelMatch(match, "A player disconnected during countdown")
+            cancelMatch(match, lastArenaFailReason ?: "could not start the match in the arena")
             return
         }
 
@@ -477,6 +483,28 @@ class BattleCoordinator(
             }
 
             matchTeams.remove(match.id)
+
+            // CRITICAL FIX (audit A4): also remove players from the queue list so they aren't
+            // "ghost-queued" forever after a cancelled/timed-out match. Without this, the only
+            // way out is for the player to manually rejoin queue.
+            match.players.forEach { player ->
+                try {
+                    ServiceLocator.queueManager.removeFromQueue(player.uuid, clearRestriction = true)
+                } catch (e: Exception) {
+                    CobbleRankedMod.logger.warn("[cancelMatch] Failed to remove ${player.uuid} from queue: ${e.message}")
+                }
+            }
+
+            // CRITICAL FIX (audit A1+A3): forget the recent-opponent record so the same two
+            // players can be re-paired immediately. Otherwise their pair stays in the recent
+            // tracker for `expirationSeconds` (default 300s) and the queue stalls.
+            if (match.players.size >= 2) {
+                try {
+                    ServiceLocator.recentOpponentTracker.clearPair(match.players[0].uuid, match.players[1].uuid)
+                } catch (e: Exception) {
+                    CobbleRankedMod.logger.warn("[cancelMatch] Failed to clear recent-opponent pair: ${e.message}")
+                }
+            }
         } finally {
             endingMatches.remove(match.id)
         }
@@ -493,8 +521,12 @@ class BattleCoordinator(
      * Called after both players click Ready in MatchReadyGui.
      */
     private suspend fun teleportAndCountdown(match: Match): Boolean {
+        lastArenaFailReason = null
         val players = match.players.mapNotNull { getPlayer(it.uuid) }
-        if (players.size != match.players.size) return false
+        if (players.size != match.players.size) {
+            lastArenaFailReason = "a player went offline before teleport"
+            return false
+        }
 
         val config = ServiceLocator.config.battle
 
@@ -502,7 +534,8 @@ class BattleCoordinator(
         val arenaWorldKey = RegistryKey.of(RegistryKeys.WORLD, match.arena.world)
         val arenaWorld = ServiceLocator.server?.getWorld(arenaWorldKey)
         if (arenaWorld == null) {
-            CobbleRankedMod.logger.error("[BattleCoordinator] Arena world not found: ${match.arena.world}")
+            CobbleRankedMod.logger.error("[BattleCoordinator] Arena world not found / not loaded: '${match.arena.world}' (arena '${match.arena.name}'). Check the world exists and is loaded at runtime.")
+            lastArenaFailReason = "arena world '${match.arena.world}' is not loaded"
             return false
         }
 
@@ -516,14 +549,22 @@ class BattleCoordinator(
             }
         }
 
-        // Post-teleport verification: ensure players are in the arena world after 500ms delay
-        delay(500)
-        val teleportSuccess = players.all { player ->
-            val currentPlayer = getPlayer(player.uuid)
-            currentPlayer != null && currentPlayer.world.registryKey == arenaWorldKey
+        // Post-teleport verification: poll for up to ~3s. A cross-world teleport on hybrid
+        // servers (Arclight) can take more than one server tick and may re-create the player
+        // entity, so a single 500ms check produced false "disconnect" cancels. Retry first.
+        var landed = false
+        var attempts = 0
+        while (!landed && attempts < 12) {
+            delay(250)
+            landed = match.players.all { mp ->
+                val p = getPlayer(mp.uuid)
+                p != null && p.world.registryKey == arenaWorldKey
+            }
+            attempts++
         }
-        if (!teleportSuccess) {
-            CobbleRankedMod.logger.error("[BattleCoordinator] Failed to teleport all players to arena world: ${match.arena.world}")
+        if (!landed) {
+            CobbleRankedMod.logger.error("[BattleCoordinator] Players did not reach arena world '${match.arena.world}' after teleport (arena '${match.arena.name}'). Check the arena positions/world.")
+            lastArenaFailReason = "could not teleport players into arena '${match.arena.name}'"
             return false
         }
 
@@ -532,7 +573,10 @@ class BattleCoordinator(
         for (i in countdownSeconds downTo 1) {
             // Check if players are still online
             val currentPlayers = match.players.mapNotNull { getPlayer(it.uuid) }
-            if (currentPlayers.size != match.players.size) return false
+            if (currentPlayers.size != match.players.size) {
+                lastArenaFailReason = "a player went offline during the countdown"
+                return false
+            }
 
             // Calculate pitch (1.0 to 2.0, increasing each second)
             val pitch = 1.0f + (0.2f * (countdownSeconds - i + 1))

@@ -1,0 +1,151 @@
+package com.gashi.cobbleranked.integration.arclight
+
+import com.gashi.cobbleranked.CobbleRankedMod
+import com.gashi.cobbleranked.ServiceLocator
+import net.fabricmc.loader.api.FabricLoader
+import net.minecraft.server.MinecraftServer
+
+/**
+ * Dual-dispatch command executor for hybrid Fabric/Arclight environments.
+ *
+ * Problem: On Arclight (Bukkit-on-Fabric), the vanilla [net.minecraft.server.command.CommandManager]
+ * does NOT dispatch Bukkit plugin commands. Calling `executeWithPrefix` for a plugin command like
+ * `eco give Player 100` silently does nothing — vanilla CommandManager has no node registered for it.
+ *
+ * Solution: try vanilla CommandManager first (handles `/give`, `/effect`, `/tellraw`, etc.).
+ * If Arclight is detected, ALSO try `Bukkit.getServer().dispatchCommand(getConsoleSender(), cmd)`
+ * which routes through Bukkit's SimplePluginManager and reaches plugin commands.
+ *
+ * On vanilla Fabric (non-Arclight), only the vanilla path runs — zero overhead.
+ *
+ * All Bukkit interaction is reflection-only so this class does NOT compile-depend on Bukkit.
+ */
+object CommandExecutor {
+
+    /** True if Arclight (Bukkit-on-Fabric) is present at runtime. Cached. */
+    val isArclight: Boolean by lazy { detectArclight() }
+
+    /** Cached `org.bukkit.Bukkit` class reference (null on non-Arclight). */
+    private val bukkitClass: Class<*>? by lazy {
+        if (!isArclight) null else runCatching { Class.forName("org.bukkit.Bukkit") }.getOrNull()
+    }
+
+    /**
+     * Execute a single command. Strips leading `/` if present.
+     *
+     * @return true if at least one dispatcher accepted the command (does not guarantee success).
+     */
+    fun execute(server: MinecraftServer, command: String): Boolean {
+        val cleaned = command.trim().removePrefix("/")
+        if (cleaned.isEmpty()) return false
+
+        var vanillaOk = false
+        var bukkitOk = false
+
+        // Path 1: vanilla CommandManager (covers vanilla + Fabric mod commands)
+        try {
+            server.commandManager.executeWithPrefix(server.commandSource, cleaned)
+            vanillaOk = true
+        } catch (e: Exception) {
+            CobbleRankedMod.logger.debug("[CommandExecutor] Vanilla dispatch failed for `$cleaned`: ${e.message}")
+        }
+
+        // Path 2: Bukkit dispatcher (covers plugin commands on Arclight)
+        if (isArclight) {
+            bukkitOk = dispatchBukkit(cleaned)
+        }
+
+        if (!vanillaOk && !bukkitOk) {
+            CobbleRankedMod.logger.warn("[CommandExecutor] No dispatcher accepted command `$cleaned`")
+        }
+        return vanillaOk || bukkitOk
+    }
+
+    /**
+     * Execute a list of commands. Skips blanks. Logs failures but does not throw.
+     */
+    fun executeAll(server: MinecraftServer, commands: List<String>) {
+        commands.filter { it.isNotBlank() }.forEach { cmd ->
+            try {
+                execute(server, cmd)
+            } catch (e: Exception) {
+                CobbleRankedMod.logger.error("[CommandExecutor] Failed to execute `$cmd`: ${e.message}", e)
+            }
+        }
+    }
+
+    /**
+     * Dispatch via Bukkit using reflection. Reflection used to avoid compile-time dep on Bukkit
+     * (mod must still build on plain Fabric).
+     *
+     * Equivalent Bukkit call: `Bukkit.getServer().dispatchCommand(Bukkit.getConsoleSender(), command)`
+     */
+    private fun dispatchBukkit(command: String): Boolean {
+        val bukkit = bukkitClass ?: return false
+        return try {
+            val getServer = bukkit.getMethod("getServer")
+            val getConsoleSender = bukkit.getMethod("getConsoleSender")
+            val serverInstance = getServer.invoke(null) ?: return false
+            val consoleSender = getConsoleSender.invoke(null) ?: return false
+
+            val dispatchMethod = serverInstance.javaClass.methods.firstOrNull {
+                it.name == "dispatchCommand" && it.parameterCount == 2
+            } ?: return false
+
+            val result = dispatchMethod.invoke(serverInstance, consoleSender, command)
+            // FIX (audit E11): dispatchCommand returns `boolean`. If reflection yields a
+            // non-Boolean (shouldn't happen, but JVM weirdness with primitive boxing has
+            // been observed), treat that as a failure rather than silent success.
+            (result as? Boolean) ?: false
+        } catch (e: Throwable) {
+            CobbleRankedMod.logger.warn("[CommandExecutor] Bukkit dispatch failed for `$command`: ${e.message}")
+            false
+        }
+    }
+
+    /**
+     * Detect Arclight presence. Tries multiple signals (Fabric loader mod id + reflection probe).
+     */
+    private fun detectArclight(): Boolean {
+        // Signal 1: Fabric Loader knows arclight mod id
+        try {
+            val loader = FabricLoader.getInstance()
+            if (loader.isModLoaded("arclight") || loader.isModLoaded("arclight-fabric")) {
+                CobbleRankedMod.logger.info("[CommandExecutor] Arclight detected via FabricLoader")
+                return true
+            }
+        } catch (_: Throwable) {
+            // FabricLoader unavailable — keep probing
+        }
+
+        // Signal 2: org.bukkit.Bukkit class on classpath
+        return try {
+            Class.forName("org.bukkit.Bukkit")
+            CobbleRankedMod.logger.info("[CommandExecutor] Arclight detected via org.bukkit.Bukkit classpath probe")
+            true
+        } catch (_: ClassNotFoundException) {
+            false
+        }
+    }
+
+    /** Force initialization of detection (call from mod init for early logging). */
+    fun initialize() {
+        if (isArclight) {
+            CobbleRankedMod.logger.info("[CommandExecutor] Hybrid mode ACTIVE — plugin commands will be routed through Bukkit dispatcher")
+        } else {
+            CobbleRankedMod.logger.info("[CommandExecutor] Vanilla Fabric mode — using server.commandManager only")
+        }
+    }
+
+    /** Convenience: execute using ServiceLocator.server. Returns false if server null. */
+    fun execute(command: String): Boolean {
+        val server = ServiceLocator.server ?: return false
+        return execute(server, command)
+    }
+
+    /** Convenience: execute list using ServiceLocator.server. */
+    fun executeAll(commands: List<String>) {
+        val server = ServiceLocator.server ?: return
+        executeAll(server, commands)
+    }
+}

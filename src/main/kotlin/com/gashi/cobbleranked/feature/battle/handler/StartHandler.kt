@@ -38,8 +38,14 @@ class StartHandler(
             if (team != null) {
                 val result = TeamValidator.validate(team, match.format, minTeamSize)
                 if (!result.isValid) {
-                    CobbleRankedMod.logger.warn("[StartHandler] Player ${player.name.string} has invalid team: ${result.errors.joinToString { it.reason }}")
-                    player.sendMessage(LangService.getText("validation_failed_banned_items"))
+                    // Show the SPECIFIC reason instead of the generic "banned items" message —
+                    // most failures here are NOT banned items (e.g. INSUFFICIENT_POKEMON when the
+                    // selected team is under the required size, species/item clause, etc.). The
+                    // generic message made every such failure look like a banned-item problem.
+                    val reason = result.errors.firstOrNull()?.reason
+                        ?: LangService.getColored("validation_failed_banned_items")
+                    CobbleRankedMod.logger.warn("[StartHandler] Player ${player.name.string} has invalid team (size=${team.size}, minRequired=$minTeamSize): ${result.errors.joinToString { it.reason }}")
+                    player.sendMessage(LangService.getText("queue_error_validation_detail", "{reason}" to reason))
                     return null
                 }
             }

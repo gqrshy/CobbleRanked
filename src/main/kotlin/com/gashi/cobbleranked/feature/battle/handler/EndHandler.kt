@@ -45,6 +45,19 @@ class EndHandler(
         val seasonName = ServiceLocator.getCurrentSeasonName()
         val isRanked = match.type == MatchType.RANKED
 
+        // FIX (audit A1): record the pair as "recent opponents" only when the match has
+        // actually finished — recording at startMatch was making 2-player queues stall.
+        if (match.players.size >= 2) {
+            try {
+                ServiceLocator.recentOpponentTracker.recordBattle(
+                    match.players[0].uuid,
+                    match.players[1].uuid
+                )
+            } catch (e: Exception) {
+                CobbleRankedMod.logger.warn("[EndHandler] Failed to record recent opponents: ${e.message}")
+            }
+        }
+
         val winnerUuid = result.winnerUuids.firstOrNull()
         val loserUuid = result.loserUuids.firstOrNull()
 
@@ -260,7 +273,7 @@ class EndHandler(
             val processedCommand = cmd
                 .replace("{player}", safeName)
                 .replace("{uuid}", player.uuidAsString)
-            server.commandManager.executeWithPrefix(server.commandSource, processedCommand)
+            com.gashi.cobbleranked.integration.arclight.CommandExecutor.execute(server, processedCommand)
         }
     }
 
@@ -572,8 +585,9 @@ class EndHandler(
             val rewardId = "rank_${newTier.name}_${seasonName}_$uuid"
 
             val rewardRepo = ServiceLocator.rewardRepository
-            val alreadyClaimed = rewardRepo.isClaimed(uuid, rewardId)
-            if (alreadyClaimed) return
+            // Use wasDelivered (claimed=true) instead of isClaimed (row exists) so re-queuing
+            // an unclaimed reward after a config change still works.
+            if (rewardRepo.wasDelivered(uuid, rewardId)) return
 
             rewardManager.addRankReward(uuid, newTier.name, seasonName)
 

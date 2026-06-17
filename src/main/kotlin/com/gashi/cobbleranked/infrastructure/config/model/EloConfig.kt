@@ -27,7 +27,15 @@ data class PokemonShowdownSettings(
     val newPlayerGames: Int = 30,
     val newPlayerKFactor: Int = 50,
     val kFactorBands: List<KFactorBand> = defaultKFactorBands(),
-    val streakBonus: StreakBonusSettings = StreakBonusSettings()
+    val streakBonus: StreakBonusSettings = StreakBonusSettings(),
+    // Minimum ELO a victory grants once the winner is at/above `minWinGainAboveElo`. Pure Elo is
+    // "relative" — beating a much weaker opponent grants ~0, so the top plateaus far below a
+    // target like 5000. With minWinGain > 0, every win in the high-end band grants at least this
+    // much, so high-winrate / high-volume players keep climbing. 0 = disabled (pure Elo).
+    val minWinGain: Int = 0,
+    // Only apply minWinGain when the winner's ELO is >= this. Keeps the lower/mid ladder pure
+    // skill-based Elo, and turns the high end into a skill+grind climb toward the cap.
+    val minWinGainAboveElo: Int = 0
 )
 
 @Serializable

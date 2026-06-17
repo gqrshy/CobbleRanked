@@ -112,7 +112,10 @@ class RankRewardGui(
                 allTiers.take(rewardSlots.size).forEachIndexed { index, tier ->
                     val slot = rewardSlots[index]
                     val tierName = tier.name
-                    val hasRewards = rewardConfig.rankRewards.containsKey(tierName)
+                    // A tier "has rewards" only if it's configured AND actually grants something.
+                    // Tiers with an empty `commands: []` (e.g. HUEVO/CRIA by design) must NOT show a
+                    // rewards section or "check your mail" — they give nothing.
+                    val hasRewards = rewardConfig.rankRewards[tierName]?.commands?.isNotEmpty() == true
                     val isClaimed = claimStatusMap[tierName] ?: false
                     val hasReachedTier = playerElo >= tier.minElo
                     val ballItem = getBallItemForTier(tier)
@@ -194,15 +197,25 @@ class RankRewardGui(
     }
 
     private fun getBallItemForTier(tier: RankTier): ItemStack {
-        val ballId = when (tier) {
-            RankTier.POKEBALL -> "cobblemon:poke_ball"
-            RankTier.GREATBALL -> "cobblemon:great_ball"
-            RankTier.ULTRABALL -> "cobblemon:ultra_ball"
-            RankTier.MASTERBALL -> "cobblemon:master_ball"
-            RankTier.BEASTBALL -> "cobblemon:beast_ball"
-            RankTier.CHERISH -> "cobblemon:cherish_ball"
+        // Static palette of the six Cobblemon ball icons. Custom tier ladders are mapped
+        // proportionally so all 20 tiers still display a sensible ball; 6 tiers stay 1:1.
+        val ballPalette = listOf(
+            "cobblemon:poke_ball",
+            "cobblemon:great_ball",
+            "cobblemon:ultra_ball",
+            "cobblemon:master_ball",
+            "cobblemon:beast_ball",
+            "cobblemon:cherish_ball"
+        )
+        val total = RankTier.entries.size.coerceAtLeast(1)
+        val ballIndex = if (total <= ballPalette.size) {
+            tier.ordinal.coerceIn(0, ballPalette.size - 1)
+        } else {
+            ((tier.ordinal.toDouble() / (total - 1).coerceAtLeast(1)) * (ballPalette.size - 1))
+                .toInt()
+                .coerceIn(0, ballPalette.size - 1)
         }
-        return createGuiItem(ballId)
+        return createGuiItem(ballPalette[ballIndex])
     }
 
     private fun getSlateBallItem(): ItemStack = createGuiItem("cobblemon:slate_ball")

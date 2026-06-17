@@ -4,7 +4,10 @@ import com.gashi.cobbleranked.ServiceLocator
 import com.gashi.cobbleranked.core.model.BattleFormat
 import com.gashi.cobbleranked.core.model.player.RankTier
 import com.gashi.cobbleranked.core.service.RatingService
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import net.minecraft.server.network.ServerPlayerEntity
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -43,8 +46,16 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object PlaceholderService {
     private val cache = ConcurrentHashMap<String, CachedValue>()
-    private const val CACHE_TTL = 60_000L // 60 seconds
+    private const val CACHE_TTL = 60_000L // 60 seconds — refresh interval, NOT a blocking wait
     private val contextPlayer = ThreadLocal<ServerPlayerEntity?>()
+
+    // TPS FIX: placeholders are resolved on the main server thread (scoreboard/tab refresh,
+    // TPAPI request, etc). DB I/O must NEVER block that thread. We mirror LeaderboardCache:
+    // serve the cached/stale (or a safe default) value immediately and fan a refresh out to
+    // Dispatchers.IO that updates the cache for the next request. Per-key in-flight guard
+    // avoids stampeding the DB when the same placeholder is requested every tick.
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val refreshing = ConcurrentHashMap<String, Boolean>()
 
     private data class CachedValue(val value: String, val timestamp: Long)
 
@@ -67,82 +78,130 @@ object PlaceholderService {
         val effectivePlayer = player ?: getAndClearPlayerContext()
         val cacheKey = if (effectivePlayer != null && isPlayerSpecific(key)) "${key}_${effectivePlayer.uuid}" else key
 
-        cache[cacheKey]?.let { cached ->
-            if (System.currentTimeMillis() - cached.timestamp < CACHE_TTL) return cached.value
+        // Season placeholders are computed from in-memory SeasonManager state (no DB I/O),
+        // so they are safe to resolve synchronously on the calling thread.
+        val isAsync = isDatabaseBacked(key)
+        if (!isAsync) {
+            val result = resolveSync(key, placeholder)
+            cache[cacheKey] = CachedValue(result, System.currentTimeMillis())
+            return result
         }
 
-        val result = when {
-            key.startsWith("cobbleranked:singles_") -> resolveFormatStat(key, "singles", BattleFormat.SINGLES, effectivePlayer)
-            key.startsWith("cobbleranked:doubles_") -> resolveFormatStat(key, "doubles", BattleFormat.DOUBLES, effectivePlayer)
-            key.startsWith("cobbleranked:triples_") -> resolveFormatStat(key, "triples", BattleFormat.TRIPLES, effectivePlayer)
-            key.startsWith("cobbleranked:season_") -> resolveSeason(key)
-            key.startsWith("cobbleranked:top_singles_") -> resolveFormatTopPlayer(key, "singles", BattleFormat.SINGLES)
-            key.startsWith("cobbleranked:top_doubles_") -> resolveFormatTopPlayer(key, "doubles", BattleFormat.DOUBLES)
-            key.startsWith("cobbleranked:top_triples_") -> resolveFormatTopPlayer(key, "triples", BattleFormat.TRIPLES)
-            key.startsWith("cobbleranked:top_") -> resolveTopPlayer(key)
-            // Underscore format (cobbleranked_key) - original format
-            key.startsWith("cobbleranked_singles_") -> resolveFormatStat(key, "singles", BattleFormat.SINGLES, effectivePlayer)
-            key.startsWith("cobbleranked_doubles_") -> resolveFormatStat(key, "doubles", BattleFormat.DOUBLES, effectivePlayer)
-            key.startsWith("cobbleranked_triples_") -> resolveFormatStat(key, "triples", BattleFormat.TRIPLES, effectivePlayer)
-            key.startsWith("cobbleranked_season_") -> resolveSeason(key)
-            key.startsWith("cobbleranked_top_singles_") -> resolveFormatTopPlayer(key, "singles", BattleFormat.SINGLES)
-            key.startsWith("cobbleranked_top_doubles_") -> resolveFormatTopPlayer(key, "doubles", BattleFormat.DOUBLES)
-            key.startsWith("cobbleranked_top_triples_") -> resolveFormatTopPlayer(key, "triples", BattleFormat.TRIPLES)
-            key.startsWith("cobbleranked_top_") -> resolveTopPlayer(key)
-            else -> placeholder
+        val cached = cache[cacheKey]
+        val now = System.currentTimeMillis()
+
+        if (cached != null) {
+            // Stale-but-present: serve it now, refresh in the background for next time.
+            if (now - cached.timestamp >= CACHE_TTL) {
+                scheduleRefresh(cacheKey, key, effectivePlayer)
+            }
+            return cached.value
         }
 
-        cache[cacheKey] = CachedValue(result, System.currentTimeMillis())
-        return result
+        // Cold cache: serve a safe default immediately, populate cache async.
+        scheduleRefresh(cacheKey, key, effectivePlayer)
+        return defaultFor(key, effectivePlayer)
+    }
+
+    /** Placeholders whose value comes from the database (require async refresh). */
+    private fun isDatabaseBacked(key: String): Boolean =
+        isPlayerSpecific(key) || key.contains("top_")
+
+    private fun resolveSync(key: String, placeholder: String): String = when {
+        key.startsWith("cobbleranked:season_") -> resolveSeason(key)
+        key.startsWith("cobbleranked_season_") -> resolveSeason(key)
+        else -> placeholder
+    }
+
+    /**
+     * Background refresh: runs the DB query on Dispatchers.IO and writes the result into the
+     * cache. Never blocks the caller. Per-key guard prevents duplicate concurrent queries.
+     */
+    private fun scheduleRefresh(cacheKey: String, key: String, player: ServerPlayerEntity?) {
+        if (refreshing.putIfAbsent(cacheKey, true) != null) return
+        scope.launch {
+            try {
+                val result = computeDatabaseValue(key, player)
+                cache[cacheKey] = CachedValue(result, System.currentTimeMillis())
+            } finally {
+                refreshing.remove(cacheKey)
+            }
+        }
+    }
+
+    /** Suspend computation of a DB-backed placeholder. Runs off the main thread. */
+    private suspend fun computeDatabaseValue(key: String, player: ServerPlayerEntity?): String = when {
+        key.startsWith("cobbleranked:singles_") -> computeFormatStat(key, "singles", BattleFormat.SINGLES, player)
+        key.startsWith("cobbleranked:doubles_") -> computeFormatStat(key, "doubles", BattleFormat.DOUBLES, player)
+        key.startsWith("cobbleranked:triples_") -> computeFormatStat(key, "triples", BattleFormat.TRIPLES, player)
+        key.startsWith("cobbleranked:top_singles_") -> computeFormatTopPlayer(key, "singles", BattleFormat.SINGLES)
+        key.startsWith("cobbleranked:top_doubles_") -> computeFormatTopPlayer(key, "doubles", BattleFormat.DOUBLES)
+        key.startsWith("cobbleranked:top_triples_") -> computeFormatTopPlayer(key, "triples", BattleFormat.TRIPLES)
+        key.startsWith("cobbleranked:top_") -> computeTopPlayer(key)
+        key.startsWith("cobbleranked_singles_") -> computeFormatStat(key, "singles", BattleFormat.SINGLES, player)
+        key.startsWith("cobbleranked_doubles_") -> computeFormatStat(key, "doubles", BattleFormat.DOUBLES, player)
+        key.startsWith("cobbleranked_triples_") -> computeFormatStat(key, "triples", BattleFormat.TRIPLES, player)
+        key.startsWith("cobbleranked_top_singles_") -> computeFormatTopPlayer(key, "singles", BattleFormat.SINGLES)
+        key.startsWith("cobbleranked_top_doubles_") -> computeFormatTopPlayer(key, "doubles", BattleFormat.DOUBLES)
+        key.startsWith("cobbleranked_top_triples_") -> computeFormatTopPlayer(key, "triples", BattleFormat.TRIPLES)
+        key.startsWith("cobbleranked_top_") -> computeTopPlayer(key)
+        else -> key
+    }
+
+    /** Safe default served immediately on cold cache, before the async refresh lands. */
+    private fun defaultFor(key: String, player: ServerPlayerEntity?): String = when {
+        key.contains("top_") -> {
+            val field = key.substringAfterLast('_')
+            getTopPlayerFallback(field)
+        }
+        isPlayerSpecific(key) -> {
+            val stat = key.substringAfterLast('_')
+            formatStatFallback(stat, player == null).let { it ?: key }
+        }
+        else -> key
     }
 
     private fun isPlayerSpecific(key: String): Boolean =
         listOf("singles_", "doubles_", "triples_").any { key.contains(it) }
 
-    private fun resolveFormatStat(key: String, prefix: String, format: BattleFormat, player: ServerPlayerEntity?): String {
+    /** Fallback value for a player format stat. Returns null when [stat] is unrecognized. */
+    private fun formatStatFallback(stat: String, @Suppress("UNUSED_PARAMETER") noPlayer: Boolean): String? = when (stat) {
+        "elo" -> RatingService.getStartingElo().toString()
+        "wins", "games", "losses" -> "0"
+        "winrate" -> "0.0%"
+        "tier" -> "Unranked"
+        "rank" -> "-"
+        else -> null
+    }
+
+    private suspend fun computeFormatStat(key: String, prefix: String, format: BattleFormat, player: ServerPlayerEntity?): String {
         val stat = if (key.contains(":")) {
             key.removePrefix("cobbleranked:${prefix}_")
         } else {
             key.removePrefix("cobbleranked_${prefix}_")
         }
 
-        if (player == null) return when (stat) {
-            "elo" -> RatingService.getStartingElo().toString()
-            "wins", "games", "losses" -> "0"
-            "winrate" -> "0.0%"
-            "tier" -> "Unranked"
-            "rank" -> "-"
-            else -> key
-        }
+        if (player == null) return formatStatFallback(stat, noPlayer = true) ?: key
 
-        return runBlocking {
-            try {
-                val seasonName = ServiceLocator.seasonManager?.currentSeason?.name ?: "Unknown"
-                val stats = ServiceLocator.formatStatsRepository.find(player.uuid, format, seasonName)
-                val elo = stats?.elo ?: RatingService.getStartingElo()
-                val wins = stats?.wins ?: 0
-                val losses = (stats?.matches ?: 0) - wins
+        return try {
+            val seasonName = ServiceLocator.seasonManager?.currentSeason?.name ?: "Unknown"
+            val stats = ServiceLocator.formatStatsRepository.find(player.uuid, format, seasonName)
+            val elo = stats?.elo ?: RatingService.getStartingElo()
+            val wins = stats?.wins ?: 0
+            val losses = (stats?.matches ?: 0) - wins
 
-                when (stat) {
-                    "elo" -> elo.toString()
-                    "wins" -> wins.toString()
-                    "losses" -> losses.toString()
-                    "games" -> (wins + losses).toString()
-                    "winrate" -> if (wins + losses > 0) "%.1f%%".format(wins * 100.0 / (wins + losses)) else "0.0%"
-                    "tier" -> getTierName(elo)
-                    "rank" -> getPlayerRank(player.uuid, format)
-                    else -> key
-                }
-            } catch (e: Exception) {
-                when (stat) {
-                    "elo" -> RatingService.getStartingElo().toString()
-                    "wins", "losses", "games" -> "0"
-                    "winrate" -> "0.0%"
-                    "tier" -> "Unranked"
-                    "rank" -> "-"
-                    else -> key
-                }
+            when (stat) {
+                "elo" -> elo.toString()
+                "wins" -> wins.toString()
+                "losses" -> losses.toString()
+                "games" -> (wins + losses).toString()
+                "winrate" -> if (wins + losses > 0) "%.1f%%".format(wins * 100.0 / (wins + losses)) else "0.0%"
+                "tier" -> getTierName(elo)
+                "rank" -> getPlayerRank(player.uuid, format)
+                else -> key
             }
+        } catch (e: Exception) {
+            formatStatFallback(stat, noPlayer = false) ?: key
         }
     }
 
@@ -173,7 +232,7 @@ object PlaceholderService {
         }
     }
 
-    private fun resolveTopPlayer(key: String): String {
+    private suspend fun computeTopPlayer(key: String): String {
         val prefixToRemove = if (key.contains(":")) "cobbleranked:top_" else "cobbleranked_top_"
         val parts = key.removePrefix(prefixToRemove).split("_", limit = 2)
         if (parts.size != 2) return key
@@ -181,10 +240,10 @@ object PlaceholderService {
         val rank = parts[0].toIntOrNull() ?: return key
         val field = parts[1]
 
-        return resolveTopPlayerField(rank, field, BattleFormat.SINGLES)
+        return computeTopPlayerField(rank, field, BattleFormat.SINGLES)
     }
 
-    private fun resolveFormatTopPlayer(key: String, prefix: String, format: BattleFormat): String {
+    private suspend fun computeFormatTopPlayer(key: String, prefix: String, format: BattleFormat): String {
         val prefixToRemove = if (key.contains(":")) "cobbleranked:top_${prefix}_" else "cobbleranked_top_${prefix}_"
         val parts = key.removePrefix(prefixToRemove).split("_", limit = 2)
         if (parts.size != 2) return key
@@ -192,33 +251,31 @@ object PlaceholderService {
         val rank = parts[0].toIntOrNull() ?: return key
         val field = parts[1]
 
-        return resolveTopPlayerField(rank, field, format)
+        return computeTopPlayerField(rank, field, format)
     }
 
-    private fun resolveTopPlayerField(rank: Int, field: String, format: BattleFormat): String {
+    private suspend fun computeTopPlayerField(rank: Int, field: String, format: BattleFormat): String {
         if (rank < 1 || rank > 100) return "-"
 
-        return runBlocking {
-            try {
-                val seasonName = ServiceLocator.seasonManager?.currentSeason?.name ?: "Unknown"
-                val topPlayers = ServiceLocator.formatStatsRepository.findTopByFormat(format, seasonName, rank)
+        return try {
+            val seasonName = ServiceLocator.seasonManager?.currentSeason?.name ?: "Unknown"
+            val topPlayers = ServiceLocator.formatStatsRepository.findTopByFormat(format, seasonName, rank)
 
-                if (topPlayers.size < rank) return@runBlocking getTopPlayerFallback(field)
-                val stats = topPlayers[rank - 1]
-                val losses = stats.matches - stats.wins
+            if (topPlayers.size < rank) return getTopPlayerFallback(field)
+            val stats = topPlayers[rank - 1]
+            val losses = stats.matches - stats.wins
 
-                when (field) {
-                    "name" -> getPlayerName(stats.uuid)
-                    "elo" -> stats.elo.toString()
-                    "wins" -> stats.wins.toString()
-                    "losses" -> losses.toString()
-                    "games" -> stats.matches.toString()
-                    "winrate" -> if (stats.matches > 0) "%.1f%%".format(stats.wins * 100.0 / stats.matches) else "0.0%"
-                    else -> "-"
-                }
-            } catch (e: Exception) {
-                getTopPlayerFallback(field)
+            when (field) {
+                "name" -> getPlayerName(stats.uuid)
+                "elo" -> stats.elo.toString()
+                "wins" -> stats.wins.toString()
+                "losses" -> losses.toString()
+                "games" -> stats.matches.toString()
+                "winrate" -> if (stats.matches > 0) "%.1f%%".format(stats.wins * 100.0 / stats.matches) else "0.0%"
+                else -> "-"
             }
+        } catch (e: Exception) {
+            getTopPlayerFallback(field)
         }
     }
 
@@ -269,5 +326,25 @@ object PlaceholderService {
         return result
     }
 
-    fun clearCache() = cache.clear()
+    /**
+     * Optional pre-warm hook (e.g. on battle-end): refresh this player's per-format stat
+     * placeholders in the background so the next scoreboard/tab tick serves fresh values
+     * instead of a one-tick-stale snapshot. Fire-and-forget, never blocks the caller.
+     */
+    fun prewarmPlayer(player: ServerPlayerEntity) {
+        val uuid = player.uuid
+        val formats = listOf("singles", "doubles", "triples")
+        val stats = listOf("elo", "wins", "losses", "games", "winrate", "tier", "rank")
+        for (format in formats) {
+            for (stat in stats) {
+                val key = "cobbleranked_${format}_$stat"
+                scheduleRefresh("${key}_$uuid", key, player)
+            }
+        }
+    }
+
+    fun clearCache() {
+        cache.clear()
+        refreshing.clear()
+    }
 }

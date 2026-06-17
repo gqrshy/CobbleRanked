@@ -56,7 +56,14 @@ object RatingService {
         val expectedWinner = 1.0 / (1.0 + 10.0.pow((loserElo - winnerElo) / 400.0))
         val expectedLoser = 1.0 - expectedWinner
 
-        val winnerChange = (winnerK * (1.0 - expectedWinner)).roundToInt()
+        var winnerChange = (winnerK * (1.0 - expectedWinner)).roundToInt()
+        // High-end grind: once the winner is at/above the configured threshold, guarantee a
+        // minimum gain per win. Pure Elo grants ~0 for beating much weaker opponents, which caps
+        // the top far below a target like 5000; this lets the best (high winrate) climb by volume.
+        // Below the threshold the ladder stays pure skill-based Elo. 0 = disabled.
+        if (psConfig.minWinGain > 0 && winnerElo >= psConfig.minWinGainAboveElo) {
+            winnerChange = max(winnerChange, psConfig.minWinGain)
+        }
         val loserChange = (loserK * (0.0 - expectedLoser)).roundToInt()
 
         val winnerNewElo = max(winnerElo + winnerChange, config.floorElo)

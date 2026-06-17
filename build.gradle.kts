@@ -6,7 +6,7 @@ plugins {
 }
 
 group = "com.gashi"
-version = "2.0.30"
+version = "2.0.66"
 
 repositories {
     mavenCentral()
@@ -48,7 +48,7 @@ dependencies {
     compileOnly("org.apache.commons:commons-pool2:2.12.0")
     compileOnly("blue.endless:jankson:1.2.3")
 
-    modCompileOnly("com.cobblemon:fabric:1.7.1+1.21.1")
+    modCompileOnly("com.cobblemon:fabric:1.7.3+1.21.1")
     compileOnly("net.luckperms:api:5.4")
     modCompileOnly("eu.pb4:placeholder-api:2.4.2+1.21")
 

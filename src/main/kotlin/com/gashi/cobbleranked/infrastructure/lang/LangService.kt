@@ -1,9 +1,9 @@
 package com.gashi.cobbleranked.infrastructure.lang
 
-import blue.endless.jankson.Jankson
-import blue.endless.jankson.JsonArray
-import blue.endless.jankson.JsonObject
-import blue.endless.jankson.JsonPrimitive
+import com.gashi.shaded.jankson.Jankson
+import com.gashi.shaded.jankson.JsonArray
+import com.gashi.shaded.jankson.JsonObject
+import com.gashi.shaded.jankson.JsonPrimitive
 import net.fabricmc.loader.api.FabricLoader
 import net.minecraft.text.Text
 import org.slf4j.LoggerFactory

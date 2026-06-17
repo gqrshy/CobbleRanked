@@ -24,12 +24,20 @@ enum class RestrictionLevel {
 object RestrictionService {
     private val playerLevels = ConcurrentHashMap<UUID, RestrictionLevel>()
 
+    // FIX (audit C1): log every state transition. Stale restriction has been the silent
+    // killer of multiple click flows — at least making the transitions visible in the log
+    // lets us correlate "no click" complaints with state.
+    private val logger = org.slf4j.LoggerFactory.getLogger(RestrictionService::class.java)
+
     fun setLevel(playerUuid: UUID, level: RestrictionLevel) {
+        val previous = getLevel(playerUuid)
+        if (previous == level) return
         if (level == RestrictionLevel.NONE) {
             playerLevels.remove(playerUuid)
         } else {
             playerLevels[playerUuid] = level
         }
+        logger.debug("[Restriction] {} : {} → {}", playerUuid, previous, level)
     }
 
     fun getLevel(playerUuid: UUID): RestrictionLevel =

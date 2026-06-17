@@ -28,13 +28,17 @@ class QueueManager(
     private val fleePenalties = ConcurrentHashMap<UUID, Instant>()
     private val matchCooldowns = ConcurrentHashMap<UUID, Instant>()
     private val queueJoinCooldowns = ConcurrentHashMap<UUID, Instant>()
+    // Last time we broadcast a "someone is searching ranked X" chat alert, per format (anti-spam).
+    private val lastQueueAnnouncement = ConcurrentHashMap<BattleFormat, Long>()
     private val lock = ReentrantLock()
     private var lastRedisErrorNotification: Long = 0
     private val NOTIFICATION_COOLDOWN = 300_000L // 5 minutes
 
     private val cooldownConfig get() = ServiceLocator.config.battle.cooldowns
 
-    private var onMatchFound: ((MatchPair) -> Unit)? = null
+    // Returns true if the match was actually started (players should leave the queue),
+    // false if it could not start (e.g. no arena available) so they stay queued and retry.
+    private var onMatchFound: ((MatchPair) -> Boolean)? = null
     private var updateJob: Job? = null
     private var fleeDecayJob: Job? = null
 
@@ -43,7 +47,7 @@ class QueueManager(
         startFleeDecayTask()
     }
 
-    fun setOnMatchFound(callback: (MatchPair) -> Unit) {
+    fun setOnMatchFound(callback: (MatchPair) -> Boolean) {
         onMatchFound = callback
     }
 
@@ -163,7 +167,69 @@ class QueueManager(
         }
 
         RestrictionService.setLevel(playerUuid, RestrictionLevel.QUEUE)
+
+        // Instant chat alert when a RANKED player becomes the only one waiting in this format, so
+        // potential opponents can hop in and cut the wait. The cooldown inside prevents spam if
+        // several players queue at once.
+        if (isRanked) {
+            val annCfg = ServiceLocator.config.matchmaking.queueAnnouncements
+            val rankedWaiting = queues[format]?.count { it.isRanked } ?: 0
+            if (annCfg.announceOnJoin && rankedWaiting == 1) announceQueueSearching(format)
+        }
+
         QueueResult.Success(format)
+    }
+
+    /**
+     * Broadcast a (optionally clickable) chat alert that someone is searching for a ranked match
+     * in [format]. Rate-limited per format by the configured reminder interval.
+     */
+    private fun announceQueueSearching(format: BattleFormat) {
+        val cfg = ServiceLocator.config.matchmaking.queueAnnouncements
+        if (!cfg.enabled) return
+        val now = System.currentTimeMillis()
+        val cooldownMs = cfg.reminderIntervalMinutes.coerceAtLeast(1) * 60_000L
+        if (now - (lastQueueAnnouncement[format] ?: 0L) < cooldownMs) return
+        lastQueueAnnouncement[format] = now
+
+        val server = ServiceLocator.server ?: return
+        server.execute {
+            val base = LangService.getText("queue_announce_searching", "{battle_format}" to format.displayName)
+            val message = if (cfg.clickable) {
+                base.copy().styled { style ->
+                    style.withClickEvent(net.minecraft.text.ClickEvent(net.minecraft.text.ClickEvent.Action.RUN_COMMAND, cfg.command))
+                }
+            } else {
+                base
+            }
+            server.playerManager.playerList.forEach { player ->
+                // Don't ping players already in a battle; everyone else (idle or queued) sees it.
+                if (!ServiceLocator.battleCoordinator.isInMatch(player.uuid)) {
+                    player.sendMessage(message)
+                }
+            }
+        }
+    }
+
+    /**
+     * Periodic reminder: if a ranked format still has someone waiting (longer than the configured
+     * minimum), re-broadcast the alert. The per-format cooldown spaces these to the reminder
+     * interval. Called once per second from the queue update task.
+     */
+    private fun maybeAnnounceQueueReminders() {
+        val cfg = ServiceLocator.config.matchmaking.queueAnnouncements
+        if (!cfg.enabled || cfg.reminderIntervalMinutes <= 0) return
+        val nowMs = System.currentTimeMillis()
+        val minWaitMs = cfg.minWaitSeconds.coerceAtLeast(0) * 1000L
+        val formatsWaiting = lock.withLock {
+            queues.entries.mapNotNull { (format, list) ->
+                val ranked = list.filter { it.isRanked }
+                if (ranked.isEmpty()) return@mapNotNull null
+                val oldestWaitMs = ranked.maxOf { nowMs - it.joinedAt.toEpochMilli() }
+                if (oldestWaitMs >= minWaitMs) format else null
+            }
+        }
+        formatsWaiting.forEach { announceQueueSearching(it) }
     }
 
     fun removeFromQueue(uuid: UUID, clearRestriction: Boolean = true, applyQueueJoinCooldown: Boolean = true): Boolean = lock.withLock {
@@ -302,8 +368,19 @@ class QueueManager(
                     queue.removeAll { it.uuid == pair.player1.uuid || it.uuid == pair.player2.uuid }
                     return@forEach
                 }
-                queue.removeAll { it.uuid == pair.player1.uuid || it.uuid == pair.player2.uuid }
-                onMatchFound?.invoke(pair)
+                // FIX (audit A4/matchmaking): do NOT drop players from the queue until the
+                // match has actually been created. startMatch returns false when no arena is
+                // free; previously both players were silently removed and never re-queued,
+                // which on a single-arena server made "two players never match" look like a
+                // matchmaking bug. Keep them queued so the next tick retries once an arena frees.
+                val started = onMatchFound?.invoke(pair) ?: false
+                if (started) {
+                    queue.removeAll { it.uuid == pair.player1.uuid || it.uuid == pair.player2.uuid }
+                } else {
+                    CobbleRankedMod.logger.debug(
+                        "[QueueManager] Match could not start (no arena?) — keeping ${pair.player1.uuid} & ${pair.player2.uuid} queued for retry"
+                    )
+                }
             }
         }
     }
@@ -318,6 +395,8 @@ class QueueManager(
     }
 
     private fun updateQueueDisplay() {
+        // Runs every second; the reminder has its own enabled-check + cooldown so this is cheap.
+        maybeAnnounceQueueReminders()
         if (!ServiceLocator.config.battle.announcements.showActionbarWhileQueued) return
         val server = ServiceLocator.server ?: return
 

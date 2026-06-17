@@ -153,6 +153,10 @@ class MongoMissionRepository(private val database: MongoDatabase) : MissionRepos
         milestonesCollection.deleteMany(Filters.empty())
     }
 
+    override suspend fun resetClaimedMilestones(uuid: UUID): Int = withContext(Dispatchers.IO) {
+        milestonesCollection.deleteMany(Filters.eq("uuid", uuid.toString())).deletedCount.toInt()
+    }
+
     private fun Document.toPlayerMission() = PlayerMission(
         uuid = UUID.fromString(getString("uuid")),
         missionId = getString("mission_id"),

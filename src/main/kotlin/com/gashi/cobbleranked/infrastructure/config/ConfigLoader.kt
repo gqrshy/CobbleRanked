@@ -148,7 +148,16 @@ object ConfigLoader {
                 try {
                     yaml.decodeFromString(serializer, path.readText())
                 } catch (e: Exception) {
-                    CobbleRankedMod.logger.error("Failed to parse config ${path.fileName}: ${e.message}. Using defaults.", e)
+                    // FIX (audit B5): SHOUT loud so admins notice. Silently falling back to
+                    // defaults has burned multiple players.
+                    val banner = "━".repeat(72)
+                    CobbleRankedMod.logger.error(banner)
+                    CobbleRankedMod.logger.error("[CobbleRanked] CONFIG PARSE FAILED — falling back to hard-coded defaults")
+                    CobbleRankedMod.logger.error("[CobbleRanked]   file: ${path.fileName}")
+                    CobbleRankedMod.logger.error("[CobbleRanked]   error: ${e.message}")
+                    CobbleRankedMod.logger.error("[CobbleRanked]   ► Server is using DEFAULTS until this file is fixed.")
+                    CobbleRankedMod.logger.error("[CobbleRanked]   ► Run /rankedadmin reload after fixing.")
+                    CobbleRankedMod.logger.error(banner, e)
                     default
                 }
             }

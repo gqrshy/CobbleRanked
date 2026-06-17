@@ -32,7 +32,8 @@ object RankChangeListener {
         // Update permissions asynchronously using ServiceLocator's coroutine scope
         ServiceLocator.modScope.launch {
             try {
-                val oldKey = if (oldTier == RankTier.POKEBALL) null else oldTier.name
+                // ordinal == 0 is the starting tier (whatever its name) — no previous LuckPerms group to remove.
+                val oldKey = if (oldTier.ordinal == 0) null else oldTier.name
                 val newKey = newTier.name
 
                 permissionService.updateRankPermissions(uuid, oldKey, newKey)

@@ -112,8 +112,11 @@ class RankedGui(private val player: ServerPlayerEntity) : SimpleGui(LangService.
         val isInQueue = ServiceLocator.queueManager.isInQueue(player.uuid)
         val currentFormat = ServiceLocator.queueManager.getPlayerFormat(player.uuid)
 
-        // Player info button (configurable slot)
-        setItem(guiConfig.playerInfoSlot, createMultiFormatStatsItem()) {
+        // Player info button (configurable slot).
+        // TPS FIX: build the item synchronously WITHOUT touching the DB (placeholder lore),
+        // then load the per-format stats off the main thread and repopulate this slot
+        // on completion. Opening the GUI must never block the server tick on JDBC.
+        setItem(guiConfig.playerInfoSlot, createMultiFormatStatsItem(null)) {
             if (canRefreshStats(player.uuid)) {
                 recordRefresh(player.uuid)
                 SoundUtil.playButtonClick(player)
@@ -126,6 +129,7 @@ class RankedGui(private val player: ServerPlayerEntity) : SimpleGui(LangService.
                     "{cooldown_seconds}" to remaining.toString()))
             }
         }
+        loadPlayerStatsAsync()
 
         // Format queue buttons (configurable slots and items)
         enabledFormats.forEach { format ->
@@ -159,7 +163,9 @@ class RankedGui(private val player: ServerPlayerEntity) : SimpleGui(LangService.
             SoundUtil.playButtonClick(player)
             allowClose()
             close(player)
-            RewardGui(player).open()
+            // Default entry point is now the claim-focused mailbox GUI.
+            // The classic progression view (RewardGui) is reachable from within PendingRewardsGui.
+            PendingRewardsGui(player).open()
         }
     }
 
@@ -233,7 +239,13 @@ class RankedGui(private val player: ServerPlayerEntity) : SimpleGui(LangService.
         return stack
     }
 
-    private fun createMultiFormatStatsItem(): ItemStack {
+    /**
+     * Build the player-info item.
+     *
+     * @param statsByFormat per-format stats already loaded off-thread, or null while the
+     * async load is still in flight (renders a "loading" placeholder instead of blocking).
+     */
+    private fun createMultiFormatStatsItem(statsByFormat: Map<BattleFormat, FormatStats?>?): ItemStack {
         val displayConfig = guiConfig.playerInfoDisplay
         val stack = createItemFromMaterial(displayConfig.material, displayConfig.customModelData)
         stack.set(DataComponentTypes.PROFILE, ProfileComponent(player.gameProfile))
@@ -246,15 +258,14 @@ class RankedGui(private val player: ServerPlayerEntity) : SimpleGui(LangService.
         val enabledFormats = BattleFormat.enabledFormats()
             .filter { !it.isRandomBattle }
 
-        // Load stats synchronously using runBlocking to ensure lore is populated
-        kotlinx.coroutines.runBlocking {
-            // Get seasonName: prefer SeasonManager, fall back to DB query, then default to "Unknown"
-            // This handles cross-server scenarios where SeasonManager might not be fully synced
-            val seasonName = ServiceLocator.seasonManager?.currentSeason?.name
-                ?: ServiceLocator.seasonRepository.findCurrent()?.name
-                ?: "Unknown"
+        if (statsByFormat == null) {
+            // Stats not loaded yet — show a non-blocking loading line. The async loader
+            // will repopulate this slot with real numbers as soon as the DB query returns.
+            lore.add(Text.literal(""))
+            lore.add(LangService.getText("player_info_loading"))
+        } else {
             enabledFormats.forEach { format ->
-                val stats = ServiceLocator.formatStatsRepository.find(player.uuid, format, seasonName)
+                val stats = statsByFormat[format]
                 val elo = stats?.elo ?: FormatStats.DEFAULT_ELO
                 val wins = stats?.wins ?: 0
                 val matches = stats?.matches ?: 0
@@ -283,6 +294,59 @@ class RankedGui(private val player: ServerPlayerEntity) : SimpleGui(LangService.
 
         stack.set(DataComponentTypes.LORE, LoreComponent(lore))
         return stack
+    }
+
+    /**
+     * Load this player's per-format stats off the main server thread and, once they are
+     * available, repopulate the player-info slot on the main thread. Replaces the previous
+     * runBlocking-at-open that stalled the server tick on JDBC.
+     *
+     * NOTE: only the stats READ moves async. Inventory mutation (setItem) is marshalled back
+     * to the server thread, so the GUI stays consistent with the rest of the tick.
+     */
+    private fun loadPlayerStatsAsync() {
+        val enabledFormats = BattleFormat.enabledFormats()
+            .filter { !it.isRandomBattle }
+
+        guiScope.launch(Dispatchers.IO) {
+            val loaded: Map<BattleFormat, FormatStats?> = try {
+                // Get seasonName: prefer SeasonManager, fall back to DB query, then default to "Unknown"
+                // This handles cross-server scenarios where SeasonManager might not be fully synced
+                val seasonName = ServiceLocator.seasonManager?.currentSeason?.name
+                    ?: ServiceLocator.seasonRepository.findCurrent()?.name
+                    ?: "Unknown"
+                enabledFormats.associateWith { format ->
+                    ServiceLocator.formatStatsRepository.find(player.uuid, format, seasonName)
+                }
+            } catch (e: Exception) {
+                com.gashi.cobbleranked.CobbleRankedMod.logger.error(
+                    "[RankedGui] Failed to load stats for player-info item (player=${player.uuid}): ${e.message}", e
+                )
+                // Render defaults rather than spinning on "loading" forever.
+                enabledFormats.associateWith { null }
+            }
+
+            // Marshal the inventory update back onto the server main thread.
+            ServiceLocator.server?.execute {
+                if (player.isRemoved) return@execute
+                setItem(guiConfig.playerInfoSlot, createMultiFormatStatsItem(loaded)) {
+                    if (canRefreshStats(player.uuid)) {
+                        recordRefresh(player.uuid)
+                        SoundUtil.playButtonClick(player)
+                        player.sendMessage(LangService.getText("player_info_refreshed"))
+                        loadItems()
+                    } else {
+                        val remaining = getRemainingCooldown(player.uuid)
+                        SoundUtil.playError(player)
+                        player.sendMessage(LangService.getText("player_info_refresh_cooldown",
+                            "{cooldown_seconds}" to remaining.toString()))
+                    }
+                }
+                // Inventory mutation happened on the server thread; GenericContainerScreenHandler
+                // picks up the changed slot in its per-tick sendContentUpdates (same mechanism the
+                // existing click-to-refresh path relies on), so the client sees the fresh lore.
+            }
+        }
     }
 
 
@@ -329,7 +393,17 @@ class RankedGui(private val player: ServerPlayerEntity) : SimpleGui(LangService.
             val seasonName = ServiceLocator.seasonManager?.currentSeason?.name
                 ?: ServiceLocator.seasonRepository.findCurrent()?.name
                 ?: "Unknown"
-            val stats = ServiceLocator.formatStatsRepository.find(player.uuid, format, seasonName)
+            // Defensive: a DB error here (e.g. a missing/locked format_stats table) must NOT
+            // silently kill this coroutine and leave the player un-queued with zero feedback —
+            // that manifested as "matchmaking doesn't search". Fall back to default ELO + log.
+            val stats = try {
+                ServiceLocator.formatStatsRepository.find(player.uuid, format, seasonName)
+            } catch (e: Exception) {
+                com.gashi.cobbleranked.CobbleRankedMod.logger.error(
+                    "[RankedGui] Failed to load stats for queue join (player=${player.uuid}, format=$format, season=$seasonName): ${e.message}", e
+                )
+                null
+            }
 
             val party = Cobblemon.storage.getParty(player)
             val partyList = party.toList()

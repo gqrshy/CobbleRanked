@@ -9,30 +9,13 @@ object SchemaInitializer {
     fun initialize(conn: Connection, dialect: SqlDialect) {
         val autoInc = dialect.autoIncrementKeyword
 
-        // Check and migrate v1 schema if needed
-        migrateFromV1IfNeeded(conn, dialect)
-
-        // Migrate pending_rewards id column to larger size if needed
-        migratePendingRewardsIdColumn(conn, dialect)
-
-        // Migrate from season_id to season_name if needed
-        migrateToSeasonName(conn, dialect)
-
-        // Migrate highest_elo column to format_stats if needed
-        migrateHighestEloColumn(conn, dialect)
-
-        // Migrate is_winner column to battle_records if needed
-        migrateIsWinnerColumn(conn, dialect)
-
-        // Migrate last_match_at column to format_stats if needed
-        migrateLastMatchAtColumn(conn, dialect)
-
-        // Migrate player_uuid/opponent_uuid columns to battle_records if needed
-        migrateBattleRecordsUuidColumns(conn, dialect)
-
-        // Cleanup partial migrations: forcefully drop season_id if both columns exist
-        cleanupPartialMigration(conn, dialect)
-
+        // FIX (critical): create the base schema FIRST with idempotent `CREATE TABLE IF NOT EXISTS`,
+        // THEN run the column migrations. Previously the migrations ran BEFORE these CREATEs; a
+        // destructive SQLite recreate-table migration could DROP format_stats, and if any later
+        // step threw before this block, the table was left PERMANENTLY missing across restarts
+        // ("no such table: format_stats" — breaking setelo, redistribute, leaderboards, everything).
+        // Creating tables first guarantees they always exist; on fresh/repaired DBs every column is
+        // already present so the destructive migrations below simply skip.
         conn.createStatement().use { stmt ->
             stmt.execute("""
                 CREATE TABLE IF NOT EXISTS player_stats (
@@ -79,9 +62,13 @@ object SchemaInitializer {
                     season_name VARCHAR(64),
                     reward_type VARCHAR(32),
                     commands TEXT,
-                    claimed BOOLEAN DEFAULT FALSE
+                    claimed BOOLEAN DEFAULT FALSE,
+                    created_at BIGINT DEFAULT 0
                 )
             """.trimIndent())
+
+            // Migration: add created_at column to existing pending_rewards tables.
+            migratePendingRewardsCreatedAt(conn, dialect)
 
             stmt.execute("""
                 CREATE TABLE IF NOT EXISTS player_missions (
@@ -159,6 +146,18 @@ object SchemaInitializer {
                 // Index might already exist
             }
         }
+
+        // Column migrations run AFTER the base tables exist (see note above). Each is
+        // independently guarded (tableExists/hasColumn) and swallows its own errors, so a single
+        // failing migration can never prevent the base schema from being present.
+        migrateFromV1IfNeeded(conn, dialect)
+        migratePendingRewardsIdColumn(conn, dialect)
+        migrateToSeasonName(conn, dialect)
+        migrateHighestEloColumn(conn, dialect)
+        migrateIsWinnerColumn(conn, dialect)
+        migrateLastMatchAtColumn(conn, dialect)
+        migrateBattleRecordsUuidColumns(conn, dialect)
+        cleanupPartialMigration(conn, dialect)
     }
 
     /**
@@ -286,7 +285,12 @@ object SchemaInitializer {
 
             // format_stats migration
             if (migrateFormatStats) {
+                // Atomic recreate (see migrateHighestEloColumn): never leave format_stats dropped
+                // on a mid-sequence failure. Clean leftover temp table from a prior aborted run.
+                val prevAutoCommit = conn.autoCommit
+                conn.autoCommit = false
                 try {
+                    stmt.execute("DROP TABLE IF EXISTS format_stats_new")
                     // Create temp table with new schema
                     stmt.execute("""
                         CREATE TABLE format_stats_new (
@@ -313,9 +317,13 @@ object SchemaInitializer {
                     """.trimIndent())
                     stmt.execute("DROP TABLE format_stats")
                     stmt.execute("ALTER TABLE format_stats_new RENAME TO format_stats")
+                    conn.commit()
                     logger.info("[CobbleRanked] Migrated format_stats to season_name (SQLite)")
                 } catch (e: Exception) {
+                    conn.rollback()
                     logger.debug("SQLite format_stats migration: ${e.message}")
+                } finally {
+                    conn.autoCommit = prevAutoCommit
                 }
             }
 
@@ -379,6 +387,27 @@ object SchemaInitializer {
     /**
      * Migrate pending_rewards.id column from VARCHAR(64) to VARCHAR(128) if needed.
      */
+    /**
+     * Add `created_at` column to pending_rewards if missing. Used by the 30-day expiration
+     * cleanup task to identify stale unclaimed rows.
+     */
+    private fun migratePendingRewardsCreatedAt(conn: Connection, dialect: SqlDialect) {
+        try {
+            if (!tableExists(conn, "pending_rewards")) return
+            if (hasColumn(conn, "pending_rewards", "created_at")) return
+
+            logger.info("[CobbleRanked] Migrating pending_rewards: adding created_at column...")
+            conn.createStatement().use { stmt ->
+                stmt.execute("ALTER TABLE pending_rewards ADD COLUMN created_at BIGINT DEFAULT 0")
+                // Backfill existing rows with current time so they aren't immediately expired.
+                stmt.execute("UPDATE pending_rewards SET created_at = ${System.currentTimeMillis()} WHERE created_at = 0")
+            }
+            logger.info("[CobbleRanked] pending_rewards.created_at migration complete")
+        } catch (e: Exception) {
+            logger.warn("[CobbleRanked] pending_rewards.created_at migration failed (will retry next start): ${e.message}")
+        }
+    }
+
     private fun migratePendingRewardsIdColumn(conn: Connection, dialect: SqlDialect) {
         try {
             // Skip if table doesn't exist yet (fresh install)
@@ -427,31 +456,45 @@ object SchemaInitializer {
                         stmt.execute("UPDATE format_stats SET highest_elo = elo WHERE highest_elo = 1000")
                     }
                     is SqliteDialect -> {
-                        // SQLite requires table recreation for column additions
-                        stmt.execute("""
-                            CREATE TABLE IF NOT EXISTS format_stats_highest_elo (
-                                uuid VARCHAR(36),
-                                format VARCHAR(32),
-                                season_name VARCHAR(64),
-                                elo INT DEFAULT 1000,
-                                highest_elo INT DEFAULT 1000,
-                                rd DOUBLE DEFAULT 350.0,
-                                volatility DOUBLE DEFAULT 0.06,
-                                matches INT DEFAULT 0,
-                                wins INT DEFAULT 0,
-                                current_streak INT DEFAULT 0,
-                                best_streak INT DEFAULT 0,
-                                flee_count INT DEFAULT 0,
-                                PRIMARY KEY (uuid, format, season_name)
-                            )
-                        """.trimIndent())
-                        stmt.execute("""
-                            INSERT INTO format_stats_highest_elo
-                            SELECT uuid, format, season_name, elo, elo, rd, volatility, matches, wins, current_streak, best_streak, flee_count
-                            FROM format_stats
-                        """.trimIndent())
-                        stmt.execute("DROP TABLE format_stats")
-                        stmt.execute("ALTER TABLE format_stats_highest_elo RENAME TO format_stats")
+                        // SQLite requires table recreation for column additions. Run the whole
+                        // drop+rename ATOMICALLY: a mid-sequence failure (e.g. failed RENAME)
+                        // previously left format_stats dropped → "no such table: format_stats".
+                        // Also drop any leftover temp table from a prior aborted run first.
+                        val prevAutoCommit = conn.autoCommit
+                        conn.autoCommit = false
+                        try {
+                            stmt.execute("DROP TABLE IF EXISTS format_stats_highest_elo")
+                            stmt.execute("""
+                                CREATE TABLE format_stats_highest_elo (
+                                    uuid VARCHAR(36),
+                                    format VARCHAR(32),
+                                    season_name VARCHAR(64),
+                                    elo INT DEFAULT 1000,
+                                    highest_elo INT DEFAULT 1000,
+                                    rd DOUBLE DEFAULT 350.0,
+                                    volatility DOUBLE DEFAULT 0.06,
+                                    matches INT DEFAULT 0,
+                                    wins INT DEFAULT 0,
+                                    current_streak INT DEFAULT 0,
+                                    best_streak INT DEFAULT 0,
+                                    flee_count INT DEFAULT 0,
+                                    PRIMARY KEY (uuid, format, season_name)
+                                )
+                            """.trimIndent())
+                            stmt.execute("""
+                                INSERT INTO format_stats_highest_elo
+                                SELECT uuid, format, season_name, elo, elo, rd, volatility, matches, wins, current_streak, best_streak, flee_count
+                                FROM format_stats
+                            """.trimIndent())
+                            stmt.execute("DROP TABLE format_stats")
+                            stmt.execute("ALTER TABLE format_stats_highest_elo RENAME TO format_stats")
+                            conn.commit()
+                        } catch (e: Exception) {
+                            conn.rollback()
+                            throw e
+                        } finally {
+                            conn.autoCommit = prevAutoCommit
+                        }
                     }
                 }
             }
@@ -473,28 +516,40 @@ object SchemaInitializer {
                         stmt.execute("ALTER TABLE battle_records ADD COLUMN is_winner BOOLEAN DEFAULT FALSE")
                     }
                     is SqliteDialect -> {
-                        // SQLite doesn't support ADD COLUMN with DEFAULT before 3.23
-                        // Use recreate-table pattern for safety
+                        // SQLite doesn't support ADD COLUMN with DEFAULT before 3.23.
+                        // Atomic recreate (see migrateHighestEloColumn): never leave battle_records
+                        // dropped on a mid-sequence failure. Clean leftover temp first.
                         val autoInc = dialect.autoIncrementKeyword
-                        stmt.execute("""
-                            CREATE TABLE battle_records_is_winner (
-                                id INTEGER PRIMARY KEY $autoInc,
-                                season_name VARCHAR(64) NOT NULL,
-                                format VARCHAR(32) NOT NULL,
-                                elo_tier INT NOT NULL,
-                                timestamp BIGINT NOT NULL,
-                                pokemon_json TEXT NOT NULL,
-                                is_winner BOOLEAN DEFAULT FALSE
-                            )
-                        """.trimIndent())
-                        stmt.execute("""
-                            INSERT INTO battle_records_is_winner (id, season_name, format, elo_tier, timestamp, pokemon_json, is_winner)
-                            SELECT id, season_name, format, elo_tier, timestamp, pokemon_json, FALSE
-                            FROM battle_records
-                        """.trimIndent())
-                        stmt.execute("DROP TABLE battle_records")
-                        stmt.execute("ALTER TABLE battle_records_is_winner RENAME TO battle_records")
-                        stmt.execute("CREATE INDEX idx_battle_records_query ON battle_records(season_name, format, elo_tier)")
+                        val prevAutoCommit = conn.autoCommit
+                        conn.autoCommit = false
+                        try {
+                            stmt.execute("DROP TABLE IF EXISTS battle_records_is_winner")
+                            stmt.execute("""
+                                CREATE TABLE battle_records_is_winner (
+                                    id INTEGER PRIMARY KEY $autoInc,
+                                    season_name VARCHAR(64) NOT NULL,
+                                    format VARCHAR(32) NOT NULL,
+                                    elo_tier INT NOT NULL,
+                                    timestamp BIGINT NOT NULL,
+                                    pokemon_json TEXT NOT NULL,
+                                    is_winner BOOLEAN DEFAULT FALSE
+                                )
+                            """.trimIndent())
+                            stmt.execute("""
+                                INSERT INTO battle_records_is_winner (id, season_name, format, elo_tier, timestamp, pokemon_json, is_winner)
+                                SELECT id, season_name, format, elo_tier, timestamp, pokemon_json, FALSE
+                                FROM battle_records
+                            """.trimIndent())
+                            stmt.execute("DROP TABLE battle_records")
+                            stmt.execute("ALTER TABLE battle_records_is_winner RENAME TO battle_records")
+                            stmt.execute("CREATE INDEX IF NOT EXISTS idx_battle_records_query ON battle_records(season_name, format, elo_tier)")
+                            conn.commit()
+                        } catch (e: Exception) {
+                            conn.rollback()
+                            throw e
+                        } finally {
+                            conn.autoCommit = prevAutoCommit
+                        }
                     }
                 }
             }
@@ -521,31 +576,44 @@ object SchemaInitializer {
                         stmt.execute("ALTER TABLE format_stats ADD COLUMN last_match_at BIGINT DEFAULT NULL")
                     }
                     is SqliteDialect -> {
-                        stmt.execute("""
-                            CREATE TABLE format_stats_last_match (
-                                uuid VARCHAR(36),
-                                format VARCHAR(32),
-                                season_name VARCHAR(64),
-                                elo INT DEFAULT 1000,
-                                highest_elo INT DEFAULT 1000,
-                                rd DOUBLE DEFAULT 350.0,
-                                volatility DOUBLE DEFAULT 0.06,
-                                matches INT DEFAULT 0,
-                                wins INT DEFAULT 0,
-                                current_streak INT DEFAULT 0,
-                                best_streak INT DEFAULT 0,
-                                flee_count INT DEFAULT 0,
-                                last_match_at BIGINT DEFAULT NULL,
-                                PRIMARY KEY (uuid, format, season_name)
-                            )
-                        """.trimIndent())
-                        stmt.execute("""
-                            INSERT INTO format_stats_last_match
-                            SELECT uuid, format, season_name, elo, highest_elo, rd, volatility, matches, wins, current_streak, best_streak, flee_count, NULL
-                            FROM format_stats
-                        """.trimIndent())
-                        stmt.execute("DROP TABLE format_stats")
-                        stmt.execute("ALTER TABLE format_stats_last_match RENAME TO format_stats")
+                        // Atomic drop+rename (see migrateHighestEloColumn): never leave
+                        // format_stats dropped on a mid-sequence failure. Clean leftover temp first.
+                        val prevAutoCommit = conn.autoCommit
+                        conn.autoCommit = false
+                        try {
+                            stmt.execute("DROP TABLE IF EXISTS format_stats_last_match")
+                            stmt.execute("""
+                                CREATE TABLE format_stats_last_match (
+                                    uuid VARCHAR(36),
+                                    format VARCHAR(32),
+                                    season_name VARCHAR(64),
+                                    elo INT DEFAULT 1000,
+                                    highest_elo INT DEFAULT 1000,
+                                    rd DOUBLE DEFAULT 350.0,
+                                    volatility DOUBLE DEFAULT 0.06,
+                                    matches INT DEFAULT 0,
+                                    wins INT DEFAULT 0,
+                                    current_streak INT DEFAULT 0,
+                                    best_streak INT DEFAULT 0,
+                                    flee_count INT DEFAULT 0,
+                                    last_match_at BIGINT DEFAULT NULL,
+                                    PRIMARY KEY (uuid, format, season_name)
+                                )
+                            """.trimIndent())
+                            stmt.execute("""
+                                INSERT INTO format_stats_last_match
+                                SELECT uuid, format, season_name, elo, highest_elo, rd, volatility, matches, wins, current_streak, best_streak, flee_count, NULL
+                                FROM format_stats
+                            """.trimIndent())
+                            stmt.execute("DROP TABLE format_stats")
+                            stmt.execute("ALTER TABLE format_stats_last_match RENAME TO format_stats")
+                            conn.commit()
+                        } catch (e: Exception) {
+                            conn.rollback()
+                            throw e
+                        } finally {
+                            conn.autoCommit = prevAutoCommit
+                        }
                     }
                 }
             }

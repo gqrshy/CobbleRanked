@@ -1,9 +1,9 @@
 package com.gashi.cobbleranked.infrastructure.config.gui
 
-import blue.endless.jankson.Jankson
-import blue.endless.jankson.JsonArray
-import blue.endless.jankson.JsonObject
-import blue.endless.jankson.JsonPrimitive
+import com.gashi.shaded.jankson.Jankson
+import com.gashi.shaded.jankson.JsonArray
+import com.gashi.shaded.jankson.JsonObject
+import com.gashi.shaded.jankson.JsonPrimitive
 import org.slf4j.LoggerFactory
 import java.io.File
 import java.nio.file.Files
@@ -505,14 +505,14 @@ object GuiConfigLoader {
     private fun parseRankRewardGuiConfig(json: JsonObject): RankRewardGuiConfig {
         val buttonsJson = json.getObject("buttons")
         val rewardSlots = json.getIntArray("reward_slots")?.map { it - 1 }
-            ?: listOf(19, 21, 23, 28, 30, 32)
+            ?: listOf(11, 12, 13, 14, 15, 20, 21, 22, 23, 24, 29, 30, 31, 32, 33, 38, 39, 40, 41, 42)
         return RankRewardGuiConfig(
             title = json.getString("title") ?: "rank_reward_gui_title",
             rows = json.getInt("rows") ?: 6,
             rewardSlots = rewardSlots,
             buttons = RankRewardButtonsConfig(
                 back = parseButton(buttonsJson?.getObject("back"),
-                    GuiButtonConfig(slot = 49, material = "BARRIER", displayname = "gui_back_button")),
+                    GuiButtonConfig(slot = 49, material = "ARROW", displayname = "gui_back_button")),
                 formatToggle = parseButton(buttonsJson?.getObject("format_toggle"),
                     GuiButtonConfig(slot = 53, material = "COMPASS", displayname = "rank_reward_format_toggle"))
             ),

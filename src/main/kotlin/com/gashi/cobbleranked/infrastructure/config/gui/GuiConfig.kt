@@ -323,14 +323,21 @@ data class MissionsGuiConfig(
 // ============================================================
 
 data class RankRewardButtonsConfig(
-    val back: GuiButtonConfig = GuiButtonConfig(slot = 49, material = "BARRIER", displayname = "gui_back_button"),
+    val back: GuiButtonConfig = GuiButtonConfig(slot = 49, material = "ARROW", displayname = "gui_back_button"),
     val formatToggle: GuiButtonConfig = GuiButtonConfig(slot = 53, material = "COMPASS", displayname = "rank_reward_format_toggle")
 )
 
 data class RankRewardGuiConfig(
     val title: String = "rank_reward_gui_title",
     val rows: Int = 6,
-    val rewardSlots: List<Int> = listOf(19, 21, 23, 28, 30, 32),
+    // Centered 5-wide x 4-row grid (rows 2-5, cols 2-6) = 20 slots for the full tier ladder.
+    // 0-indexed. Tiers beyond 20 paginate is not needed; this fits the largest configured ladder.
+    val rewardSlots: List<Int> = listOf(
+        11, 12, 13, 14, 15,
+        20, 21, 22, 23, 24,
+        29, 30, 31, 32, 33,
+        38, 39, 40, 41, 42
+    ),
     val buttons: RankRewardButtonsConfig = RankRewardButtonsConfig(),
     val border: BorderConfig = BorderConfig(),
     val fill: FillConfig = FillConfig()

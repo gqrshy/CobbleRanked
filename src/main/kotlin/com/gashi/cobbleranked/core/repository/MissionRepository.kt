@@ -25,4 +25,9 @@ interface MissionRepository {
     suspend fun claimMilestone(uuid: UUID, milestoneId: String): Boolean
     suspend fun getClaimedMilestones(uuid: UUID): Set<String>
     suspend fun resetAllMilestones()
+
+    /**
+     * Wipe milestone claim history for a single player. Used by `/rankedadmin rewards resetAll`.
+     */
+    suspend fun resetClaimedMilestones(uuid: UUID): Int
 }

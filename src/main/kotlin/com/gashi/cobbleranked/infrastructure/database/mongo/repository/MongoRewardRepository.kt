@@ -34,6 +34,7 @@ class MongoRewardRepository(private val database: MongoDatabase) : RewardReposit
             .append("reward_type", reward.rewardType)
             .append("commands", reward.commands)
             .append("claimed", reward.claimed)
+            .append("created_at", reward.createdAt)
 
         val result = collection.replaceOne(
             Filters.eq("id", reward.id),
@@ -60,6 +61,33 @@ class MongoRewardRepository(private val database: MongoDatabase) : RewardReposit
         ).first() != null
     }
 
+    override suspend fun wasDelivered(uuid: UUID, rewardId: String): Boolean = withContext(Dispatchers.IO) {
+        collection.find(
+            Filters.and(
+                Filters.eq("id", rewardId),
+                Filters.eq("uuid", uuid.toString()),
+                Filters.eq("claimed", true)
+            )
+        ).first() != null
+    }
+
+    override suspend fun deleteAllForPlayer(uuid: UUID): Int = withContext(Dispatchers.IO) {
+        val result = collection.deleteMany(Filters.eq("uuid", uuid.toString()))
+        result.deletedCount.toInt()
+    }
+
+    override suspend fun deleteExpired(maxAgeMillis: Long): Int = withContext(Dispatchers.IO) {
+        val cutoff = System.currentTimeMillis() - maxAgeMillis
+        val result = collection.deleteMany(
+            Filters.and(
+                Filters.eq("claimed", false),
+                Filters.gt("created_at", 0L),
+                Filters.lt("created_at", cutoff)
+            )
+        )
+        result.deletedCount.toInt()
+    }
+
     @Suppress("UNCHECKED_CAST")
     override suspend fun tryClaimAndGetCommands(rewardId: String): List<String>? = withContext(Dispatchers.IO) {
         // Atomic findOneAndUpdate: only matches if claimed=false, then sets claimed=true
@@ -78,12 +106,16 @@ class MongoRewardRepository(private val database: MongoDatabase) : RewardReposit
     }
 
     @Suppress("UNCHECKED_CAST")
-    private fun Document.toPendingReward() = PendingReward(
-        id = getString("id"),
-        uuid = UUID.fromString(getString("uuid")),
-        seasonName = getString("season_name") ?: "",
-        rewardType = getString("reward_type"),
-        commands = (get("commands") as? List<String>) ?: emptyList(),
-        claimed = getBoolean("claimed", false)
-    )
+    private fun Document.toPendingReward(): PendingReward {
+        val createdAtRaw = (get("created_at") as? Number)?.toLong() ?: 0L
+        return PendingReward(
+            id = getString("id"),
+            uuid = UUID.fromString(getString("uuid")),
+            seasonName = getString("season_name") ?: "",
+            rewardType = getString("reward_type"),
+            commands = (get("commands") as? List<String>) ?: emptyList(),
+            claimed = getBoolean("claimed", false),
+            createdAt = if (createdAtRaw > 0L) createdAtRaw else System.currentTimeMillis()
+        )
+    }
 }

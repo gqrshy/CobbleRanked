@@ -1,5 +1,6 @@
 package com.gashi.cobbleranked.presentation.command
 
+import com.gashi.cobbleranked.CobbleRankedMod
 import com.gashi.cobbleranked.ServiceLocator
 import com.gashi.cobbleranked.api.event.CobbleRankedEvents
 import com.gashi.cobbleranked.core.model.BattleFormat
@@ -236,7 +237,7 @@ object AdminCommand {
                         )
                     )
                 )
-                // season <info|rotate|pause|resume>
+                // season <info|rotate|pause|resume|redistribute|verify>
                 .then(literal("season")
                     .then(literal("info")
                         .executes { seasonInfo(it.source) }
@@ -249,6 +250,26 @@ object AdminCommand {
                     )
                     .then(literal("resume")
                         .executes { resumeSeason(it.source) }
+                    )
+                    .then(literal("redistribute")
+                        .then(argument("seasonName", StringArgumentType.greedyString())
+                            .executes { ctx ->
+                                executeSeasonRedistribute(
+                                    ctx.source,
+                                    StringArgumentType.getString(ctx, "seasonName")
+                                )
+                            }
+                        )
+                    )
+                    .then(literal("verify")
+                        .then(argument("seasonName", StringArgumentType.greedyString())
+                            .executes { ctx ->
+                                executeSeasonVerify(
+                                    ctx.source,
+                                    StringArgumentType.getString(ctx, "seasonName")
+                                )
+                            }
+                        )
                     )
                 )
                 // queue clear
@@ -401,6 +422,94 @@ object AdminCommand {
                     )
                     .then(literal("test")
                         .executes { executeApiTest(it.source) }
+                    )
+                )
+                // rewards reset <player> / rewards requeue <player> / rewards resetAll <player>
+                .then(literal("rewards")
+                    .then(literal("reset")
+                        .then(argument("player", StringArgumentType.word())
+                            .suggests(playerSuggestions)
+                            .executes { ctx ->
+                                val (uuid, name) = resolvePlayer(ctx.source, StringArgumentType.getString(ctx, "player"))
+                                    ?: return@executes 0
+                                executeRewardsReset(ctx.source, uuid, name)
+                            }
+                        )
+                    )
+                    .then(literal("requeue")
+                        .then(argument("player", StringArgumentType.word())
+                            .suggests(playerSuggestions)
+                            .executes { ctx ->
+                                val (uuid, name) = resolvePlayer(ctx.source, StringArgumentType.getString(ctx, "player"))
+                                    ?: return@executes 0
+                                executeRewardsRequeue(ctx.source, uuid, name)
+                            }
+                        )
+                    )
+                    .then(literal("resetAll")
+                        .then(argument("player", StringArgumentType.word())
+                            .suggests(playerSuggestions)
+                            .executes { ctx ->
+                                val (uuid, name) = resolvePlayer(ctx.source, StringArgumentType.getString(ctx, "player"))
+                                    ?: return@executes 0
+                                executeRewardsResetAll(ctx.source, uuid, name)
+                            }
+                        )
+                    )
+                )
+                // clearrestriction <player> — emergency clear of stale RestrictionLevel
+                .then(literal("clearrestriction")
+                    .then(argument("player", StringArgumentType.word())
+                        .suggests(playerSuggestions)
+                        .executes { ctx ->
+                            val (uuid, name) = resolvePlayer(ctx.source, StringArgumentType.getString(ctx, "player"))
+                                ?: return@executes 0
+                            executeClearRestriction(ctx.source, uuid, name)
+                        }
+                    )
+                )
+                // debug commands — diagnose claim issues
+                .then(literal("debug")
+                    .then(literal("stats")
+                        .then(argument("player", StringArgumentType.word())
+                            .suggests(playerSuggestions)
+                            .executes { ctx ->
+                                val (uuid, name) = resolvePlayer(ctx.source, StringArgumentType.getString(ctx, "player"))
+                                    ?: return@executes 0
+                                executeDebugStats(ctx.source, uuid, name)
+                            }
+                        )
+                    )
+                    .then(literal("milestones")
+                        .then(argument("player", StringArgumentType.word())
+                            .suggests(playerSuggestions)
+                            .executes { ctx ->
+                                val (uuid, name) = resolvePlayer(ctx.source, StringArgumentType.getString(ctx, "player"))
+                                    ?: return@executes 0
+                                executeDebugMilestones(ctx.source, uuid, name)
+                            }
+                        )
+                    )
+                    .then(literal("pending")
+                        .then(argument("player", StringArgumentType.word())
+                            .suggests(playerSuggestions)
+                            .executes { ctx ->
+                                val (uuid, name) = resolvePlayer(ctx.source, StringArgumentType.getString(ctx, "player"))
+                                    ?: return@executes 0
+                                executeDebugPending(ctx.source, uuid, name)
+                            }
+                        )
+                    )
+                    .then(literal("config")
+                        .executes { executeDebugConfig(it.source) }
+                        .then(argument("player", StringArgumentType.word())
+                            .suggests(playerSuggestions)
+                            .executes { ctx ->
+                                val (uuid, name) = resolvePlayer(ctx.source, StringArgumentType.getString(ctx, "player"))
+                                    ?: return@executes 0
+                                executeDebugConfigForPlayer(ctx.source, uuid, name)
+                            }
+                        )
                     )
                 )
                 // forceend - Show active battles with clickable [×] to force-end
@@ -708,11 +817,36 @@ object AdminCommand {
             val oldTier = RankTier.fromElo(stats.elo)
             val newTier = RankTier.fromElo(elo)
 
-            ServiceLocator.formatStatsRepository.save(stats.copy(elo = elo))
+            // Persist new ELO + update highestElo so tier-reward eligibility check passes.
+            val updatedStats = stats.copy(
+                elo = elo,
+                highestElo = maxOf(stats.highestElo, elo)
+            )
+            ServiceLocator.formatStatsRepository.save(updatedStats)
             LeaderboardCache.invalidate(format)
 
             if (oldTier != newTier) {
                 CobbleRankedEvents.RANK_CHANGED.invoker().onRankChanged(uuid, oldTier, newTier)
+
+                // Queue rank reward for every tier crossed upwards. EndHandler does this on
+                // match-end; admin /setelo bypassed that path so we re-do it here. addRankReward
+                // is idempotent (isClaimed dedupe), so even if a match-end later triggers the
+                // same tier it will not double-deliver.
+                if (newTier.ordinal > oldTier.ordinal) {
+                    val rewardManager = ServiceLocator.rewardManager
+                    if (rewardManager != null) {
+                        try {
+                            rewardManager.addRankReward(uuid, newTier.name, seasonName)
+                            CobbleRankedMod.logger.info(
+                                "[AdminCommand] /setelo queued rank reward for $playerName (tier=${newTier.name})"
+                            )
+                        } catch (e: Exception) {
+                            CobbleRankedMod.logger.error(
+                                "[AdminCommand] Failed to queue rank reward for $playerName via /setelo: ${e.message}", e
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -724,6 +858,302 @@ object AdminCommand {
             )
         }, true)
 
+        return Command.SINGLE_SUCCESS
+    }
+
+    /**
+     * `/rankedadmin rewards reset <player>` — wipe every pending_rewards row for the given
+     * player. Useful when migrating from an older format where rows were inserted with
+     * empty commands or pre-marked as claimed.
+     */
+    /**
+     * `/rankedadmin rewards resetAll <player>` — wipes pending_rewards rows AND claimed
+     * milestones for the player. ELO / format_stats are PRESERVED, so every milestone the
+     * player still qualifies for (by current/highest ELO, wins, etc.) immediately becomes
+     * reclaimable again, and rank rewards re-queue on the next setelo. Use this to re-test
+     * the claim flow without wiping a player's progression.
+     */
+    private fun executeRewardsResetAll(source: ServerCommandSource, uuid: UUID, playerName: String): Int {
+        runBlocking {
+            try {
+                val deletedPending = ServiceLocator.rewardRepository.deleteAllForPlayer(uuid)
+                val deletedMilestones = ServiceLocator.missionRepository.resetClaimedMilestones(uuid)
+                source.sendFeedback({
+                    Text.literal(
+                        "§a[Rewards] resetAll for §e$playerName§a complete:\n" +
+                            "  §7pending_rewards deleted:    §f$deletedPending\n" +
+                            "  §7claimed milestones deleted: §f$deletedMilestones"
+                    )
+                }, true)
+                CobbleRankedMod.logger.info("[AdminCommand] /rewards resetAll for $playerName: pending=$deletedPending milestones=$deletedMilestones")
+            } catch (e: Exception) {
+                source.sendError(Text.literal("§cresetAll failed: ${e.message}"))
+                CobbleRankedMod.logger.error("[AdminCommand] /rewards resetAll failed for $playerName", e)
+            }
+        }
+        return Command.SINGLE_SUCCESS
+    }
+
+    /**
+     * `/rankedadmin clearrestriction <player>` — force-clear a stuck RestrictionLevel.
+     * Used when a player's restriction map entry leaked (crash, abnormal disconnect, etc.)
+     * and is now silently blocking their GUI clicks.
+     */
+    private fun executeClearRestriction(source: ServerCommandSource, uuid: UUID, playerName: String): Int {
+        val before = com.gashi.cobbleranked.feature.restriction.RestrictionService.getLevel(uuid)
+        com.gashi.cobbleranked.feature.restriction.RestrictionService.clear(uuid)
+        source.sendFeedback({
+            Text.literal("§a[Restriction] Cleared for §e$playerName§a (was §f$before§a → §fNONE§a)")
+        }, true)
+        CobbleRankedMod.logger.info("[AdminCommand] /clearrestriction for $playerName: $before → NONE")
+        return Command.SINGLE_SUCCESS
+    }
+
+    /**
+     * `/rankedadmin debug stats <player>` — print every FormatStats row for the player
+     * across all formats and the current season. Pinpoints whether setelo actually wrote.
+     */
+    private fun executeDebugStats(source: ServerCommandSource, uuid: UUID, playerName: String): Int {
+        runBlocking {
+            val seasonName = ServiceLocator.seasonManager?.currentSeason?.name ?: "<no active season>"
+            val sb = StringBuilder("§6[Debug Stats] §e$playerName§r §7(season=§f$seasonName§7)\n")
+            for (format in com.gashi.cobbleranked.core.model.BattleFormat.entries
+                .filter { !it.isRandomBattle }) {
+                val stats = try {
+                    ServiceLocator.formatStatsRepository.find(uuid, format, seasonName)
+                } catch (_: Exception) { null }
+                if (stats == null) {
+                    sb.append("  §c$format§7: §cNO STATS ROW\n")
+                } else {
+                    sb.append("  §a$format§7: elo=§f${stats.elo}§7 highestElo=§f${stats.highestElo}§7 ")
+                        .append("wins=§f${stats.wins}§7/§f${stats.matches}§r\n")
+                }
+            }
+            source.sendFeedback({ Text.literal(sb.toString().trimEnd()) }, false)
+        }
+        return Command.SINGLE_SUCCESS
+    }
+
+    /**
+     * `/rankedadmin debug config` — runtime diagnostic of which config actually loaded and
+     * whether the tier->reward linkage is coherent. Fast answer to "why aren't rewards
+     * delivering" without reading server logs: surfaces missing rankRewards keys (silent-skip)
+     * and tiers whose commands are empty (no delivery, often by design).
+     */
+    private fun executeDebugConfig(source: ServerCommandSource): Int {
+        val cfg = ServiceLocator.config
+        val rewards = cfg.rewards
+        val elo = cfg.elo
+        val configDir = java.io.File("config/cobbleranked")
+        val tiers = try { RankTier.entries } catch (_: Throwable) { emptyList() }
+        val rankRewardKeys = rewards.rankRewards.keys
+
+        val sb = StringBuilder("§6[Debug Config] §7carga de configuración en runtime\n")
+        sb.append("  §7dir: §f${configDir.absolutePath}§7 exists=§f${configDir.exists()}\n")
+        val seasonName = ServiceLocator.seasonManager?.currentSeason?.name ?: "§c<sin season activa>§r"
+        sb.append("  §7season activa: §f$seasonName\n")
+        sb.append("  §7rating: §f${elo.ratingSystem}§7 startingElo=§f${elo.startingElo}§7 floor=§f${elo.floorElo}\n")
+        sb.append("  §7rankRewardsEnabled=§f${rewards.rankRewardsEnabled}§7 useHighestElo=§f${rewards.rankRewardsUseHighestElo}\n")
+        sb.append("  §7elo.rankTiers=§f${elo.rankTiers.size}§7  RankTier.entries=§f${tiers.size}§7  rankRewards=§f${rankRewardKeys.size}\n")
+
+        val missing = tiers.map { it.name }.filter { it !in rankRewardKeys }
+        when {
+            tiers.isEmpty() ->
+                sb.append("  §c✘ RankTier.entries vacío — elo.yaml no cargó\n")
+            missing.isEmpty() ->
+                sb.append("  §a✔ cada tier tiene clave en rankRewards (sin skips por clave faltante)\n")
+            else ->
+                sb.append("  §c✘ tiers SIN clave en rankRewards (recompensa OMITIDA): §f${missing.joinToString(", ")}\n")
+        }
+
+        val emptyCmd = tiers.filter { (rewards.rankRewards[it.name]?.commands ?: emptyList()).isEmpty() }.map { it.name }
+        if (emptyCmd.isNotEmpty()) {
+            sb.append("  §e○ tiers con commands vacíos (no entregan, suele ser por diseño): §f${emptyCmd.joinToString(", ")}\n")
+        }
+
+        sb.append("  §7seasonRewards: ")
+            .append(if (rewards.seasonRewards.isEmpty()) "§c<vacío>" else rewards.seasonRewards.entries.joinToString("§7, ") { "§f${it.key}§7(${it.value.size})" })
+            .append("\n")
+        sb.append("  §7milestones: ")
+            .append(if (rewards.milestones.isEmpty()) "§c<vacío>" else rewards.milestones.entries.joinToString("§7, ") { "§f${it.key}§7(${it.value.size})" })
+            .append("\n")
+
+        val formats = BattleFormat.enabledFormats().joinToString(", ") { it.name }
+        sb.append("  §7formatos activos: §f${if (formats.isEmpty()) "§c<ninguno>" else formats}\n")
+        val arenaStats = ServiceLocator.arenaManager.getStatistics()
+        sb.append("  §7arenas: §f${arenaStats.available}§7 libres / §f${arenaStats.total}§7 total (§f${arenaStats.inUse}§7 en uso)\n")
+        sb.append("  §8tip: §7/rankedadmin debug config <jugador> §8para ver tier+recompensa calculados")
+
+        source.sendFeedback({ Text.literal(sb.toString().trimEnd()) }, false)
+        return Command.SINGLE_SUCCESS
+    }
+
+    /**
+     * `/rankedadmin debug config <player>` — for each format, show the player's elo/highestElo,
+     * which value the reward system uses, the computed RankTier, and whether that tier maps to a
+     * deliverable reward (distinguishes "missing key" vs "empty commands" vs "would deliver").
+     */
+    private fun executeDebugConfigForPlayer(source: ServerCommandSource, uuid: UUID, playerName: String): Int {
+        runBlocking {
+            val rewards = ServiceLocator.config.rewards
+            val seasonName = ServiceLocator.seasonManager?.currentSeason?.name ?: run {
+                source.sendError(Text.literal("§cNo hay season activa — no se puede calcular tier/recompensa"))
+                return@runBlocking
+            }
+            val useHighest = rewards.rankRewardsUseHighestElo
+            val tiers = try { RankTier.entries } catch (_: Throwable) { emptyList() }
+            val sb = StringBuilder("§6[Debug Config] §e$playerName§7 (season=§f$seasonName§7, useHighestElo=§f$useHighest§7, rankRewardsEnabled=§f${rewards.rankRewardsEnabled}§7)\n")
+
+            for (format in BattleFormat.entries.filter { !it.isRandomBattle }) {
+                val stats = try { ServiceLocator.formatStatsRepository.find(uuid, format, seasonName) } catch (_: Exception) { null }
+                if (stats == null) {
+                    sb.append("  §c$format§7: §cNO STATS ROW (no ha jugado este formato)\n")
+                    continue
+                }
+                val effectiveElo = if (useHighest) stats.highestElo else stats.elo
+                val tier = RankTier.fromElo(effectiveElo)
+                val reward = rewards.rankRewards[tier.name]
+                val cmds = reward?.commands ?: emptyList()
+                val flag = when {
+                    reward == null -> "§c✘ sin clave en rankRewards → OMITIDO"
+                    cmds.isEmpty() -> "§e○ commands vacíos → no entrega (¿por diseño?)"
+                    else -> "§a✔ ${cmds.size} comando(s) → entregaría"
+                }
+                sb.append("  §a$format§7: elo=§f${stats.elo}§7 highest=§f${stats.highestElo}§7 → usa §f$effectiveElo\n")
+                sb.append("      tier=§f${tier.name}§r §7(${tier.displayName}§7, ord=${tier.ordinal})  reward: $flag\n")
+                val next = tiers.firstOrNull { it.ordinal == tier.ordinal + 1 }
+                if (next != null) {
+                    val faltan = (next.minElo - effectiveElo).coerceAtLeast(0)
+                    sb.append("      §7siguiente: §f${next.name}§7 a §f${next.minElo}§7 ELO (faltan §f$faltan§7)\n")
+                } else {
+                    sb.append("      §7(tier máximo alcanzado)\n")
+                }
+            }
+            source.sendFeedback({ Text.literal(sb.toString().trimEnd()) }, false)
+        }
+        return Command.SINGLE_SUCCESS
+    }
+
+    /**
+     * `/rankedadmin debug milestones <player>` — show eligible vs claimed milestones
+     * for the player. Reveals whether claim is blocked by progress or claimed-status.
+     */
+    private fun executeDebugMilestones(source: ServerCommandSource, uuid: UUID, playerName: String): Int {
+        runBlocking {
+            val seasonName = ServiceLocator.seasonManager?.currentSeason?.name ?: run {
+                source.sendError(Text.literal("§cNo active season"))
+                return@runBlocking
+            }
+            val claimed = ServiceLocator.missionRepository.getClaimedMilestones(uuid)
+            val sb = StringBuilder("§6[Debug Milestones] §e$playerName§r §7(season=§f$seasonName§7)\n")
+            sb.append("  §7Claimed total: §f${claimed.size}\n")
+            for (format in com.gashi.cobbleranked.core.model.BattleFormat.entries
+                .filter { !it.isRandomBattle }) {
+                val milestones = ServiceLocator.config.rewards.getMilestonesForFormat(format)
+                if (milestones.isEmpty()) continue
+                val stats = ServiceLocator.formatStatsRepository.find(uuid, format, seasonName)
+                sb.append("  §a$format§7:\n")
+                for (m in milestones) {
+                    val cur = when (m.type) {
+                        com.gashi.cobbleranked.core.model.mission.MilestoneType.MATCHES -> stats?.matches ?: 0
+                        com.gashi.cobbleranked.core.model.mission.MilestoneType.WINS -> stats?.wins ?: 0
+                        com.gashi.cobbleranked.core.model.mission.MilestoneType.ELO -> stats?.elo ?: com.gashi.cobbleranked.core.model.player.FormatStats.DEFAULT_ELO
+                    }
+                    val flag = when {
+                        claimed.contains(m.id) -> "§9CLAIMED"
+                        cur >= m.requirement -> "§aELIGIBLE"
+                        else -> "§7locked"
+                    }
+                    sb.append("    §f${m.id}§7 [${m.type} ${cur}/${m.requirement}] §r$flag§r\n")
+                }
+            }
+            source.sendFeedback({ Text.literal(sb.toString().trimEnd()) }, false)
+        }
+        return Command.SINGLE_SUCCESS
+    }
+
+    /**
+     * `/rankedadmin debug pending <player>` — dump every pending_rewards row for the player
+     * with claimed status + commands count. Reveals whether queue/dedupe is doing the right thing.
+     */
+    private fun executeDebugPending(source: ServerCommandSource, uuid: UUID, playerName: String): Int {
+        runBlocking {
+            val all = ServiceLocator.rewardRepository.findPendingRewards(uuid)
+            val sb = StringBuilder("§6[Debug Pending] §e$playerName§7 — ${all.size} unclaimed row(s)\n")
+            if (all.isEmpty()) {
+                sb.append("  §7(no rows — use §6/rankedadmin setelo§7 to trigger a queue)")
+            } else {
+                for (r in all.take(30)) {
+                    sb.append("  §a${r.id}§7 type=${r.rewardType} cmds=${r.commands.size}\n")
+                }
+                if (all.size > 30) sb.append("  §7... and ${all.size - 30} more")
+            }
+            source.sendFeedback({ Text.literal(sb.toString().trimEnd()) }, false)
+        }
+        return Command.SINGLE_SUCCESS
+    }
+
+    private fun executeRewardsReset(source: ServerCommandSource, uuid: UUID, playerName: String): Int {
+        runBlocking {
+            try {
+                val deleted = ServiceLocator.rewardRepository.deleteAllForPlayer(uuid)
+                source.sendFeedback({
+                    Text.literal("§a[Rewards] Deleted $deleted pending_rewards row(s) for §e$playerName")
+                }, true)
+                CobbleRankedMod.logger.info("[AdminCommand] /rewards reset for $playerName deleted $deleted rows")
+            } catch (e: Exception) {
+                source.sendError(Text.literal("§cFailed to reset rewards for $playerName: ${e.message}"))
+                CobbleRankedMod.logger.error("[AdminCommand] /rewards reset failed for $playerName", e)
+            }
+        }
+        return Command.SINGLE_SUCCESS
+    }
+
+    /**
+     * `/rankedadmin rewards requeue <player>` — for every tier the player currently
+     * qualifies for (by highest ELO across formats), call addRankReward. Combined with
+     * `rewards reset` this gives a clean re-delivery of all configured tier rewards.
+     */
+    private fun executeRewardsRequeue(source: ServerCommandSource, uuid: UUID, playerName: String): Int {
+        val seasonName = ServiceLocator.seasonManager?.currentSeason?.name
+            ?: run {
+                source.sendError(LangService.getText("admin_no_active_season"))
+                return 0
+            }
+
+        runBlocking {
+            try {
+                val rewardManager = ServiceLocator.rewardManager
+                if (rewardManager == null) {
+                    source.sendError(Text.literal("§cReward manager not initialised"))
+                    return@runBlocking
+                }
+
+                // Walk every configured tier and let addRankReward apply its own eligibility check
+                // (ELO threshold, command list non-empty, wasDelivered dedupe).
+                val tiers = ServiceLocator.config.elo.rankTiers.sortedBy { it.minElo }
+                var queued = 0
+                for (tierData in tiers) {
+                    try {
+                        val before = ServiceLocator.rewardRepository
+                            .findPendingRewards(uuid).count { it.id.startsWith("rank_${tierData.name}_") }
+                        rewardManager.addRankReward(uuid, tierData.name, seasonName)
+                        val after = ServiceLocator.rewardRepository
+                            .findPendingRewards(uuid).count { it.id.startsWith("rank_${tierData.name}_") }
+                        if (after > before) queued++
+                    } catch (e: Exception) {
+                        CobbleRankedMod.logger.warn("[AdminCommand] Requeue for ${tierData.name} failed: ${e.message}")
+                    }
+                }
+                source.sendFeedback({
+                    Text.literal("§a[Rewards] Re-queued §e$queued§a tier reward(s) for §e$playerName§a (season $seasonName)")
+                }, true)
+                CobbleRankedMod.logger.info("[AdminCommand] /rewards requeue for $playerName queued $queued rewards")
+            } catch (e: Exception) {
+                source.sendError(Text.literal("§cFailed to requeue rewards for $playerName: ${e.message}"))
+                CobbleRankedMod.logger.error("[AdminCommand] /rewards requeue failed for $playerName", e)
+            }
+        }
         return Command.SINGLE_SUCCESS
     }
 
@@ -848,6 +1278,72 @@ object AdminCommand {
             ServiceLocator.seasonManager?.checkSeasonRotation()
         }
         source.sendFeedback({ LangService.getText("admin_season_rotation_checked") }, true)
+        return Command.SINGLE_SUCCESS
+    }
+
+    /**
+     * `/rankedadmin season redistribute <seasonName>` — re-runs the season reward
+     * distribution loop for a (typically already-ended) season. wasDelivered dedupe
+     * means players who already claimed don't get a duplicate row; players who never
+     * received their reward get it queued in pending_rewards.
+     */
+    private fun executeSeasonRedistribute(source: ServerCommandSource, seasonName: String): Int {
+        val sm = ServiceLocator.seasonManager
+        if (sm == null) {
+            source.sendError(Text.literal("§cSeason manager not initialised"))
+            return 0
+        }
+        source.sendFeedback({
+            Text.literal("§e[Rewards] Redistributing season rewards for §6$seasonName§e...")
+        }, true)
+        runBlocking {
+            try {
+                val (success, fail) = sm.redistributeSeasonRewards(seasonName)
+                source.sendFeedback({
+                    Text.literal("§a[Rewards] Redistribute complete: §e$success§a queued, §c$fail§a failed (season $seasonName)")
+                }, true)
+            } catch (e: Exception) {
+                source.sendError(Text.literal("§cRedistribute failed: ${e.message}"))
+                CobbleRankedMod.logger.error("[AdminCommand] /season redistribute failed for $seasonName", e)
+            }
+        }
+        return Command.SINGLE_SUCCESS
+    }
+
+    /**
+     * `/rankedadmin season verify <seasonName>` — inspect how many season rewards are
+     * eligible vs queued vs claimed for an arbitrary season. Useful for confirming
+     * that distribution completed correctly before/after a rotation.
+     */
+    private fun executeSeasonVerify(source: ServerCommandSource, seasonName: String): Int {
+        val sm = ServiceLocator.seasonManager
+        if (sm == null) {
+            source.sendError(Text.literal("§cSeason manager not initialised"))
+            return 0
+        }
+        runBlocking {
+            try {
+                val (eligible, queued, claimed) = sm.countDeliveredSeasonRewards(seasonName)
+                val pendingNotYetClaimed = (eligible - claimed - queued).coerceAtLeast(0)
+                source.sendFeedback({
+                    Text.literal(
+                        "§6[Season Verify] §f$seasonName\n" +
+                            "  §eEligible:        §f$eligible\n" +
+                            "  §aClaimed:         §f$claimed\n" +
+                            "  §bQueued unclaimed:§f $queued\n" +
+                            "  §cMissing rows:   §f$pendingNotYetClaimed"
+                    )
+                }, false)
+                if (pendingNotYetClaimed > 0) {
+                    source.sendFeedback({
+                        Text.literal("§e→ Run §6/rankedadmin season redistribute $seasonName §eto queue missing rewards.")
+                    }, false)
+                }
+            } catch (e: Exception) {
+                source.sendError(Text.literal("§cVerify failed: ${e.message}"))
+                CobbleRankedMod.logger.error("[AdminCommand] /season verify failed for $seasonName", e)
+            }
+        }
         return Command.SINGLE_SUCCESS
     }
 

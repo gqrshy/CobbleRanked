@@ -559,6 +559,62 @@ class SeasonManager(
         logger.info("Season ended - entering off-season mode")
     }
 
+    /**
+     * Public entry-point so admins can re-run distribution from `/rankedadmin season redistribute`.
+     * Internally identical to the private version called during normal season-end.
+     */
+    suspend fun redistributeSeasonRewards(seasonName: String): Pair<Int, Int> {
+        if (rewardManager == null) return 0 to 0
+        var success = 0
+        var fail = 0
+        val rewardLimit = if (config.archive.keepAllPlayers) Int.MAX_VALUE else config.archive.topPlayersCount
+        for (format in BattleFormat.entries.filter { !it.isRandomBattle }) {
+            val topPlayers = formatStatsRepo.findTopByFormat(format, seasonName, rewardLimit)
+            topPlayers.forEachIndexed { index, stats ->
+                val rank = index + 1
+                try {
+                    rewardManager!!.addSeasonReward(stats.uuid, format, rank, seasonName)
+                    success++
+                } catch (e: Exception) {
+                    fail++
+                    logger.error("Redistribute: Failed to add season reward for ${stats.uuid} (format=$format, rank=$rank): ${e.message}")
+                }
+            }
+        }
+        logger.info("Redistribute season $seasonName complete ($success success, $fail failed)")
+        return success to fail
+    }
+
+    /**
+     * Count how many season rewards were already delivered (claimed) for a given season.
+     * Used by `/rankedadmin season verify`.
+     */
+    suspend fun countDeliveredSeasonRewards(seasonName: String): Triple<Int, Int, Int> {
+        val rewardRepo = ServiceLocator.rewardRepository
+        var totalEligible = 0
+        var queued = 0
+        var claimed = 0
+        val rewardLimit = if (config.archive.keepAllPlayers) Int.MAX_VALUE else config.archive.topPlayersCount
+        for (format in BattleFormat.entries.filter { !it.isRandomBattle }) {
+            val topPlayers = formatStatsRepo.findTopByFormat(format, seasonName, rewardLimit)
+            topPlayers.forEachIndexed { index, stats ->
+                val rank = index + 1
+                val formatRewards = ServiceLocator.config.rewards.seasonRewards[format.name] ?: return@forEachIndexed
+                val rewardData = formatRewards.find { it.appliesTo(rank) } ?: return@forEachIndexed
+                if (rewardData.commands.isEmpty()) return@forEachIndexed
+                totalEligible++
+                val rewardId = "season_${format.name}_${rewardData.id}_${seasonName}_${stats.uuid}"
+                if (rewardRepo.wasDelivered(stats.uuid, rewardId)) {
+                    claimed++
+                } else if (rewardRepo.isClaimed(stats.uuid, rewardId)) {
+                    // row exists with claimed=false → queued but not yet claimed
+                    queued++
+                }
+            }
+        }
+        return Triple(totalEligible, queued, claimed)
+    }
+
     private suspend fun distributeSeasonRewards(seasonName: String) {
         if (rewardManager == null) return
 

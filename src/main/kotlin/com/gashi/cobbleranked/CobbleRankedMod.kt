@@ -87,6 +87,7 @@ object CobbleRankedMod : ModInitializer {
 
             TextPlaceholderApiIntegration.register(server)
             MailLibIntegration.initialize()
+            com.gashi.cobbleranked.integration.arclight.CommandExecutor.initialize()
             logger.info("[$MOD_ID] Services initialized")
             printConfigurationSummary()
         }

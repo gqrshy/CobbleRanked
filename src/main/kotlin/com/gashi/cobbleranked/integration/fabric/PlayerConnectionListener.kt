@@ -91,8 +91,47 @@ object PlayerConnectionListener {
         // Cross-server: Check if this is a battle server arrival for pending match
         ServiceLocator.crossServerManager?.onPlayerJoinBattleServer(player)
 
-        // Note: Rewards are now delivered via MailLib mailbox system only.
-        // Players use /mailbox to claim their rewards.
+        // Notify the player about unclaimed rewards waiting in PendingRewardsGui.
+        notifyPendingRewards(player)
+    }
+
+    /**
+     * If the player has any unclaimed rewards in the `pending_rewards` table, send a
+     * clickable chat notification a couple of seconds after they join so they don't
+     * miss it. Click runs `/ranked` so they land on the main GUI; from there the chest
+     * icon opens the PendingRewardsGui where they can claim.
+     */
+    private fun notifyPendingRewards(player: ServerPlayerEntity) {
+        val rewardManager = ServiceLocator.rewardManager ?: return
+        ServiceLocator.modScope.launch {
+            try {
+                // Small delay so the message doesn't get swallowed by login spam (other mods writing too).
+                delay(2500)
+                val pending = rewardManager.getPendingRewards(player.uuid)
+                if (pending.isEmpty()) return@launch
+
+                ServiceLocator.server?.execute {
+                    if (player.isRemoved) return@execute
+                    val hoverText = net.minecraft.text.Text.literal(
+                        LangService.getColored("pending_rewards_notify_hover")
+                    )
+                    val message = net.minecraft.text.Text.literal(
+                        LangService.getColored("pending_rewards_notify_join", "{count}" to pending.size.toString())
+                    ).styled { style ->
+                        style
+                            .withClickEvent(net.minecraft.text.ClickEvent(
+                                net.minecraft.text.ClickEvent.Action.RUN_COMMAND, "/ranked"
+                            ))
+                            .withHoverEvent(net.minecraft.text.HoverEvent(
+                                net.minecraft.text.HoverEvent.Action.SHOW_TEXT, hoverText
+                            ))
+                    }
+                    player.sendMessage(message)
+                }
+            } catch (e: Exception) {
+                CobbleRankedMod.logger.debug("[Rewards] notifyPendingRewards failed for ${player.uuid}: ${e.message}")
+            }
+        }
     }
 
     /**
@@ -200,7 +239,7 @@ object PlayerConnectionListener {
             val processedCommand = cmd
                 .replace("{player}", safeName)
                 .replace("{uuid}", player.uuidAsString)
-            server.commandManager.executeWithPrefix(server.commandSource, processedCommand)
+            com.gashi.cobbleranked.integration.arclight.CommandExecutor.execute(server, processedCommand)
         }
     }
 }

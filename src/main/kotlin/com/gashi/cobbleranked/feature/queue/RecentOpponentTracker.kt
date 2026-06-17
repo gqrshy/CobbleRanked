@@ -73,4 +73,18 @@ class RecentOpponentTracker(
 
     fun clearPlayer(player: UUID) { recentOpponents.remove(player) }
     fun clearAll() = recentOpponents.clear()
+
+    /**
+     * Forget a specific pair (both directions). Called from `BattleCoordinator.cancelMatch`
+     * so two players whose match was cancelled can immediately be re-paired without waiting
+     * for [expirationSeconds] or for [relaxAfterSeconds] to elapse.
+     */
+    fun clearPair(player1: UUID, player2: UUID) {
+        recentOpponents[player1]?.let { list ->
+            synchronized(list) { list.removeIf { it.opponentUuid == player2 } }
+        }
+        recentOpponents[player2]?.let { list ->
+            synchronized(list) { list.removeIf { it.opponentUuid == player1 } }
+        }
+    }
 }

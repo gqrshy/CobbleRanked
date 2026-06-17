@@ -6,6 +6,7 @@ import net.minecraft.registry.RegistryKey
 import net.minecraft.registry.RegistryKeys
 import net.minecraft.server.network.ServerPlayerEntity
 import net.minecraft.util.Identifier
+import net.minecraft.world.chunk.ChunkStatus
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -66,14 +67,25 @@ object PositionService {
         }
 
         CobbleRankedMod.logger.info("[PositionService] Restoring ${player.uuid} to $worldId at (${pos.x}, ${pos.y}, ${pos.z})")
-        // Teleport on main thread - position removed AFTER successful teleport by caller
+        // FIX Watchdog (crash 29-may): pre-cargar el chunk destino ASÍNCRONO antes de teleportar.
+        // Antes era player.teleport directo en el hilo principal; si el chunk destino no estaba generado
+        // (p.ej. el jugador entró en cola desde terreno virgen fuera del pre-gen), la carga síncrona del
+        // chunk colgaba el hilo principal hasta el Watchdog. Ahora c2me lo genera en sus workers y solo
+        // teleportamos cuando el future del chunk completa -> el hilo principal nunca se bloquea.
         server.execute {
-            try {
-                player.teleport(world, pos.x, pos.y, pos.z, setOf(), pos.yaw, pos.pitch)
-                CobbleRankedMod.logger.info("[PositionService] Successfully teleported ${player.uuid} to $worldId")
-            } catch (e: Exception) {
-                CobbleRankedMod.logger.error("Failed to teleport player ${player.uuid}: ${e.message}", e)
-            }
+            val cx = Math.floor(pos.x).toInt() shr 4
+            val cz = Math.floor(pos.z).toInt() shr 4
+            world.chunkManager.getChunkFutureSyncOnMainThread(cx, cz, ChunkStatus.FULL, true)
+                .whenComplete { _, _ ->
+                    server.execute {
+                        try {
+                            player.teleport(world, pos.x, pos.y, pos.z, setOf(), pos.yaw, pos.pitch)
+                            CobbleRankedMod.logger.info("[PositionService] Successfully teleported ${player.uuid} to $worldId")
+                        } catch (e: Exception) {
+                            CobbleRankedMod.logger.error("Failed to teleport player ${player.uuid}: ${e.message}", e)
+                        }
+                    }
+                }
         }
         return true
     }

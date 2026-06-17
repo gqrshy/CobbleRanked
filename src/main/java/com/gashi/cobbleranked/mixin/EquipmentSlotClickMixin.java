@@ -48,6 +48,14 @@ public class EquipmentSlotClickMixin {
             return;
         }
 
+        // CRITICAL FIX (audit C4): exempt our own GUIs so reward-claim / queue-button clicks
+        // on slots that happen to land on equipment indices (5/6/7/8/45) aren't silently
+        // swallowed. Our GUIs never let the player actually change equipment — they only
+        // route clicks to mod handlers.
+        if (player.currentScreenHandler instanceof com.gashi.cobbleranked.presentation.gui.CobbleRankedManagedScreen) {
+            return;
+        }
+
         int slotIndex = packet.getSlot();
         int syncId = packet.getSyncId();
 

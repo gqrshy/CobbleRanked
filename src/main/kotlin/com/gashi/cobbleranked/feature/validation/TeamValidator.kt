@@ -84,7 +84,7 @@ object TeamValidator {
 
         if (isSpeciesBlacklisted(pokemon, config.pokemon)) {
             errors.add(ValidationError(pokemon, ValidationErrorType.BLACKLISTED_SPECIES,
-                "$speciesName is blacklisted"))
+                LangService.getColored("validation_blacklisted_species", "{pokemon}" to speciesName)))
             return
         }
 
@@ -93,7 +93,7 @@ object TeamValidator {
         }
         if (blacklistedLabel != null) {
             errors.add(ValidationError(pokemon, ValidationErrorType.BLACKLISTED_LABEL,
-                "$speciesName has blacklisted label: $blacklistedLabel"))
+                LangService.getColored("validation_blacklisted_label", "{pokemon}" to speciesName, "{label}" to blacklistedLabel)))
             return
         }
 
@@ -101,7 +101,7 @@ object TeamValidator {
             val moveNormalized = normalizeMoveName(move.name)
             if (config.moves.any { normalizeBlacklistEntry(it) == moveNormalized }) {
                 errors.add(ValidationError(pokemon, ValidationErrorType.BLACKLISTED_MOVE,
-                    "$speciesName has blacklisted move: ${move.displayName.string}"))
+                    LangService.getColored("validation_blacklisted_move", "{pokemon}" to speciesName, "{move}" to move.displayName.string)))
             }
         }
 
@@ -110,7 +110,7 @@ object TeamValidator {
                 val moveNormalized = normalizeMoveName(move.name)
                 if (moveNormalized in EVASION_MOVES) {
                     errors.add(ValidationError(pokemon, ValidationErrorType.BLACKLISTED_MOVE,
-                        "$speciesName has evasion move: ${move.displayName.string} (evasion clause)"))
+                        LangService.getColored("validation_evasion_move", "{pokemon}" to speciesName, "{move}" to move.displayName.string)))
                 }
             }
         }
@@ -120,7 +120,7 @@ object TeamValidator {
                 val moveNormalized = normalizeMoveName(move.name)
                 if (moveNormalized in OHKO_MOVES) {
                     errors.add(ValidationError(pokemon, ValidationErrorType.BLACKLISTED_MOVE,
-                        "$speciesName has OHKO move: ${move.displayName.string} (OHKO clause)"))
+                        LangService.getColored("validation_ohko_move", "{pokemon}" to speciesName, "{move}" to move.displayName.string)))
                 }
             }
         }
@@ -128,29 +128,29 @@ object TeamValidator {
         val abilityNormalized = normalizeMoveName(pokemon.ability.name)
         if (config.abilities.any { normalizeBlacklistEntry(it) == abilityNormalized }) {
             errors.add(ValidationError(pokemon, ValidationErrorType.BLACKLISTED_ABILITY,
-                "$speciesName has blacklisted ability: ${pokemon.ability.name}"))
+                LangService.getColored("validation_blacklisted_ability", "{pokemon}" to speciesName, "{ability}" to pokemon.ability.name)))
         }
 
         val heldItem = pokemon.heldItem()
         if (!heldItem.isEmpty) {
             val matchedEntry = findMatchingItemEntry(heldItem, config.heldItems)
             if (matchedEntry != null) {
-                val itemId = Registries.ITEM.getId(heldItem.item).toString()
                 errors.add(ValidationError(pokemon, ValidationErrorType.BLACKLISTED_ITEM,
-                    "$speciesName has blacklisted item: $itemId"))
+                    LangService.getColored("validation_blacklisted_item", "{pokemon}" to speciesName, "{item}" to heldItem.name.string)))
             } else {
                 val itemId = Registries.ITEM.getId(heldItem.item).toString()
                 if (formatConfig != null) {
-                    checkMegaShowdownGimmickItems(heldItem, itemId, pokemon, formatConfig, errors)
+                    checkGimmickItems(heldItem, itemId, pokemon, formatConfig, errors)
                 }
             }
         }
     }
 
     /**
-     * Check for mega_showdown/cobblemon gimmick items against mechanics config.
+     * Check held gimmick items (cobblemon / mega_showdown / genesisforms namespaces)
+     * against the format's mechanics toggles (megaEvolution / zMoves / dynamax / terastallize).
      */
-    private fun checkMegaShowdownGimmickItems(
+    private fun checkGimmickItems(
         heldItem: ItemStack,
         itemId: String,
         pokemon: Pokemon,
@@ -161,8 +161,13 @@ object TeamValidator {
             val itemName = itemId.substringAfter("cobblemon:")
             if (itemName == "key_stone" && !formatConfig.megaEvolution) {
                 errors.add(ValidationError(pokemon, ValidationErrorType.BLACKLISTED_ITEM,
-                    "${pokemon.species.name} has Key Stone but mega evolution is disabled"))
+                    LangService.getColored("validation_keystone_disabled", "{pokemon}" to pokemon.species.name)))
             }
+            return
+        }
+
+        if (itemId.startsWith("genesisforms:")) {
+            checkGenesisFormsGimmick(heldItem, itemId.substringAfter("genesisforms:"), pokemon, formatConfig, errors)
             return
         }
 
@@ -189,25 +194,82 @@ object TeamValidator {
 
         val isOmniRing = itemName == "omni_ring"
 
+        val itemDisplay = heldItem.name.string
         if (isMegaStone && !formatConfig.megaEvolution) {
             errors.add(ValidationError(pokemon, ValidationErrorType.BLACKLISTED_ITEM,
-                "${pokemon.species.name} has Mega Stone/item but mega evolution is disabled: $itemId"))
+                LangService.getColored("validation_mega_disabled", "{pokemon}" to pokemon.species.name, "{item}" to itemDisplay)))
         }
         if (isZCrystal && !formatConfig.zMoves) {
             errors.add(ValidationError(pokemon, ValidationErrorType.BLACKLISTED_ITEM,
-                "${pokemon.species.name} has Z-Crystal/item but Z-moves are disabled: $itemId"))
+                LangService.getColored("validation_zmove_disabled", "{pokemon}" to pokemon.species.name, "{item}" to itemDisplay)))
         }
         if (isDynamaxItem && !formatConfig.dynamax) {
             errors.add(ValidationError(pokemon, ValidationErrorType.BLACKLISTED_ITEM,
-                "${pokemon.species.name} has Dynamax item but dynamax is disabled: $itemId"))
+                LangService.getColored("validation_dynamax_disabled", "{pokemon}" to pokemon.species.name, "{item}" to itemDisplay)))
         }
         if (isTeraItem && !formatConfig.terastallize) {
             errors.add(ValidationError(pokemon, ValidationErrorType.BLACKLISTED_ITEM,
-                "${pokemon.species.name} has Tera item but terastallization is disabled: $itemId"))
+                LangService.getColored("validation_tera_disabled", "{pokemon}" to pokemon.species.name, "{item}" to itemDisplay)))
         }
         if (isOmniRing && !(formatConfig.megaEvolution && formatConfig.zMoves && formatConfig.dynamax && formatConfig.terastallize)) {
             errors.add(ValidationError(pokemon, ValidationErrorType.BLACKLISTED_ITEM,
-                "${pokemon.species.name} has OmniRing but some gimmicks are disabled: $itemId"))
+                LangService.getColored("validation_omniring_disabled", "{pokemon}" to pokemon.species.name, "{item}" to itemDisplay)))
+        }
+    }
+
+    /**
+     * Classify and gate a GenesisForms (`genesisforms:`) held item against the mechanics
+     * toggles. GenesisForms uses a HYPHEN-based naming convention (verified against the mod's
+     * 242 item models) that differs from mega_showdown's underscore style, so it needs its own
+     * classifier:
+     *   - Mega stones : end in "ite" (venusaurite) plus the X/Y/Z mega variants
+     *                   "ite-x"/"ite-y"/"ite-z" (charizardite-x, mewtwonite-y, absolite-z,
+     *                   garchompite-z, lucarionite-z). `meteorite` is the ONLY "ite" item that
+     *                   is not a mega (Deoxys form item) and is excluded.
+     *   - Mega devices: key_stone, mega_ring, mega_bracelet, mega_cuff, mega_charm.
+     *   - Z-Crystals  : end in "ium-z" (buginium-z … ultranecrozium-z). The "ite-z" mega
+     *                   variants do NOT end in "ium-z", so they are correctly excluded here.
+     *   - Z devices   : z_ring, z_power_ring, sparkling_stone.
+     *   - Dynamax     : dynamax_band, dynamax_candy, max_honey, max_soup, max_mushrooms,
+     *                   wishing_star.
+     *   - Tera        : tera_orb and every "<type>_tera_shard".
+     * Every other GenesisForms item (Arceus plates, Silvally memories, Genesect drives,
+     * form-change items, etc.) is intentionally left untouched.
+     */
+    private fun checkGenesisFormsGimmick(
+        heldItem: ItemStack,
+        itemName: String,
+        pokemon: Pokemon,
+        formatConfig: com.gashi.cobbleranked.infrastructure.config.model.FormatConfig,
+        errors: MutableList<ValidationError>
+    ) {
+        val itemDisplay = heldItem.name.string
+        val megaDevices = setOf("key_stone", "mega_ring", "mega_bracelet", "mega_cuff", "mega_charm")
+        val zDevices = setOf("z_ring", "z_power_ring", "sparkling_stone")
+        val dynamaxItems = setOf("dynamax_band", "dynamax_candy", "max_honey", "max_soup", "max_mushrooms", "wishing_star")
+
+        val isMegaStone = itemName != "meteorite" && (itemName.endsWith("ite") ||
+            itemName.endsWith("ite-x") || itemName.endsWith("ite-y") || itemName.endsWith("ite-z"))
+        val isMega = isMegaStone || itemName in megaDevices
+        val isZCrystal = itemName.endsWith("ium-z") || itemName in zDevices
+        val isDynamax = itemName in dynamaxItems
+        val isTera = itemName == "tera_orb" || itemName.endsWith("_tera_shard")
+
+        if (isMega && !formatConfig.megaEvolution) {
+            errors.add(ValidationError(pokemon, ValidationErrorType.BLACKLISTED_ITEM,
+                LangService.getColored("validation_mega_disabled", "{pokemon}" to pokemon.species.name, "{item}" to itemDisplay)))
+        }
+        if (isZCrystal && !formatConfig.zMoves) {
+            errors.add(ValidationError(pokemon, ValidationErrorType.BLACKLISTED_ITEM,
+                LangService.getColored("validation_zmove_disabled", "{pokemon}" to pokemon.species.name, "{item}" to itemDisplay)))
+        }
+        if (isDynamax && !formatConfig.dynamax) {
+            errors.add(ValidationError(pokemon, ValidationErrorType.BLACKLISTED_ITEM,
+                LangService.getColored("validation_dynamax_disabled", "{pokemon}" to pokemon.species.name, "{item}" to itemDisplay)))
+        }
+        if (isTera && !formatConfig.terastallize) {
+            errors.add(ValidationError(pokemon, ValidationErrorType.BLACKLISTED_ITEM,
+                LangService.getColored("validation_tera_disabled", "{pokemon}" to pokemon.species.name, "{item}" to itemDisplay)))
         }
     }
 
@@ -216,6 +278,10 @@ object TeamValidator {
      */
     private fun findMatchingItemEntry(stack: ItemStack, entries: List<String>): String? {
         val itemId = Registries.ITEM.getId(stack.item).toString()
+        // FIX (audit D2): also compare a normalized form so admins can write
+        // "Ultranecrozium-Z" or "ultranecrozium_z" interchangeably for the canonical
+        // "genesisforms:ultranecrozium-z". Hyphen vs underscore vs case all collapse.
+        val itemIdNorm = normalizeItemId(itemId)
 
         for (entry in entries) {
             if (entry.startsWith("#")) {
@@ -229,9 +295,23 @@ object TeamValidator {
                 if (entry.equals(itemId, ignoreCase = true)) {
                     return entry
                 }
+                // Normalized fallback — strip hyphens/underscores/spaces, lowercase.
+                if (normalizeItemId(entry) == itemIdNorm) {
+                    return entry
+                }
             }
         }
         return null
+    }
+
+    /**
+     * Normalise an item identifier so that `genesisforms:ultranecrozium-z`,
+     * `genesisforms:ultranecrozium_z` and even `Ultranecrozium-Z` (no namespace) all
+     * collapse to the same comparison key. Strips namespace, separators, and case.
+     */
+    private fun normalizeItemId(raw: String): String {
+        val withoutNamespace = if (":" in raw) raw.substringAfter(":") else raw
+        return withoutNamespace.lowercase().replace(Regex("[^a-z0-9]"), "")
     }
 
     private fun isSpeciesBlacklisted(pokemon: Pokemon, blacklist: List<String>): Boolean {

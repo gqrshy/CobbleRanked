@@ -210,7 +210,7 @@ class MissionService(
             commands.filter { it.isNotBlank() }.forEach { cmd ->
                 val processed = cmd.replace("{player}", safeName).replace("{uuid}", uuid)
                 try {
-                    player.server.commandManager.executeWithPrefix(player.server.commandSource, processed)
+                    com.gashi.cobbleranked.integration.arclight.CommandExecutor.execute(player.server, processed)
                 } catch (e: Exception) {
                     logger.error("Failed to execute reward command: $processed", e)
                 }

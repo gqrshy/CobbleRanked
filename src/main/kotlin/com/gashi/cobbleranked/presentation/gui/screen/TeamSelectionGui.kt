@@ -34,7 +34,10 @@ class TeamSelectionGui(
 
     private val config get() = ServiceLocator.config.battle
     private val guiConfig get() = GuiConfigLoader.getTeamSelectionGuiConfig()
-    private val requiredCount = match.format.teamSize
+    // FIX: use the preset's selectCount (e.g. 6) instead of the hardcoded BattleFormat enum
+    // default (SINGLES=3, DOUBLES=4). The enum default was overriding the configured team size,
+    // so players could only pick 3/4 Pokémon despite teamSize/selectCount: 6 in the preset.
+    private val requiredCount = match.format.getEffectiveSelectCount()
     private val selectedPokemon = mutableListOf<UUID>()
     private val selectionOrder = mutableMapOf<UUID, Int>()
     private var isReady = false

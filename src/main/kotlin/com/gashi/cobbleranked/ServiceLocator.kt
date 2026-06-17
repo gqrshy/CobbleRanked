@@ -48,7 +48,9 @@ object ServiceLocator {
      */
     fun isInitialized(): Boolean = initialized
 
-    var modScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    // FIX (audit E2): use IO dispatcher because most of what we launch is blocking JDBC.
+    // Default's parallelism = available CPUs and would starve under DB load.
+    var modScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private set
     private val configPath = Path("config/cobbleranked")
 
@@ -183,10 +185,21 @@ object ServiceLocator {
             _apiSyncService = ApiSyncService(config.api, modScope).also { it.start() }
         }
 
-        queueManager.setOnMatchFound { battleCoordinator.startMatch(it) }
+        // startMatch returns null when no arena is free → report false so the players stay
+        // queued and the next matchmaking tick retries instead of silently dropping them.
+        queueManager.setOnMatchFound { battleCoordinator.startMatch(it) != null }
 
         registerTimers()
         seasonManager?.startEloDecayTask()
+
+        // Startup + recurring 6h sweep of expired pending_rewards (>30 days unclaimed).
+        modScope.launch {
+            _rewardManager?.sweepExpiredRewards()
+            while (true) {
+                kotlinx.coroutines.delay(6L * 60L * 60L * 1000L)
+                _rewardManager?.sweepExpiredRewards()
+            }
+        }
         initialized = true
     }
 
@@ -212,6 +225,34 @@ object ServiceLocator {
                             queueManager.processMatchmaking()
                         } catch (e: Exception) {
                             CobbleRankedMod.logger.error("[CobbleRanked] Error during matchmaking: ${e.message}", e)
+                        }
+                    }
+                } else if (hasPlayers && isCrossServer && crossServerManager?.isBattleServer() == true) {
+                    // FIX (audit E9): cross-server battle servers must drive matchmaking by
+                    // polling `globalQueueManager.tryMatchPlayers`. The cross-server `QueueEntry`
+                    // has a different shape (serverId, playerName, joinTime as Long) than the
+                    // local one (joinedAt as Instant) so we project field-by-field.
+                    modScope.launch {
+                        try {
+                            crossServerManager?.globalQueueManager
+                                ?.tryMatchPlayers()
+                                ?.ifPresent { csPair ->
+                                    fun toLocal(e: com.gashi.cobbleranked.integration.crossserver.GlobalQueueManager.QueueEntry) =
+                                        com.gashi.cobbleranked.core.service.QueueEntry(
+                                            uuid = e.playerUuid,
+                                            format = e.format,
+                                            elo = e.elo,
+                                            joinedAt = java.time.Instant.ofEpochMilli(e.joinTime),
+                                            isRanked = e.isRanked
+                                        )
+                                    val localPair = com.gashi.cobbleranked.core.service.MatchPair(
+                                        player1 = toLocal(csPair.player1),
+                                        player2 = toLocal(csPair.player2)
+                                    )
+                                    battleCoordinator.startMatchDirectly(localPair)
+                                }
+                        } catch (e: Exception) {
+                            CobbleRankedMod.logger.error("[CobbleRanked] Cross-server matchmaking error: ${e.message}", e)
                         }
                     }
                 }
