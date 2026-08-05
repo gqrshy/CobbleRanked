@@ -299,6 +299,15 @@ class BattleCoordinator(
         }
 
         val currentState = match.state
+        // OBSERVABILITY: match STARTS are logged by BattleAdapter, ends were not logged at all. That
+        // asymmetry made a real incident indistinguishable from a match that simply closed normally
+        // — during the Kalos stall on 2026-08-05 there was no way to tell whether any safety net had
+        // fired, because a successful close and a match that never closed look identical in the log.
+        CobbleRankedMod.logger.info(
+            "[BattleCoordinator] Ending match $matchId — reason=${result.reason} " +
+                "winners=${result.winnerUuids} losers=${result.loserUuids} " +
+                "state=${currentState::class.simpleName}"
+        )
         val teams = matchTeams[matchId] ?: emptyMap()
         scope.launch {
             try {

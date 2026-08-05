@@ -60,6 +60,31 @@ object TurnTimerService {
     private val pendingTimeouts = ConcurrentHashMap<String, Long>()
 
     /**
+     * STALL DETECTOR state, keyed by battleId: last observed progress signature, when it was first
+     * seen unchanged, and how many nudges we have already written.
+     *
+     * Every other safety net in this file reacts to an actor that OWES a choice. A battle where
+     * Showdown simply stopped advancing while NOBODY owes anything is invisible to all of them:
+     * no turn timer is armed, so the per-player chess clock is frozen too (it only ticks between
+     * onTurnStart/onTurnEnd), and the match stays registered — which blocks BOTH players from
+     * queueing again until one of them forfeits. Reported in-game on Kalos 2026-08-05, and it left
+     * no trace whatsoever in any log: no dead state, no watchdog line, no error.
+     */
+    private val stallSignature = ConcurrentHashMap<UUID, Int>()
+    private val stallFirstSeen = ConcurrentHashMap<UUID, Long>()
+    private val stallNudges = ConcurrentHashMap<UUID, Int>()
+
+    /**
+     * How long a tracked battle may show zero progress, with nobody owing a choice, before we treat
+     * it as stalled. Generous on purpose: Cobblemon dispatches animations and waits between turns,
+     * but no legitimate inter-turn gap runs for 30s while no actor has mustChoose set.
+     */
+    private const val STALL_GRACE_MS = 30_000L
+
+    /** Raw "default" nudges to attempt before giving up and closing the match. */
+    private const val STALL_MAX_NUDGES = 3
+
+    /**
      * How long a queued timeout closure may stay pending before the watchdog stops honouring it.
      * The closure normally runs on the very next tick; this only exists so a closure that can never
      * run (server stopping) cannot blind the watchdog for that actor forever.
@@ -189,6 +214,7 @@ object TurnTimerService {
         timerGeneration.remove(battleId)
         deadStateFirstSeen.keys.removeIf { it.startsWith("$battleId:") }
         pendingTimeouts.keys.removeIf { it.startsWith("$battleId:") }
+        clearStall(battleId)
         // Clean up player timers
         PlayerTimerService.stopTimer(battleId)
     }
@@ -318,7 +344,101 @@ object TurnTimerService {
                 logger.warn("[Watchdog] Turn timer was NOT running for actor ${actor.uuid} in battle ${state.battleId} with a pending request — arming now (freeze backstop)")
                 startTimer(state.battleId, actor, timeout)
             }
+
+            // Battle-level net for the "nobody owes anything and nothing moves" state that every
+            // per-actor branch above is blind to. See [stallSignature].
+            checkForStall(match.id, state.battleId, battle)
         }
+    }
+
+    /**
+     * Detect and break a battle that has stopped advancing while no actor owes a choice.
+     *
+     * Deliberately conservative: a battle mid-turn is NOT stalled (someone owes a choice and the
+     * turn timer resolves it), so we only look at battles where nothing is pending AND no timer is
+     * armed. On detection we write Showdown's raw "default" for every side — always legal, and the
+     * same lever the dead-state recovery already pulls. If [STALL_MAX_NUDGES] rounds do not move
+     * it, the match is closed as a DRAW with no ELO: a server-side stall must never cost a player
+     * rating, and freeing both from the queue matters more than salvaging the game.
+     */
+    private fun checkForStall(
+        matchId: UUID,
+        battleId: UUID,
+        battle: com.cobblemon.mod.common.api.battles.model.PokemonBattle
+    ) {
+        val anyoneChoosing = battle.actors.any { it.mustChoose }
+        val anyTimerArmed = battle.actors.any { hasActiveTimer(battleId, it.uuid) }
+        if (anyoneChoosing || anyTimerArmed) {
+            clearStall(battleId)
+            return
+        }
+
+        val signature = progressSignature(battle)
+        val now = System.currentTimeMillis()
+        if (stallSignature.put(battleId, signature) != signature) {
+            // Something moved (turn, dispatch queue, HP, or a request appeared) — restart the clock.
+            stallFirstSeen[battleId] = now
+            stallNudges.remove(battleId)
+            return
+        }
+
+        val since = stallFirstSeen.putIfAbsent(battleId, now) ?: return
+        if (now - since < STALL_GRACE_MS) return
+        stallFirstSeen[battleId] = now
+
+        val nudge = (stallNudges[battleId] ?: 0) + 1
+        stallNudges[battleId] = nudge
+
+        if (nudge <= STALL_MAX_NUDGES) {
+            logger.error(
+                "[Watchdog] STALL detected in battle $battleId (match $matchId): no progress for " +
+                    "${STALL_GRACE_MS / 1000}s and no actor owes a choice — both players are stuck and " +
+                    "blocked from queueing. Nudge $nudge/$STALL_MAX_NUDGES: writing raw 'default' for every side."
+            )
+            for (actor in battle.actors) {
+                try {
+                    battle.writeShowdownAction(">${actor.showdownId} default")
+                } catch (e: Exception) {
+                    logger.error("[Watchdog] STALL nudge failed for ${actor.showdownId} in battle $battleId: ${e.message}")
+                }
+            }
+            return
+        }
+
+        logger.error(
+            "[Watchdog] STALL in battle $battleId (match $matchId) survived $STALL_MAX_NUDGES nudges — " +
+                "closing the match as a DRAW with no ELO so both players are released from the queue."
+        )
+        clearStall(battleId)
+        ServiceLocator.battleCoordinator.endMatch(
+            matchId,
+            MatchResult(
+                winnerUuids = emptyList(),
+                loserUuids = emptyList(),
+                reason = EndReason.ADMIN_CANCEL
+            )
+        )
+    }
+
+    /**
+     * Anything that changes while a battle is genuinely advancing: the turn counter, the pending
+     * dispatch queue (animations/waits drain it), each actor's choice state, and total HP so mid-turn
+     * damage counts as progress too.
+     */
+    private fun progressSignature(battle: com.cobblemon.mod.common.api.battles.model.PokemonBattle): Int {
+        var sig = battle.turn * 31 + battle.dispatches.size
+        for (actor in battle.actors) {
+            sig = sig * 31 + if (actor.mustChoose) 1 else 0
+            sig = sig * 31 + (actor.request?.let { System.identityHashCode(it) } ?: 0)
+            sig = sig * 31 + actor.pokemonList.sumOf { it.health }
+        }
+        return sig
+    }
+
+    private fun clearStall(battleId: UUID) {
+        stallSignature.remove(battleId)
+        stallFirstSeen.remove(battleId)
+        stallNudges.remove(battleId)
     }
 
     private fun resolveTurnTimeout(
@@ -338,6 +458,9 @@ object TurnTimerService {
         timerGeneration.clear()
         deadStateFirstSeen.clear()
         pendingTimeouts.clear()
+        stallSignature.clear()
+        stallFirstSeen.clear()
+        stallNudges.clear()
     }
 
     private fun onTimeout(battleId: UUID, actor: BattleActor, generation: Long) {
