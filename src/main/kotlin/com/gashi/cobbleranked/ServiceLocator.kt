@@ -208,10 +208,12 @@ object ServiceLocator {
         var seasonTick = 0
         var announcementTick = 0
         var cleanupTick = 0
+        var watchdogTick = 0
         val matchInterval = 40
         val seasonInterval = (config.season.checkIntervalMinutes * 60 * 20).coerceAtLeast(20)
         val announcementInterval = (config.season.announcements.intervalMinutes * 60 * 20).coerceAtLeast(20)
         val cleanupInterval = 5 * 60 * 20  // 5 minutes
+        val watchdogInterval = 60  // 3s — turn-timer freeze backstop
         val isCrossServer = config.main.crossServer.enabled
 
         ServerTickEvents.END_SERVER_TICK.register { _ ->
@@ -281,6 +283,18 @@ object ServiceLocator {
                 queueManager.cleanupExpired()
                 com.gashi.cobbleranked.feature.arena.PositionService.cleanupExpired()
                 com.gashi.cobbleranked.core.service.DailyEloTracker.cleanup()
+            }
+            if (++watchdogTick >= watchdogInterval) {
+                watchdogTick = 0
+                if (hasPlayers) {
+                    // Freeze backstop: arm any battle turn whose timer the mixin missed. Runs on the
+                    // tick thread on purpose — it reads live Cobblemon battle state.
+                    try {
+                        com.gashi.cobbleranked.feature.battle.TurnTimerService.watchdogSweep()
+                    } catch (e: Exception) {
+                        CobbleRankedMod.logger.error("[CobbleRanked] Turn-timer watchdog error: ${e.message}", e)
+                    }
+                }
             }
         }
     }

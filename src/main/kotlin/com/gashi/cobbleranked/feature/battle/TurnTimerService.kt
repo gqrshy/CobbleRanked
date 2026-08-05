@@ -28,8 +28,22 @@ object TurnTimerService {
     // Track which players currently have turn timer showing action bar (for other services to check)
     private val sendingActionBar = ConcurrentHashMap<UUID, MutableSet<UUID>>()
 
-    // Track auto-select attempts per actor to rotate through available options (prevents infinite loop)
-    private val autoSelectAttempts = ConcurrentHashMap<UUID, Int>()
+    /**
+     * Generation token per (battle, actor). A timeout closure only acts if its generation is still
+     * the CURRENT one — a coroutine cancelled after its final delay() can still enqueue its
+     * server.execute closure, and without this guard that stale closure removed a NEWER timer's map
+     * entries (orphaning its Job) and double-fired PlayerTimerService.onTurnEnd.
+     */
+    private val timerGeneration = ConcurrentHashMap<UUID, MutableMap<UUID, Long>>()
+    private val generationCounter = java.util.concurrent.atomic.AtomicLong(0)
+
+    /**
+     * First-seen timestamps for actors observed in the Showdown [Invalid choice] DEAD STATE
+     * (mustChoose=true, request=null — see [watchdogSweep]). Keyed "battleId:actorUuid".
+     */
+    private val deadStateFirstSeen = ConcurrentHashMap<String, Long>()
+    // Reaper (audit #6): primera vez que un match InProgress aparece SIN su battle en el registro.
+    private val orphanFirstSeen = ConcurrentHashMap<UUID, Long>()
 
     private val soundConfig get() = ServiceLocator.config.sounds
 
@@ -39,6 +53,8 @@ object TurnTimerService {
     fun startTimer(battleId: UUID, actor: BattleActor, timeoutSeconds: Int) {
         cancelTimer(battleId, actor.uuid)
 
+        val generation = generationCounter.incrementAndGet()
+        timerGeneration.computeIfAbsent(battleId) { ConcurrentHashMap() }[actor.uuid] = generation
         turnStartTimes.computeIfAbsent(battleId) { ConcurrentHashMap() }[actor.uuid] = System.currentTimeMillis()
         sendingActionBar.computeIfAbsent(battleId) { ConcurrentHashMap.newKeySet() }.add(actor.uuid)
 
@@ -56,39 +72,48 @@ object TurnTimerService {
             var hasPlayed30Warning = false
 
             for (secondsRemaining in timeoutSeconds downTo 1) {
-                if (actor is PlayerBattleActor) {
-                    actor.entity?.let { player ->
-                        // 4 stages with different colors and sounds
-                        val actionBarText = when {
-                            secondsRemaining <= threshold20 -> {
-                                // Critical zone (red): Play sound every second
-                                SoundUtil.playSound(player, soundConfig.battle.turnTimer20Percent)
-                                LangService.getText("turn_timer_critical", "{timer_seconds}" to secondsRemaining.toString())
-                            }
-                            secondsRemaining <= threshold30 -> {
-                                // Urgent zone (orange): Play warning sound once
-                                if (!hasPlayed30Warning) {
-                                    hasPlayed30Warning = true
-                                    SoundUtil.playSound(player, soundConfig.battle.turnTimer30Percent)
+                // Display work is wrapped so a transient exception (entity lookup, lang, sound) can
+                // NEVER kill this coroutine — a silently-dead timer left stale map entries that
+                // permanently blinded the watchdog for this actor (frozen battle with no safety net).
+                try {
+                    if (actor is PlayerBattleActor) {
+                        actor.entity?.let { player ->
+                            // 4 stages with different colors and sounds
+                            val actionBarText = when {
+                                secondsRemaining <= threshold20 -> {
+                                    // Critical zone (red): Play sound every second
+                                    SoundUtil.playSound(player, soundConfig.battle.turnTimer20Percent)
+                                    LangService.getText("turn_timer_critical", "{timer_seconds}" to secondsRemaining.toString())
                                 }
-                                LangService.getText("turn_timer_urgent", "{timer_seconds}" to secondsRemaining.toString())
+                                secondsRemaining <= threshold30 -> {
+                                    // Urgent zone (orange): Play warning sound once
+                                    if (!hasPlayed30Warning) {
+                                        hasPlayed30Warning = true
+                                        SoundUtil.playSound(player, soundConfig.battle.turnTimer30Percent)
+                                    }
+                                    LangService.getText("turn_timer_urgent", "{timer_seconds}" to secondsRemaining.toString())
+                                }
+                                secondsRemaining <= threshold50 -> {
+                                    // Warning zone (yellow)
+                                    LangService.getText("turn_timer_warning", "{timer_seconds}" to secondsRemaining.toString())
+                                }
+                                else -> {
+                                    // Normal zone (white)
+                                    LangService.getText("turn_timer_normal", "{timer_seconds}" to secondsRemaining.toString())
+                                }
                             }
-                            secondsRemaining <= threshold50 -> {
-                                // Warning zone (yellow)
-                                LangService.getText("turn_timer_warning", "{timer_seconds}" to secondsRemaining.toString())
-                            }
-                            else -> {
-                                // Normal zone (white)
-                                LangService.getText("turn_timer_normal", "{timer_seconds}" to secondsRemaining.toString())
-                            }
+                            player.sendMessage(buildCombinedActionBar(battleId, actor, actionBarText), true)
                         }
-                        player.sendMessage(buildCombinedActionBar(battleId, actor, actionBarText), true)
                     }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    logger.debug("Turn timer display error (ignored): ${e.message}")
                 }
                 delay(1000L)
             }
 
-            onTimeout(battleId, actor)
+            onTimeout(battleId, actor, generation)
         }
 
         activeTimers.computeIfAbsent(battleId) { ConcurrentHashMap() }[actor.uuid] = job
@@ -101,8 +126,8 @@ object TurnTimerService {
         activeTimers[battleId]?.remove(actorUuid)?.cancel()
         turnStartTimes[battleId]?.remove(actorUuid)
         sendingActionBar[battleId]?.remove(actorUuid)
-        // Reset auto-select attempt counter when player makes a successful choice
-        autoSelectAttempts.remove(actorUuid)
+        // Invalidate the generation so an already-enqueued timeout closure of THIS timer aborts.
+        timerGeneration[battleId]?.remove(actorUuid)
 
         // Notify player timer service that the turn ended (adds increment)
         if (PlayerTimerService.isActive(battleId)) {
@@ -135,25 +160,165 @@ object TurnTimerService {
      */
     fun cleanupBattle(battleId: UUID) {
         activeTimers.remove(battleId)?.values?.forEach { it.cancel() }
-        // Clear auto-select attempt counters for actors in this battle
-        turnStartTimes.remove(battleId)?.keys?.forEach { actorUuid ->
-            autoSelectAttempts.remove(actorUuid)
-        }
+        turnStartTimes.remove(battleId)
         sendingActionBar.remove(battleId)?.clear()
+        timerGeneration.remove(battleId)
+        deadStateFirstSeen.keys.removeIf { it.startsWith("$battleId:") }
         // Clean up player timers
         PlayerTimerService.stopTimer(battleId)
+    }
+
+    /** True if a turn timer is currently running (turn start recorded) for this actor. */
+    fun hasActiveTimer(battleId: UUID, actorUuid: UUID): Boolean {
+        return turnStartTimes[battleId]?.containsKey(actorUuid) == true
+    }
+
+    /**
+     * FREEZE BACKSTOP. Sweeps every tracked in-progress battle and, for any player actor that has a
+     * PENDING choice request (request != null) but no running turn timer, arms the timer now. This
+     * is the definitive safety net for the arming mixin missing a turn — e.g. the start-of-battle
+     * tracking race (turn 1 fires before MatchState.InProgress is set) or any future gap. Must run
+     * on the server tick thread (reads live Cobblemon battle state).
+     */
+    /** How long the [Invalid choice] dead state must persist before we force-recover (ms). */
+    private const val DEAD_STATE_GRACE_MS = 6_000L
+
+    /**
+     * Cuanto debe faltar el battle de un match InProgress antes de cerrarlo como empate (ms).
+     * >5s a proposito: un endMatch legitimo en vuelo tarda >5s por los delay() del EndHandler,
+     * asi que no queremos pisarlo.
+     */
+    private const val ORPHAN_GRACE_MS = 10_000L
+
+    fun watchdogSweep() {
+        val matches = ServiceLocator.battleStateManager.getAllMatches()
+        for (match in matches) {
+            val state = match.state
+            if (state !is com.gashi.cobbleranked.core.model.match.MatchState.InProgress) continue
+            val battle = com.cobblemon.mod.common.battles.BattleRegistry.getBattle(state.battleId)
+            if (battle == null) {
+                // REAPER (audit #6): match InProgress cuyo battle YA NO existe en el registro. Antes
+                // era un `continue` mudo -> el match quedaba ZOMBI para siempre (ambos jugadores
+                // bloqueados para encolar, arena ocupada, restriccion ARENA activa) y solo se "curaba"
+                // cuando alguien se desconectaba y se comia una derrota ranked. Disparadores reales:
+                // una excepcion en PokemonBattle.tick() cierra la batalla sin publicar
+                // BattleVictoryEvent, o un /forceend. Damos ORPHAN_GRACE_MS de gracia por si hay un
+                // endMatch legitimo en vuelo; pasado el plazo, cerramos como EMPATE (listas vacias ->
+                // handleDraw, sin ELO). endMatch es idempotente (endingMatches), asi que reintentar
+                // en ticks consecutivos es inofensivo.
+                val since = orphanFirstSeen.putIfAbsent(match.id, System.currentTimeMillis())
+                if (since != null && System.currentTimeMillis() - since >= ORPHAN_GRACE_MS) {
+                    orphanFirstSeen.remove(match.id)
+                    logger.error("[Watchdog] Match ${match.id} lleva >${ORPHAN_GRACE_MS / 1000}s en InProgress sin battle en el registro — cerrando como empate (sin ELO) para desatascar.")
+                    ServiceLocator.battleCoordinator.endMatch(
+                        match.id,
+                        com.gashi.cobbleranked.core.model.match.MatchResult(
+                            emptyList(),
+                            emptyList(),
+                            com.gashi.cobbleranked.core.model.match.EndReason.ADMIN_CANCEL
+                        )
+                    )
+                }
+                continue
+            }
+            orphanFirstSeen.remove(match.id)
+            for (actor in battle.actors) {
+                if (actor !is PlayerBattleActor) continue
+                val deadKey = "${state.battleId}:${actor.uuid}"
+
+                // mustChoose is the authoritative "owes a choice" flag. `request` alone is NOT
+                // enough: it stays non-null after this actor picks (until the whole side flushes),
+                // so guarding on request alone re-armed GHOST timers for players who had already
+                // moved — whose timeout could double-submit and freeze the battle.
+                if (!actor.mustChoose) {
+                    deadStateFirstSeen.remove(deadKey)
+                    continue
+                }
+
+                // ---- [Invalid choice] DEAD-STATE RECOVERY (the unrecoverable freeze) ----
+                // When Showdown rejects an already-flushed choice, Cobblemon's ErrorInstruction sets
+                // mustChoose=true but request stays null (it was nulled at writeShowdownResponse) and
+                // only a BattleMadeInvalidChoicePacket is sent. In that state: the arming mixin never
+                // fires (wrong packet), this watchdog's request!=null branch never matches, and even
+                // the PLAYER's own re-choice is silently dropped (setActionResponses returns early on
+                // request==null — verified in 1.7.3 bytecode). The battle is permanently frozen for
+                // BOTH players unless we act: write a raw Showdown "default" for this side, which is
+                // always legal and forces the battle to advance.
+                if (actor.request == null) {
+                    val firstSeen = deadStateFirstSeen.putIfAbsent(deadKey, System.currentTimeMillis())
+                    if (firstSeen != null && System.currentTimeMillis() - firstSeen >= DEAD_STATE_GRACE_MS) {
+                        deadStateFirstSeen.remove(deadKey)
+                        logger.error("[Watchdog] DEAD STATE detected (mustChoose=true, request=null) for actor ${actor.uuid} in battle ${state.battleId} — Showdown rejected a choice ([Invalid choice]). Forcing raw 'default' to unfreeze.")
+                        try {
+                            battle.writeShowdownAction(">${actor.showdownId} default")
+                        } catch (e: Exception) {
+                            logger.error("[Watchdog] Raw default recovery FAILED for ${actor.uuid} — force-ending match to avoid permanent freeze", e)
+                            forceEndForStall(actor)
+                        }
+                    }
+                    continue
+                }
+                deadStateFirstSeen.remove(deadKey)
+
+                // ---- normal arming: pending request but no LIVE timer ----
+                // Job liveness (not just map presence): a timer coroutine killed by an exception
+                // leaves stale map entries that would otherwise blind this watchdog forever.
+                val existingJob = activeTimers[state.battleId]?.get(actor.uuid)
+                if (existingJob?.isActive == true) continue
+                if (existingJob != null || hasActiveTimer(state.battleId, actor.uuid)) {
+                    logger.warn("[Watchdog] Stale/dead timer entries for actor ${actor.uuid} in battle ${state.battleId} — cleaning and re-arming")
+                    activeTimers[state.battleId]?.remove(actor.uuid)
+                    turnStartTimes[state.battleId]?.remove(actor.uuid)
+                    sendingActionBar[state.battleId]?.remove(actor.uuid)
+                    timerGeneration[state.battleId]?.remove(actor.uuid)
+                }
+                // Mirror the mixin's forced-switch shortening on re-arm — otherwise a watchdog re-arm
+                // would revert a forced-switch screen back to the long turn timer. actor.request is
+                // non-null here (the dead-state branch above already `continue`d on request == null).
+                val forcedSwitch = actor.request?.forceSwitch?.any { it } == true
+                val timeout = resolveTurnTimeout(match, forced = forcedSwitch)
+                logger.warn("[Watchdog] Turn timer was NOT running for actor ${actor.uuid} in battle ${state.battleId} with a pending request — arming now (freeze backstop)")
+                startTimer(state.battleId, actor, timeout)
+            }
+        }
+    }
+
+    private fun resolveTurnTimeout(
+        match: com.gashi.cobbleranked.core.model.match.Match,
+        forced: Boolean = false
+    ): Int {
+        val fmt = ServiceLocator.seasonManager?.currentPreset?.getFormat(match.format) ?: return 90
+        val base = if (forced && fmt.forcedSwitchTimer > 0) fmt.forcedSwitchTimer else fmt.turnTimer
+        return base.coerceAtLeast(1)
     }
 
     fun shutdown() {
         timerScope.cancel()
         activeTimers.clear()
         turnStartTimes.clear()
-        autoSelectAttempts.clear()
         sendingActionBar.clear()
+        timerGeneration.clear()
+        deadStateFirstSeen.clear()
     }
 
-    private fun onTimeout(battleId: UUID, actor: BattleActor) {
-        ServiceLocator.server?.execute {
+    private fun onTimeout(battleId: UUID, actor: BattleActor, generation: Long) {
+        val server = ServiceLocator.server
+        if (server == null) {
+            // Still release the slot (if we still own it) so the watchdog can re-arm later.
+            if (timerGeneration[battleId]?.get(actor.uuid) == generation) {
+                activeTimers[battleId]?.remove(actor.uuid)
+                turnStartTimes[battleId]?.remove(actor.uuid)
+                sendingActionBar[battleId]?.remove(actor.uuid)
+                timerGeneration[battleId]?.remove(actor.uuid)
+            }
+            return
+        }
+        server.execute {
+            // Stale-closure guard: only the CURRENT generation may act. A coroutine cancelled after
+            // its final delay() can still enqueue this closure; without the guard it would clean a
+            // NEWER timer's map entries, double-fire the chess clock, or auto-select a fresh turn.
+            if (timerGeneration[battleId]?.get(actor.uuid) != generation) return@execute
+
             if (actor is PlayerBattleActor) {
                 actor.entity?.sendMessage(LangService.getText("turn_timeout_message"), false)
             }
@@ -165,90 +330,74 @@ object TurnTimerService {
             activeTimers[battleId]?.remove(actor.uuid)
             turnStartTimes[battleId]?.remove(actor.uuid)
             sendingActionBar[battleId]?.remove(actor.uuid)
+            timerGeneration[battleId]?.remove(actor.uuid)
         }
     }
 
     private fun autoSelectMove(actor: BattleActor) {
+        // CRITICAL: never submit for an actor that is not currently choosing. `request` stays
+        // non-null until the WHOLE side's responses are flushed (writeShowdownResponse) — it is NOT
+        // nulled when this actor picks. Verified in Cobblemon 1.7.3 bytecode: setActionResponses has
+        // no mustChoose guard and APPENDS to `responses`, so a stale/ghost timer firing after this
+        // actor already chose would double-submit, corrupt the Showdown write and freeze the battle.
+        if (!actor.mustChoose) return
         val request = actor.request ?: return
         // Force switch must always be responded to, even when wait is set (double KO scenario)
         if (request.wait && !request.forceSwitch.any { it }) return
 
-        val responses = mutableListOf<ShowdownActionResponse>()
-
-        // Track which Pokemon have been selected for switching this turn
-        // (prevents "can only switch in once" error in doubles when multiple Pokemon need to switch)
-        val selectedSwitchUuids = mutableSetOf<UUID>()
-
-        // Increment attempt counter for this actor (for rotation through available Pokemon)
-        val attemptCount = autoSelectAttempts.compute(actor.uuid) { _, v -> (v ?: 0) + 1 } ?: 1
-
-        for (i in actor.activePokemon.indices) {
-            val battlePokemon = actor.activePokemon[i]
-            val mustSwitch = request.forceSwitch.getOrNull(i) ?: false
-
-            if (mustSwitch) {
-                val available = actor.pokemonList.filter { pokemon ->
-                    pokemon.health > 0 &&
-                    !actor.getSide().activePokemon.any { it.battlePokemon?.uuid == pokemon.uuid } &&
-                    pokemon.uuid !in selectedSwitchUuids  // Exclude already selected Pokemon this turn
-                }
-                if (available.isNotEmpty()) {
-                    // After trying all available Pokemon once, fall back to Pass to break infinite loop
-                    // This handles cases where all Pokemon have switch-in restrictions
-                    if (attemptCount > available.size) {
-                        logger.warn("All ${available.size} available Pokemon rejected for actor ${actor.uuid} after $attemptCount attempts, sending Pass")
-                        responses.add(PassActionResponse)
-                    } else {
-                        // Rotate through available Pokemon based on attempt count
-                        val selectedIndex = (attemptCount - 1) % available.size
-                        val selectedPokemon = available[selectedIndex]
-                        selectedSwitchUuids.add(selectedPokemon.uuid)
-                        responses.add(SwitchActionResponse(selectedPokemon.uuid))
-                    }
-                } else {
-                    responses.add(PassActionResponse)
-                }
-                continue
-            }
-
-            val activeList = request.active
-            val moveset = if (activeList != null && activeList.size > i) activeList[i] else null
-            val currentHealth = battlePokemon.battlePokemon?.effectedPokemon?.currentHealth ?: 0
-
-            if (moveset == null || currentHealth <= 0) {
-                responses.add(PassActionResponse)
-                continue
-            }
-
-            val selectedMove = moveset.moves.firstOrNull { move ->
-                move.canBeUsed() && (move.mustBeUsed() || move.getTargets(battlePokemon)?.isNotEmpty() == true)
-            }
-
-            if (selectedMove != null) {
-                var targetPnx: String? = null
-                if (!selectedMove.mustBeUsed()) {
-                    val targets = selectedMove.getTargets(battlePokemon)
-                    val target = targets?.firstOrNull { it is ActiveBattlePokemon && !it.isAllied(battlePokemon) }
-                        ?: targets?.firstOrNull { it is ActiveBattlePokemon }
-                    targetPnx = (target as? ActiveBattlePokemon)?.getPNX()
-                }
-                responses.add(MoveActionResponse(selectedMove.id, targetPnx, null))
-            } else {
-                responses.add(MoveActionResponse("struggle", null, null))
-            }
+        // Submit Showdown "default" for every slot. `default` is ALWAYS legal (Showdown's autoChoose
+        // resolves a valid move+target or switch server-side), unlike our previous hand-built picks:
+        // the getPNX target heuristic could produce choices that passed Cobblemon's isValid but were
+        // REJECTED by Showdown post-flush ([Invalid choice]) — pushing the battle into the
+        // unrecoverable dead state (mustChoose=true, request=null) this very timeout system was
+        // supposed to prevent. Deliberately boring and bulletproof.
+        if (!submitDefaults(actor)) {
+            logger.error("Default auto-select failed for actor ${actor.uuid} — force-ending match to avoid a frozen battle")
+            forceEndForStall(actor)
+            return
         }
 
-        try {
-            actor.setActionResponses(responses)
+        // Detect total knockout (double-KO where Cobblemon may not fire BATTLE_VICTORY).
+        checkTotalKnockout(actor)
+    }
+
+    /**
+     * Submit a Showdown "default" response for every active slot. Showdown's `default` is always a
+     * legal action (it auto-resolves move/switch), so this is the safe universal fallback that
+     * guarantees the turn is answered. Returns true on success.
+     */
+    private fun submitDefaults(actor: BattleActor): Boolean {
+        return try {
+            val defaults: List<ShowdownActionResponse> = actor.activePokemon.indices.map { DefaultActionResponse() }
+            actor.setActionResponses(defaults)
+            true
         } catch (e: Exception) {
-            logger.warn("Failed to auto-select move for actor ${actor.uuid}: ${e.message}")
+            logger.warn("submitDefaults failed for actor ${actor.uuid}: ${e.message}")
+            false
         }
+    }
 
-        // Detect total knockout: if all actors have zero healthy Pokemon, force-end the battle
-        // This handles double-KO scenarios where Cobblemon may not fire BATTLE_VICTORY
-        if (responses.all { it is PassActionResponse }) {
-            checkTotalKnockout(actor)
-        }
+    /**
+     * Absolute last resort so a battle can NEVER hang: the actor that could not produce a legal
+     * action forfeits; the opponent(s) win.
+     */
+    private fun forceEndForStall(actor: BattleActor) {
+        val battle = actor.battle ?: return
+        val battleId = battle.battleId
+        val matchId = ServiceLocator.battleStateManager.getAllMatches().firstOrNull { match ->
+            val state = match.state
+            state is com.gashi.cobbleranked.core.model.match.MatchState.InProgress && state.battleId == battleId
+        }?.id ?: return
+        val stalledUuid = actor.getPlayerUUIDs().firstOrNull()
+        val winners = battle.actors.flatMap { it.getPlayerUUIDs() }.filter { it != stalledUuid }
+        ServiceLocator.battleCoordinator.endMatch(
+            matchId,
+            MatchResult(
+                winnerUuids = winners,
+                loserUuids = if (stalledUuid != null) listOf(stalledUuid) else emptyList(),
+                reason = EndReason.TIMEOUT
+            )
+        )
     }
 
     /**

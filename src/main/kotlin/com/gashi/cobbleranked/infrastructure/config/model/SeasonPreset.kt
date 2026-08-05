@@ -88,6 +88,25 @@ data class FormatConfig(
     val levelCap: Int = 50,
     val turnTimer: Int = 90,
     val matchDuration: Int = 15,
+    // ── Anti-stall: per-player chess-clock (Showdown-style cumulative thinking budget) ──
+    // Each player has a TOTAL real-time thinking budget that counts down on their turn and refunds
+    // `playerTimerIncrement` seconds after each turn. When a player's budget hits 0 they LOSE
+    // (playerTimerTieBreak = TIME), so stalling to drag the shared match clock toward a favorable
+    // HP-snapshot tie is strictly self-defeating. NOTE: Cobblemon turns are simultaneous, so both
+    // clocks tick concurrently — this is a combined real-time budget, not an alternating chess clock;
+    // keep the total generous and increment << turnTimer (else the budget never drains).
+    // COMPENSACION (audit #9): hasta ahora onTurnEnd sumaba el incremento 2-3 veces por turno, asi que
+    // el presupuesto se auto-inflaba y NUNCA llegaba a 0 — el anti-stall no disparaba jamas. Al hacerlo
+    // idempotente, el reloj drena de verdad (~-70s por turno con turnTimer=90/increment=20), y 360s se
+    // agotarian en ~5 turnos: perderia por tiempo el que JUEGA, no el que estanca, y castigaria de lleno
+    // a los jugadores con lag. Se sube el presupuesto para que el anti-stall siga cubriendo una partida
+    // normal larga y solo muerda a quien agota el turno sistematicamente.
+    val playerTimer: Int = 900,            // per-player total seconds; 0 = disabled
+    val playerTimerIncrement: Int = 20,    // seconds refunded after each turn (must be << turnTimer)
+    val playerTimerTieBreak: TieBreakSystem = TieBreakSystem.TIME,
+    // Shorter timeout on the forced-switch / post-faint replacement screen (no move decision there),
+    // so a KO can't be abused to burn the full turn timer on every faint. 0 = fall back to turnTimer.
+    val forcedSwitchTimer: Int = 25,
     val megaEvolution: Boolean = true,
     val zMoves: Boolean = true,
     val dynamax: Boolean = false,
@@ -109,7 +128,9 @@ data class FormatConfig(
             turnTimer = 90, matchDuration = 15, megaEvolution = true, zMoves = true,
             dynamax = false, terastallize = false, speciesClause = true,
             itemClause = 1, ohkoClause = true, evasionClause = true,
-            endlessBattleClause = true, restrictedCount = 1
+            endlessBattleClause = true, restrictedCount = 1,
+            playerTimer = 360, playerTimerIncrement = 20,
+            playerTimerTieBreak = TieBreakSystem.TIME, forcedSwitchTimer = 25
         )
 
         fun defaultDoubles() = FormatConfig(
@@ -117,7 +138,9 @@ data class FormatConfig(
             turnTimer = 120, matchDuration = 20, megaEvolution = false, zMoves = false,
             dynamax = false, terastallize = true, speciesClause = true,
             itemClause = 1, ohkoClause = true, evasionClause = true,
-            endlessBattleClause = true, restrictedCount = 2
+            endlessBattleClause = true, restrictedCount = 2,
+            playerTimer = 420, playerTimerIncrement = 25,
+            playerTimerTieBreak = TieBreakSystem.TIME, forcedSwitchTimer = 30
         )
 
         fun defaultTriples() = FormatConfig(
@@ -125,7 +148,9 @@ data class FormatConfig(
             turnTimer = 150, matchDuration = 25, megaEvolution = false, zMoves = false,
             dynamax = false, terastallize = false, speciesClause = true,
             itemClause = 1, ohkoClause = true, evasionClause = true,
-            endlessBattleClause = true, restrictedCount = 2
+            endlessBattleClause = true, restrictedCount = 2,
+            playerTimer = 480, playerTimerIncrement = 30,
+            playerTimerTieBreak = TieBreakSystem.TIME, forcedSwitchTimer = 35
         )
     }
 }

@@ -38,8 +38,13 @@ public class PlayerBattleActorMixin {
                 return;
             }
 
-            // Check if player needs to make a choice
-            if (!actor.getMustChoose()) {
+            // FIX (freeze): do NOT gate on getMustChoose(). On FORCED SWITCHES (post-faint
+            // replacement, U-turn/Volt Switch, Emergency Exit, Eject Button, Red Card) Cobblemon's
+            // upkeep() sends this packet BEFORE it sets mustChoose=true, so a mustChoose guard skips
+            // arming the timer on essentially every KO — freezing the battle for an AFK player.
+            // A BattleMakeChoicePacket is only ever sent when a choice is actually required, and the
+            // pending request is the reliable signal (set before BOTH turn() and upkeep() send-sites).
+            if (actor.getRequest() == null) {
                 return;
             }
 
@@ -52,13 +57,35 @@ public class PlayerBattleActorMixin {
                 if (seasonManager != null) {
                     var formatRule = seasonManager.getCurrentPreset().getFormat(match.getFormat());
                     timeoutSeconds = formatRule.getTurnTimer();
+
+                    // Forced-switch / post-faint replacement screen: no move decision is made here, so
+                    // use the SHORTER forced-switch timeout to stop a KO being abused to burn the full
+                    // turn timer on every faint (up to ~6 per game). forceSwitch is Cobblemon's own
+                    // discriminant for this screen and is already populated at this send-site. 0 falls
+                    // back to the normal turn timer.
+                    var request = actor.getRequest();
+                    if (request != null && request.getForceSwitch() != null
+                            && request.getForceSwitch().contains(Boolean.TRUE)) {
+                        int forced = formatRule.getForcedSwitchTimer();
+                        if (forced > 0) {
+                            timeoutSeconds = forced;
+                        }
+                    }
                 }
+            }
+
+            // Never arm a 0/negative countdown (empty range → instant timeout → unplayable/stall).
+            if (timeoutSeconds < 1) {
+                timeoutSeconds = 1;
             }
 
             // Start turn timer
             TurnTimerService.INSTANCE.startTimer(battleId, actor, timeoutSeconds);
-        } catch (Exception ignored) {
-            // v2.0.29 parity: silently catch exceptions in mixin to prevent crashes
+        } catch (Exception e) {
+            // Log instead of swallowing: a failed arm is the ONLY signal that would let ops attribute
+            // a battle freeze to the timer not starting.
+            org.slf4j.LoggerFactory.getLogger("CobbleRanked-TurnTimer")
+                .warn("[TurnTimer] Failed to arm turn timer on sendUpdate: {}", e.toString());
         }
     }
 }

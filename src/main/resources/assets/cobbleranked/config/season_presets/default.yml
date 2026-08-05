@@ -21,6 +21,19 @@ singles:
   endlessBattleClause: true
   restrictedCount: 1
 
+  # ── Anti-stall: per-player chess-clock (Showdown-style thinking budget) ──
+  # Each player gets a TOTAL real-time budget that ticks down on their turn; after each turn
+  # `playerTimerIncrement` seconds are refunded. When a player's budget hits 0 they LOSE
+  # (playerTimerTieBreak: TIME), so stalling to drag the shared match clock toward a favorable
+  # HP-snapshot tie is self-defeating. Cobblemon turns are simultaneous, so both clocks tick at
+  # once — this is a combined real-time budget. Keep increment << turnTimer. playerTimer: 0 disables.
+  playerTimer: 360
+  playerTimerIncrement: 20
+  playerTimerTieBreak: TIME
+  # Shorter timeout on the forced-switch / post-faint replacement screen (no move choice there),
+  # so a KO can't be abused to burn the full turn timer on every faint. 0 = use turnTimer.
+  forcedSwitchTimer: 25
+
   blacklist:
     pokemon:
       - "Koraidon"
@@ -63,6 +76,13 @@ doubles:
   evasionClause: true
   endlessBattleClause: true
   restrictedCount: 2
+
+  # Anti-stall chess-clock (see the singles block above for the full explanation).
+  # playerTimer: 0 disables it. Keep playerTimerIncrement << turnTimer.
+  playerTimer: 420
+  playerTimerIncrement: 25
+  playerTimerTieBreak: TIME
+  forcedSwitchTimer: 30
 
   blacklist:
     pokemon:

@@ -36,7 +36,9 @@ object PlayerTimerService {
         val matchId: UUID,
         val incrementSeconds: Int,
         val playerUuids: List<UUID>,
-        val tieBreakSystem: com.gashi.cobbleranked.infrastructure.config.model.TieBreakSystem
+        val tieBreakSystem: com.gashi.cobbleranked.infrastructure.config.model.TieBreakSystem,
+        // Presupuesto inicial por jugador: tope para que los incrementos no inflen el reloj (audit #9).
+        val totalSeconds: Int = 0
     )
 
     /**
@@ -58,7 +60,7 @@ object PlayerTimerService {
     ) {
         stopTimer(battleId)
 
-        val config = PlayerTimerConfig(matchId, incrementSeconds, playerUuids, tieBreakSystem)
+        val config = PlayerTimerConfig(matchId, incrementSeconds, playerUuids, tieBreakSystem, totalSeconds)
         battleConfig[battleId] = config
 
         val timeMap = ConcurrentHashMap<UUID, Long>()
@@ -89,15 +91,23 @@ object PlayerTimerService {
      * Called when a player makes their move. Stops countdown and adds increment.
      */
     fun onTurnEnd(battleId: UUID, playerUuid: UUID) {
-        // Cancel countdown
-        activeCountdowns[battleId]?.remove(playerUuid)?.cancel()
+        // FIX (audit #9): IDEMPOTENTE. El incremento solo se cobra si este jugador tenia realmente un
+        // countdown vivo (lo pone onTurnStart, una vez por turno). Antes se sumaba en cada llamada, y
+        // TurnTimerService.cancelTimer invoca esto SIEMPRE — incluido desde startTimer:54, que llama a
+        // cancelTimer como primera linea. Resultado: 2-3 incrementos por turno en vez de 1, el reloj de
+        // jugador se auto-inflaba (~+35s netos por turno con los defaults) y NUNCA llegaba a 0, asi que
+        // el anti-stall no disparaba jamas y las partidas se estiraban hasta el limite de 15 min.
+        val hadLiveCountdown = activeCountdowns[battleId]?.remove(playerUuid)?.also { it.cancel() } != null
+        if (!hadLiveCountdown) return
 
-        // Add increment time
+        // Add increment time (capado al presupuesto inicial: el reloj nunca debe crecer por encima
+        // de lo que se reparte al empezar).
         val config = battleConfig[battleId] ?: return
         if (config.incrementSeconds > 0) {
             val timeMap = remainingTime[battleId] ?: return
+            val capMs = config.totalSeconds * 1000L
             timeMap.compute(playerUuid) { _, current ->
-                (current ?: 0) + config.incrementSeconds * 1000L
+                ((current ?: 0) + config.incrementSeconds * 1000L).coerceAtMost(capMs)
             }
         }
     }
@@ -221,25 +231,43 @@ object PlayerTimerService {
                 )
             }
 
-            val (winnerUuid, loserUuid) = when (config.tieBreakSystem) {
+            // Decide the outcome. TIME (the ranked default) simply makes the player who ran out of
+            // their budget lose, decisively. HEALTH is a fallback that ranks by alive Pokémon then
+            // HP% and can be a genuine draw — mirroring BattleTimerService.onTimeout so the same
+            // stall/tie exploit cannot resurface when a server configures HEALTH.
+            val winnerUuid: UUID?
+            val loserUuid: UUID?
+            when (config.tieBreakSystem) {
                 com.gashi.cobbleranked.infrastructure.config.model.TieBreakSystem.TIME -> {
-                    // Time-based: player who ran out loses
-                    otherPlayer to timedOutPlayer
+                    winnerUuid = otherPlayer
+                    loserUuid = timedOutPlayer
                 }
                 com.gashi.cobbleranked.infrastructure.config.model.TieBreakSystem.HEALTH -> {
-                    // HP-based: compare remaining HP
-                    val hpPercentages = config.playerUuids.mapNotNull { uuid ->
-                        val actor = battle.actors.find { it.uuid == uuid }
-                        if (actor == null) return@mapNotNull null
-                        val totalMaxHp = actor.pokemonList.sumOf { it.effectedPokemon.maxHealth }
-                        val totalCurrentHp = actor.pokemonList.sumOf { it.effectedPokemon.currentHealth }
-                        uuid to if (totalMaxHp > 0) totalCurrentHp.toDouble() / totalMaxHp else 0.0
+                    // alive-count first, then HP%, then a true draw within epsilon. Uses
+                    // BattlePokemon.health for both alive test and numerator. Triple = (uuid, alive, hp%).
+                    val standings = config.playerUuids.mapNotNull { uuid ->
+                        val actor = battle.actors.find { it.uuid == uuid } ?: return@mapNotNull null
+                        val alive = actor.pokemonList.count { it.health > 0 }
+                        val maxHp = actor.pokemonList.sumOf { it.effectedPokemon.maxHealth }
+                        val curHp = actor.pokemonList.sumOf { it.health }
+                        Triple(uuid, alive, if (maxHp > 0) curHp.toDouble() / maxHp else 0.0)
                     }
-                    if (hpPercentages.size < 2) {
-                        otherPlayer to timedOutPlayer
+                    if (standings.size < 2) {
+                        winnerUuid = otherPlayer
+                        loserUuid = timedOutPlayer
                     } else {
-                        val sorted = hpPercentages.sortedByDescending { it.second }
-                        sorted[0].first to sorted[1].first
+                        val sorted = standings.sortedWith(
+                            compareByDescending<Triple<UUID, Int, Double>> { it.second }.thenByDescending { it.third }
+                        )
+                        val top = sorted[0]
+                        val second = sorted[1]
+                        if (top.second == second.second && kotlin.math.abs(top.third - second.third) < 1e-6) {
+                            winnerUuid = null
+                            loserUuid = null
+                        } else {
+                            winnerUuid = top.first
+                            loserUuid = second.first
+                        }
                     }
                 }
             }
@@ -256,8 +284,8 @@ object PlayerTimerService {
             ServiceLocator.battleCoordinator.endMatch(
                 config.matchId,
                 MatchResult(
-                    winnerUuids = listOf(winnerUuid),
-                    loserUuids = listOf(loserUuid),
+                    winnerUuids = winnerUuid?.let { listOf(it) } ?: emptyList(),
+                    loserUuids = loserUuid?.let { listOf(it) } ?: emptyList(),
                     reason = EndReason.TIMEOUT,
                     faintedCounts = faintedCounts,
                     hpRemaining = hpRemaining
