@@ -22,6 +22,24 @@ object SoundUtil {
         if (player.isRemoved) return
         if (!isEnabled) return
 
+        // TPS/thread-safety: World.playSound walks the world's player list and writes packets, so it
+        // is server-thread work. The battle timers call this from coroutines on Dispatchers.Default
+        // — TurnTimerService fires it EVERY SECOND for every actor inside the critical zone — which
+        // put concurrent reads of the player list against the tick thread mutating it. Marshal onto
+        // the tick thread when we are not already on it; GUI/command callers already are and stay
+        // synchronous, so nothing changes for them.
+        val server = ServiceLocator.server
+        if (server != null && !server.isOnThread) {
+            server.execute { playNow(player, entry) }
+            return
+        }
+        playNow(player, entry)
+    }
+
+    private fun playNow(player: ServerPlayerEntity, entry: SoundEntry) {
+        // Re-checked because this can run a tick later than the call that scheduled it.
+        if (player.isRemoved) return
+
         try {
             val identifier = Identifier.of(entry.sound)
             val soundEvent = Registries.SOUND_EVENT.getOrEmpty(identifier)

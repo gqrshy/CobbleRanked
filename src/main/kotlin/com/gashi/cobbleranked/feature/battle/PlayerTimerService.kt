@@ -150,6 +150,11 @@ object PlayerTimerService {
         playerUuid: UUID
     ) {
         val otherUuid = config.playerUuids.first { it != playerUuid }
+        // Thresholds already announced. Without this the `when` below re-fired EVERY second for the
+        // whole last minute of the budget — up to 60 world.playSound broadcasts per player per
+        // battle instead of 3, each one walking the world's player list. BattleTimerService already
+        // gated its warnings this way; this countdown never did.
+        val playedWarnings = mutableSetOf<Int>()
 
         while (true) {
             val timeMap = remainingTime[battleId] ?: break
@@ -174,12 +179,26 @@ object PlayerTimerService {
                     player.sendMessage(text, true)
                 }
 
-                // Warning sounds at thresholds
-                val soundConfig = ServiceLocator.config.sounds.battle
-                when {
-                    secondsLeft <= 10 -> SoundUtil.playSound(player, soundConfig.battleTime10s)
-                    secondsLeft <= 30 -> SoundUtil.playSound(player, soundConfig.battleTime30s)
-                    secondsLeft <= 60 -> SoundUtil.playSound(player, soundConfig.battleTime60s)
+                // Warning sounds at thresholds — edge-triggered, once per crossing.
+                val threshold = when {
+                    secondsLeft <= 10 -> 10
+                    secondsLeft <= 30 -> 30
+                    secondsLeft <= 60 -> 60
+                    else -> null
+                }
+                // Re-arm any threshold the clock climbed back above: the per-turn increment can
+                // refund time, and crossing 60 again should warn again — just not every second.
+                playedWarnings.removeAll { secondsLeft > it }
+                if (threshold != null && playedWarnings.add(threshold)) {
+                    val soundConfig = ServiceLocator.config.sounds.battle
+                    SoundUtil.playSound(
+                        player,
+                        when (threshold) {
+                            10 -> soundConfig.battleTime10s
+                            30 -> soundConfig.battleTime30s
+                            else -> soundConfig.battleTime60s
+                        }
+                    )
                 }
             }
 
