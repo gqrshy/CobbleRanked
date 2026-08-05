@@ -14,7 +14,8 @@
         "PCLinkManagerMixin",
         "MoveSwapMixin",
         "BattleActorMixin",
-        "PlayerBattleActorMixin"
+        "PlayerBattleActorMixin",
+        "MoveActionResponseMixin"
     ],
     "injectors": {
         "defaultRequire": 1

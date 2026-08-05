@@ -45,6 +45,27 @@ object TurnTimerService {
     // Reaper (audit #6): primera vez que un match InProgress aparece SIN su battle en el registro.
     private val orphanFirstSeen = ConcurrentHashMap<UUID, Long>()
 
+    /**
+     * Timeouts whose countdown already finished and whose [onTimeout] closure is queued on the
+     * server thread but has NOT run yet. Keyed "battleId:actorUuid" → enqueue timestamp.
+     *
+     * Without this the sweep could land inside that window and see exactly what a freeze looks like
+     * (job present but not active, map entries still there, actor still owing a choice), so it
+     * cleaned the entries and re-armed — which bumped the generation and made the queued closure
+     * abort on its stale-generation guard. Net effect: the timeout silently never fired and the
+     * player got a fresh full turn timer instead of an auto-selected move. Observed in production
+     * (Kalos 05-ago 01:00:32: "Stale/dead timer entries" + "Turn timer was NOT running" back to
+     * back with no Showdown error anywhere near them).
+     */
+    private val pendingTimeouts = ConcurrentHashMap<String, Long>()
+
+    /**
+     * How long a queued timeout closure may stay pending before the watchdog stops honouring it.
+     * The closure normally runs on the very next tick; this only exists so a closure that can never
+     * run (server stopping) cannot blind the watchdog for that actor forever.
+     */
+    private const val PENDING_TIMEOUT_GRACE_MS = 3_000L
+
     private val soundConfig get() = ServiceLocator.config.sounds
 
     /**
@@ -128,6 +149,9 @@ object TurnTimerService {
         sendingActionBar[battleId]?.remove(actorUuid)
         // Invalidate the generation so an already-enqueued timeout closure of THIS timer aborts.
         timerGeneration[battleId]?.remove(actorUuid)
+        // Drop any in-flight timeout claim: its closure will abort on the generation guard anyway,
+        // and leaving the key behind would make the watchdog skip a genuinely un-armed actor.
+        pendingTimeouts.remove("$battleId:$actorUuid")
 
         // Notify player timer service that the turn ended (adds increment)
         if (PlayerTimerService.isActive(battleId)) {
@@ -164,6 +188,7 @@ object TurnTimerService {
         sendingActionBar.remove(battleId)?.clear()
         timerGeneration.remove(battleId)
         deadStateFirstSeen.keys.removeIf { it.startsWith("$battleId:") }
+        pendingTimeouts.keys.removeIf { it.startsWith("$battleId:") }
         // Clean up player timers
         PlayerTimerService.stopTimer(battleId)
     }
@@ -260,6 +285,19 @@ object TurnTimerService {
                 }
                 deadStateFirstSeen.remove(deadKey)
 
+                // ---- a timeout for this actor is already in flight ----
+                // Its closure is queued on this very thread and will auto-select on the next tick.
+                // Re-arming here would bump the generation and make that closure abort, silently
+                // handing the player a brand-new full turn timer instead of the auto-selected move.
+                val pendingAt = pendingTimeouts[deadKey]
+                if (pendingAt != null) {
+                    if (System.currentTimeMillis() - pendingAt < PENDING_TIMEOUT_GRACE_MS) continue
+                    // Older than the grace window: the closure can no longer be trusted to run
+                    // (server stopping, executor drained). Drop the claim and fall through to the
+                    // normal arming path so the actor is never left without a timer.
+                    pendingTimeouts.remove(deadKey)
+                }
+
                 // ---- normal arming: pending request but no LIVE timer ----
                 // Job liveness (not just map presence): a timer coroutine killed by an exception
                 // leaves stale map entries that would otherwise blind this watchdog forever.
@@ -299,10 +337,12 @@ object TurnTimerService {
         sendingActionBar.clear()
         timerGeneration.clear()
         deadStateFirstSeen.clear()
+        pendingTimeouts.clear()
     }
 
     private fun onTimeout(battleId: UUID, actor: BattleActor, generation: Long) {
         val server = ServiceLocator.server
+        val pendingKey = "$battleId:${actor.uuid}"
         if (server == null) {
             // Still release the slot (if we still own it) so the watchdog can re-arm later.
             if (timerGeneration[battleId]?.get(actor.uuid) == generation) {
@@ -313,7 +353,12 @@ object TurnTimerService {
             }
             return
         }
+        // Claim the actor BEFORE enqueueing: from here until the closure runs, the maps look
+        // exactly like a frozen turn, and the watchdog must not "rescue" a timeout that is already
+        // on its way (doing so cancelled the auto-select — see [pendingTimeouts]).
+        pendingTimeouts[pendingKey] = System.currentTimeMillis()
         server.execute {
+            pendingTimeouts.remove(pendingKey)
             // Stale-closure guard: only the CURRENT generation may act. A coroutine cancelled after
             // its final delay() can still enqueue this closure; without the guard it would clean a
             // NEWER timer's map entries, double-fire the chess clock, or auto-select a fresh turn.
