@@ -1,0 +1,113 @@
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+#  TEAM SELECTION GUI CONFIGURATION
+# Documentation: https://www.gashistudios.site/docs/cobbleranked/configuration/battle#team-selection-gui
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+#
+# Team selection screen before battle. Players:
+#   - Select Pokemon from their party to use in battle
+#   - See opponent's Pokemon (hidden details)
+#   - Confirm selection when enough Pokemon chosen
+#   - Timer counts down around the border
+#
+# Layout (6 rows × 9 columns):
+#   Row 1: ■■■■■■■■■     ■ = Timer slots (top row)
+#   Row 2: □□□ℹ□□□□□     ℹ = Info (slot 14)
+#   Row 3: □●●□□○○□□     ● = Player Pokemon (slots 20,21), ○ = Opponent (slots 25,26)
+#   Row 4: □□□□□□□□□
+#   Row 5: □●●□✓□○○□     ✓ = Confirm (slot 32), ● = Player (slots 38,39), ○ = Opponent (slots 43,44)
+#   Row 6: ■■■■■■■■■     ■ = Timer slots (bottom row)
+#
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+title: "team_selection_title"
+rows: 6
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  TIMER DISPLAY
+# ─────────────────────────────────────────────────────────────────────────────
+# Slots for countdown timer. Traces top and bottom rows.
+timer_slots: [1, 2, 3, 4, 5, 6, 7, 8, 9, 46, 47, 48, 49, 50, 51, 52, 53, 54]
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  POKEMON SLOTS
+# ─────────────────────────────────────────────────────────────────────────────
+# Player Pokemon display slots (left side)
+player_slots: [20, 21, 29, 30, 38, 39]
+
+# Opponent Pokemon display slots (right side)
+opponent_slots: [25, 26, 34, 35, 43, 44]
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  INFO & CONTROL BUTTONS
+# ─────────────────────────────────────────────────────────────────────────────
+buttons:
+  # Player head showing "Your Pokemon" label
+  player_head:
+    enabled: true
+    slot: 12
+    material: "PLAYER_HEAD"
+    displayname: "team_selection_your_pokemon"
+
+  # Opponent head showing "Opponent's Pokemon" label
+  opponent_head:
+    enabled: true
+    slot: 16
+    material: "PLAYER_HEAD"
+    displayname: "team_selection_opponent_pokemon"
+
+  # Info panel showing timer and selection count
+  info:
+    enabled: true
+    slot: 14
+    material: "PAPER"
+    displayname: "team_selection_info_title"
+
+  # Confirm button - finalizes team selection
+  confirm:
+    enabled: true
+    slot: 32
+    material: "LIME_CONCRETE"
+    displayname: "team_selection_confirm"
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  TIMER COLOR CONFIGURATION
+# ─────────────────────────────────────────────────────────────────────────────
+# Active timer slots change color based on % remaining
+# Thresholds checked top-down: first match wins
+timer:
+  # Material when time has expired (slot used up)
+  expired_material: "GRAY_STAINED_GLASS_PANE"
+
+  # Color thresholds: percentRemaining → material
+  active_thresholds:
+    - { percent_remaining: 20, material: "RED_STAINED_GLASS_PANE" }
+    - { percent_remaining: 35, material: "ORANGE_STAINED_GLASS_PANE" }
+    - { percent_remaining: 50, material: "YELLOW_STAINED_GLASS_PANE" }
+    - { percent_remaining: 100, material: "LIME_STAINED_GLASS_PANE" }
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  READY DISPLAY CONFIGURATION
+# ─────────────────────────────────────────────────────────────────────────────
+# Materials for player/opponent ready state indicators
+ready_display:
+  # Player is ready
+  ready_material: "LIME_STAINED_GLASS_PANE"
+
+  # Both players ready, can confirm
+  can_confirm_material: "LIME_CONCRETE"
+
+  # Player hasn't selected enough Pokemon
+  not_ready_material: "RED_CONCRETE"
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  BORDER & FILL
+# ─────────────────────────────────────────────────────────────────────────────
+border:
+  enabled: false
+  material: "GRAY_STAINED_GLASS_PANE"
+  displayname: " "
+
+fill:
+  enabled: false
+  material: "BLACK_STAINED_GLASS_PANE"
+  displayname: " "

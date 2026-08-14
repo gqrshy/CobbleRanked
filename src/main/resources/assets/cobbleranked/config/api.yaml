@@ -1,0 +1,65 @@
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+#  API Configuration
+#  Docs: https://www.gashistudios.site/docs/cobbleranked/configuration/api
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+# Sync ranked data to an external website or Discord bot.
+# Leave disabled unless you have an API endpoint configured.
+enabled: false
+
+endpoint:
+  baseUrl: "https://api.yourserver.com/cobbleranked"
+  paths:
+    players: "/api/players"
+    matches: "/api/matches"
+    pushUsageStats: "/api/usage-stats"
+    pushLeaderboard: "/api/leaderboard"
+    pushBattleReplay: "/api/battle-replay"
+    pushMatchResult: "/api/match-result"
+    seasons: "/api/seasons"
+
+auth:
+  apiKey: ""
+  headers: {}
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  SYNC SETTINGS
+# ─────────────────────────────────────────────────────────────────────────────
+sync:
+  intervalMinutes: 60
+  leaderboardLimit: 100
+  matchHistoryUrl: ""
+  dataTypes:
+    players: false
+    matches: false
+    usageStats: true
+    leaderboard: true
+    battleReplays: false
+    matchResults: false
+    eloTiers:
+      - { minElo: 0 }
+      - { minElo: 1300 }
+      - { minElo: 1500 }
+      - { minElo: 1700 }
+  push:
+    enabled: false
+    batchIntervalSeconds: 30
+    onlyIfChanged: true
+  pull:
+    enabled: false
+    batchIntervalSeconds: 60
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  MISC
+# ─────────────────────────────────────────────────────────────────────────────
+crossServer:
+  battleServerOnly: true          # Only battle server pushes data
+
+http:
+  timeoutSeconds: 30
+  retryAttempts: 3
+  retryDelaySeconds: 5
+
+debug:
+  logRequests: false
+  logTiming: false

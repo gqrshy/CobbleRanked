@@ -1,0 +1,135 @@
+package com.gashi.cobbleranked.infrastructure.database.sql.repository
+
+import com.gashi.cobbleranked.core.model.BattleFormat
+import com.gashi.cobbleranked.core.model.player.FormatStats
+import com.gashi.cobbleranked.core.repository.DecayedEntry
+import com.gashi.cobbleranked.core.repository.FormatStatsRepository
+import com.gashi.cobbleranked.infrastructure.database.sql.SqlDatabase
+import java.sql.ResultSet
+import java.util.UUID
+
+class SqlFormatStatsRepository(private val db: SqlDatabase) : FormatStatsRepository {
+
+    override suspend fun find(uuid: UUID, format: BattleFormat, seasonName: String): FormatStats? =
+        db.queryOne(
+            "SELECT * FROM format_stats WHERE uuid = ? AND format = ? AND season_name = ?",
+            uuid.toString(), format.name, seasonName
+        ) { it.toFormatStats() }
+
+    override suspend fun save(stats: FormatStats) {
+        val sql = db.dialect.upsertSyntax(
+            "format_stats",
+            listOf("uuid", "format", "season_name", "elo", "highest_elo", "rd", "volatility", "matches", "wins", "current_streak", "best_streak", "flee_count", "last_match_at"),
+            "uuid"
+        )
+        db.execute(sql, stats.uuid.toString(), stats.format.name, stats.seasonName,
+            stats.elo, stats.highestElo, stats.rd, stats.volatility, stats.matches, stats.wins, stats.currentStreak, stats.bestStreak, stats.fleeCount, stats.lastMatchAt)
+    }
+
+    override suspend fun findAllByPlayer(uuid: UUID, seasonName: String): List<FormatStats> =
+        db.queryList(
+            "SELECT * FROM format_stats WHERE uuid = ? AND season_name = ?",
+            uuid.toString(), seasonName
+        ) { it.toFormatStats() }
+
+    override suspend fun findTopByFormat(format: BattleFormat, seasonName: String, limit: Int): List<FormatStats> =
+        db.queryList(
+            "SELECT * FROM format_stats WHERE format = ? AND season_name = ? ORDER BY elo DESC, uuid ASC LIMIT ?",
+            format.name, seasonName, limit
+        ) { it.toFormatStats() }
+
+    override suspend fun getRank(uuid: UUID, format: BattleFormat, seasonName: String): Int {
+        val elo = find(uuid, format, seasonName)?.elo ?: return 0
+        return db.queryOne(
+            "SELECT COUNT(*) + 1 as rank FROM format_stats WHERE format = ? AND season_name = ? AND elo > ?",
+            format.name, seasonName, elo
+        ) { it.getInt("rank") } ?: 0
+    }
+
+    override suspend fun findAllBySeason(seasonName: String): List<FormatStats> =
+        db.queryList(
+            "SELECT * FROM format_stats WHERE season_name = ?",
+            seasonName
+        ) { it.toFormatStats() }
+
+    override suspend fun decrementFleeCounts(seasonName: String, decayRate: Int) {
+        val rows = db.execute(
+            "UPDATE format_stats SET flee_count = CASE WHEN flee_count - ? < 0 THEN 0 ELSE flee_count - ? END WHERE season_name = ? AND flee_count > 0",
+            decayRate, decayRate, seasonName
+        )
+        com.gashi.cobbleranked.CobbleRankedMod.logger.info("[FormatStats] Flee decay: updated $rows rows (rate=$decayRate, season=$seasonName)")
+    }
+
+    override suspend fun decayInactiveElo(
+        seasonName: String,
+        thresholdMs: Long,
+        minimumElo: Int,
+        decayPerDay: Int,
+        floorElo: Int
+    ): List<DecayedEntry> {
+        val now = System.currentTimeMillis()
+        val cutoffTime = now - thresholdMs
+        val msPerDay = 86_400_000L
+
+        val inactive = db.queryList(
+            "SELECT * FROM format_stats WHERE season_name = ? AND elo >= ? AND last_match_at IS NOT NULL AND last_match_at < ?",
+            seasonName, minimumElo, cutoffTime
+        ) { it.toFormatStats() }
+
+        if (inactive.isEmpty()) return emptyList()
+
+        val results = mutableListOf<DecayedEntry>()
+        val decayBoundaryTime = now - thresholdMs
+        val batches = mutableListOf<Array<Any?>>()
+        for (stats in inactive) {
+            val lastMatch = stats.lastMatchAt ?: continue
+            val inactiveMs = now - lastMatch
+            val daysPastThreshold = ((inactiveMs - thresholdMs) / msPerDay).toInt().coerceAtLeast(0)
+            if (daysPastThreshold <= 0) continue
+
+            val decay = daysPastThreshold * decayPerDay
+            val newElo = (stats.elo - decay).coerceAtLeast(floorElo)
+            if (newElo >= stats.elo) continue
+
+            batches.add(arrayOf(newElo, decayBoundaryTime, stats.uuid.toString(), stats.format.name, seasonName))
+            results.add(DecayedEntry(stats.uuid, stats.format, stats.elo, newElo))
+        }
+
+        if (batches.isNotEmpty()) {
+            val sql = "UPDATE format_stats SET elo = ?, last_match_at = ? WHERE uuid = ? AND format = ? AND season_name = ?"
+            batches.chunked(500).forEach { chunk -> db.executeBatch(sql, chunk) }
+        }
+
+        com.gashi.cobbleranked.CobbleRankedMod.logger.info("[FormatStats] ELO decay: ${results.size} players decayed (season=$seasonName)")
+        return results
+    }
+
+    private fun ResultSet.toFormatStats(): FormatStats {
+        val formatName = getString("format")
+        val format = BattleFormat.fromName(formatName)
+            ?: throw IllegalStateException("Unknown battle format in database: $formatName")
+        val elo = getInt("elo")
+        val highestElo = try {
+            val value = getInt("highest_elo")
+            if (value > 0) value else elo
+        } catch (_: Exception) { elo }
+        return FormatStats(
+            uuid = UUID.fromString(getString("uuid")),
+            format = format,
+            seasonName = getString("season_name"),
+            elo = elo,
+            highestElo = highestElo,
+            rd = getDouble("rd"),
+            volatility = getDouble("volatility"),
+            matches = getInt("matches"),
+            wins = getInt("wins"),
+            currentStreak = getInt("current_streak"),
+            bestStreak = getInt("best_streak"),
+            fleeCount = try { getInt("flee_count") } catch (_: Exception) { 0 },
+            lastMatchAt = try {
+                val v = getLong("last_match_at")
+                if (wasNull() || v == 0L) null else v
+            } catch (_: Exception) { null }
+        )
+    }
+}

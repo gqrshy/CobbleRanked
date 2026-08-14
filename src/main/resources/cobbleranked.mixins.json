@@ -1,0 +1,28 @@
+{
+    "required": true,
+    "package": "com.gashi.cobbleranked.mixin",
+    "compatibilityLevel": "JAVA_21",
+    "mixins": [
+        "CommandExecutionMixin",
+        "EquipmentSlotClickMixin",
+        "InventoryClickMixin",
+        "ItemDropMixin",
+        "ItemPickupMixin",
+        "PortalMixin",
+        "TeleportMixin",
+        "ArmorChangeMixin",
+        "PCLinkManagerMixin",
+        "MoveSwapMixin",
+        "BattleActorMixin",
+        "MoveActionResponseMixin",
+        "PlayerBattleActorMixin",
+        "PokemonBattleCheckForfeitMixin",
+        "PokemonEntityDeathLootMixin",
+        "PokemonServerDelegateMixin",
+        "ShowdownActionRequestMixin",
+        "ShowdownClauseMessageMixin"
+    ],
+    "injectors": {
+        "defaultRequire": 1
+    }
+}

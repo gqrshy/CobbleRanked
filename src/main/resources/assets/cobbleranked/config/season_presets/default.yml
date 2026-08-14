@@ -1,0 +1,186 @@
+# Default season preset
+# Docs: https://www.gashistudios.site/docs/cobbleranked/configuration/config
+
+name: "Default"
+
+# ── Singles ──────────────────────────────────────────────────────────────────
+singles:
+  enabled: true
+  teamSize: 3                    # Pokemon shown at team preview
+  selectCount: 3                 # Pokemon each player brings into battle
+  levelCap: 100                  # Pokemon are scaled to this level
+  turnTimer: 90                  # Seconds per turn
+  matchDuration: 15              # Minutes per match
+  megaEvolution: true
+  zMoves: true
+  dynamax: false
+  terastallize: false
+  speciesClause: true            # No duplicate species
+  itemClause: 1                  # No duplicate held items (0 = off)
+  ohkoClause: true               # Ban OHKO moves (Sheer Cold, etc.)
+  evasionClause: true            # Ban evasion moves (Double Team, etc.)
+  moveLegality: "DISABLED"       # DISABLED, CURRENT, CURRENT_AND_LEGACY, ANY
+  endlessBattleClause: true      # Auto-draw endless stall loops
+  sleepClause: true              # Max 1 opponent asleep at a time
+  restrictedCount: 1             # Max restricted Pokemon per team
+
+  # Per-format matchmaking (Elo range expansion; see matchmaking.yaml).
+  matchmaking:
+    enforceEloRange: true
+    initialRange: 200
+    expansionDelay: 30
+    expansionRate: 50
+    maxMultiplier: 3.0
+    immediateMatchRange: 100
+  # Per-player cumulative timer (Showdown/Chess-style). 0 = disabled (uses matchDuration only).
+  playerTimerSeconds: 0
+  playerTimerIncrement: 0
+  playerTimerTieBreak: "TIME"     # TIME or HEALTH
+  # Additional sleep clause knobs (sleepClause above = traditional "max 1 asleep").
+  smogonSleepClause: false       # true = ban all sleep moves (current Smogon SV OU style)
+  limitSleepMoves: false         # true = max 1 sleep move per team at team-build time
+  restrictedPokemon: []          # Extra restricted Pokemon (added to blacklist.pokemon)
+
+  # Bans (use species/move/ability/item names or #tags)
+  blacklist:
+    specialFormat:
+      enabled: false
+      type: "NONE"                 # NONE, BABY_CUP, LITTLE_CUP, MONOTYPE, SHINY_ONLY, DEX_RANGE, NFE
+      dexRangeMin: 1
+      dexRangeMax: 1025
+    pokemon:
+      - "Koraidon"
+      - "Miraidon"
+    moves:
+      - "sheercold"
+      - "doubleteam"
+    abilities:
+      - "moody"
+    heldItems:
+      - "cobblemon:focus_sash"
+    inventoryItems:
+      - "#cobblemon:potions"
+    consumables:
+      blockAllHealingItems: true
+      blockedHealingItems:
+        - "cobblemon:potion"
+        - "cobblemon:super_potion"
+      blockStatusHealingItems: true
+      blockedStatusItems:
+        - "cobblemon:antidote"
+      blockRevivalItems: true
+      blockedRevivalItems:
+        - "cobblemon:revive"
+
+# ── Doubles ──────────────────────────────────────────────────────────────────
+doubles:
+  enabled: true
+  teamSize: 4
+  selectCount: 4
+  levelCap: 50
+  turnTimer: 120
+  matchDuration: 20
+  megaEvolution: false
+  zMoves: false
+  dynamax: false
+  terastallize: true
+  speciesClause: true
+  itemClause: 1
+  ohkoClause: true
+  evasionClause: true
+  moveLegality: "DISABLED"
+  endlessBattleClause: true
+  sleepClause: true
+  restrictedCount: 2
+
+  # Per-format matchmaking (Elo range expansion; see matchmaking.yaml).
+  matchmaking:
+    enforceEloRange: true
+    initialRange: 200
+    expansionDelay: 30
+    expansionRate: 50
+    maxMultiplier: 3.0
+    immediateMatchRange: 100
+  playerTimerSeconds: 0
+  playerTimerIncrement: 0
+  playerTimerTieBreak: "TIME"
+  smogonSleepClause: false
+  limitSleepMoves: false
+  restrictedPokemon: []
+
+  blacklist:
+    specialFormat:
+      enabled: false
+      type: "NONE"                 # NONE, BABY_CUP, LITTLE_CUP, MONOTYPE, SHINY_ONLY, DEX_RANGE, NFE
+      dexRangeMin: 1
+      dexRangeMax: 1025
+    pokemon:
+      - "Koraidon"
+      - "Miraidon"
+    moves:
+      - "sheercold"
+      - "doubleteam"
+    abilities:
+      - "moody"
+    heldItems:
+      - "cobblemon:focus_sash"
+    labels:
+      - "restricted"
+      - "mythical"
+    labelLimits:
+      "legendary": 2
+    inventoryItems:
+      - "#cobblemon:potions"
+    consumables:
+      blockAllHealingItems: true
+      blockedHealingItems:
+        - "cobblemon:potion"
+      blockStatusHealingItems: true
+      blockedStatusItems:
+        - "cobblemon:antidote"
+      blockRevivalItems: true
+      blockedRevivalItems:
+        - "cobblemon:revive"
+
+# ── Triples ──────────────────────────────────────────────────────────────────
+triples:
+  enabled: true
+
+# ── Random Battle (per format) ───────────────────────────────────────────────
+# These rules only affect Random Battle (server-generated teams).
+# The global on/off switch is in battle.yaml -> randomBattle.enabled.
+# Gimmicks: pick at most one per format (Tera Orb / Dynamax Band accessories NOT required).
+# megaEvolution / zMoves / dynamax / terastallize — exactly one recommended to keep UI clean.
+randomSingles:
+  enabled: true                  # false = hide Random Singles this season
+  sleepClause: true
+  terastallize: true
+  dynamax: false
+  megaEvolution: false
+  zMoves: false
+  # Sets file for this format only (under config/cobbleranked/random_battle/).
+  # Omit to use battle.yaml -> randomBattle.setsFile. Use this to give one format its own pool,
+  # e.g. a Fakemon-only file: setsFile: "fakemon.json"
+  #setsFile: "gen9randombattle.json"
+  limitedSpecies: []             # Whitelist: only these appear (empty = all)
+  excludedSpecies: []            # Blacklist: these never appear
+
+randomDoubles:
+  enabled: true                  # false = hide Random Doubles this season
+  sleepClause: true
+  terastallize: true
+  dynamax: false
+  megaEvolution: false
+  zMoves: false
+  limitedSpecies: []
+  excludedSpecies: []
+
+randomTriples:
+  enabled: true                  # false = hide Random Triples this season
+  sleepClause: true
+  terastallize: true
+  dynamax: false
+  megaEvolution: false
+  zMoves: false
+  limitedSpecies: []
+  excludedSpecies: []

@@ -1,0 +1,57 @@
+# National Dex OU preset
+# Documentation: https://www.gashistudios.site/docs/cobbleranked/configuration/season-presets
+
+name: "National Dex OU"
+
+singles:
+  enabled: true
+  teamSize: 6
+  selectCount: 6
+  levelCap: 100
+  turnTimer: 150
+  matchDuration: 30
+  megaEvolution: true
+  zMoves: true
+  dynamax: false
+  terastallize: false
+  speciesClause: true
+  itemClause: 1
+  ohkoClause: true
+  evasionClause: true
+  moveLegality: "CURRENT_AND_LEGACY" # Current + legacy learnset entries
+  endlessBattleClause: true
+  restrictedCount: 0
+
+  blacklist:
+    pokemon:
+      - "Mewtwo"
+      - "Arceus"
+    moves:
+      - "sheercold"
+      - "doubleteam"
+      - "baton_pass"
+    abilities:
+      - "moody"
+      - "shadow_tag"
+      - "power_construct"
+    heldItems:
+      - "cobblemon:focus_sash"
+      - "cobblemon:king_rock"
+    inventoryItems:
+      - "#cobblemon:potions"
+    consumables:
+      blockAllHealingItems: true
+      blockedHealingItems:
+        - "cobblemon:potion"
+      blockStatusHealingItems: true
+      blockedStatusItems:
+        - "cobblemon:antidote"
+      blockRevivalItems: true
+      blockedRevivalItems:
+        - "cobblemon:revive"
+
+doubles:
+  enabled: false
+
+triples:
+  enabled: false

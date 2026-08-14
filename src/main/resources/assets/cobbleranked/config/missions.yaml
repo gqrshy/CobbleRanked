@@ -1,0 +1,197 @@
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+#  Missions Configuration (personal daily/weekly goals)
+#  Docs: https://www.gashistudios.site/docs/cobbleranked/configuration/missions
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  TRIGGERS (Cobblemon battle-based)
+# ─────────────────────────────────────────────────────────────────────────────
+# WIN        — Win N matches
+# PLAY       — Play N matches
+# STREAK     — Achieve N consecutive wins
+# USE_TYPE   — Win with Pokemon of specific type(s): types: [FIRE, WATER]
+# FORMAT     — Win in specific format: format: "SINGLES"
+# DEFEAT     — Defeat N opposing Pokemon: minDefeated: 5
+# GENERATION — Win using Pokemon from gen(s): generations: [1, 2]
+# EVOLUTION  — Win at specific stage: evolution: "FINAL"
+#
+# title/description: plain text (& color codes supported). Lore placeholders
+#   in display-item.lore: %title% %progress% %required% %status%
+# chance: weight for per-player random selection at each daily/weekly reset (0 = never selected)
+# matchType: CASUAL | RANKED | ANY — which matches advance this mission.
+#   Omit it to use the global matchType below. Matches of the wrong type are ignored entirely,
+#   so a ranked loss can never break a casual STREAK (and vice versa).
+# Placeholders in rewards commands: {player}, {uuid}
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  GENERAL
+# ─────────────────────────────────────────────────────────────────────────────
+enabled: true
+
+# Default match type every mission counts, unless the mission sets its own matchType.
+# CASUAL (default, unchanged behaviour) | RANKED | ANY
+matchType: "CASUAL"
+
+dailyResetTime: "00:00"
+weeklyResetDay: "MONDAY"
+weeklyResetTime: "00:00"
+
+autoClaim: false
+announceCompletion: false
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  DAILY MISSIONS  (chance-weighted random selection per player at daily reset)
+# ─────────────────────────────────────────────────────────────────────────────
+daily:
+  1:
+    title: "&aWin 1 Casual Match"
+    description:
+      - "&7Win 1 casual match."
+    trigger: WIN
+    required: 1
+    chance: 100
+    rewards:
+      - "give {player} minecraft:diamond 1"
+
+  2:
+    title: "&aWin 3 Casual Matches"
+    description:
+      - "&7Win 3 casual matches."
+    trigger: WIN
+    required: 3
+    chance: 80
+    rewards:
+      - "give {player} minecraft:diamond 3"
+
+  3:
+    title: "&bPlay 3 Casual Matches"
+    description:
+      - "&7Play 3 casual matches (win or lose)."
+    trigger: PLAY
+    required: 3
+    chance: 80
+    rewards:
+      - "give {player} cobblemon:poke_ball 5"
+
+  4:
+    title: "&6Win a Singles Match"
+    description:
+      - "&7Win a Singles casual match."
+    trigger: FORMAT
+    format: "SINGLES"
+    required: 1
+    chance: 60
+    rewards:
+      - "give {player} minecraft:gold_ingot 2"
+
+  5:
+    title: "&6Win a Doubles Match"
+    description:
+      - "&7Win a Doubles casual match."
+    trigger: FORMAT
+    format: "DOUBLES"
+    required: 1
+    chance: 60
+    rewards:
+      - "give {player} minecraft:gold_ingot 2"
+
+  6:
+    title: "&cWin with Fire-type"
+    description:
+      - "&7Win using a &cFire&7-type Pokemon."
+    trigger: USE_TYPE
+    types: [FIRE]
+    required: 1
+    chance: 50
+    rewards:
+      - "give {player} minecraft:blaze_rod 3"
+
+  7:
+    title: "&9Win with Water-type"
+    description:
+      - "&7Win using a &9Water&7-type Pokemon."
+    trigger: USE_TYPE
+    types: [WATER]
+    required: 1
+    chance: 50
+    rewards:
+      - "give {player} minecraft:prismarine_shard 5"
+
+  8:
+    title: "&dDefeat 5 Pokemon"
+    description:
+      - "&7Defeat 5 opposing Pokemon."
+    trigger: DEFEAT
+    minDefeated: 5
+    required: 5
+    chance: 50
+    rewards:
+      - "give {player} cobblemon:rare_candy 1"
+
+  9:
+    title: "&cWin 2 Ranked Matches"
+    description:
+      - "&7Win 2 ranked matches."
+    trigger: WIN
+    matchType: RANKED
+    required: 2
+    chance: 60
+    rewards:
+      - "give {player} cobblemon:rare_candy 2"
+
+  10:
+    title: "&ePlay 3 Matches (any mode)"
+    description:
+      - "&7Play 3 matches, ranked or casual."
+    trigger: PLAY
+    matchType: ANY
+    required: 3
+    chance: 60
+    rewards:
+      - "give {player} cobblemon:great_ball 5"
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  WEEKLY MISSIONS  (chance-weighted random selection per player at weekly reset)
+# ─────────────────────────────────────────────────────────────────────────────
+weekly:
+  1:
+    title: "&aWin 10 Casual Matches"
+    description:
+      - "&7Win 10 casual matches this week."
+    trigger: WIN
+    required: 10
+    chance: 100
+    rewards:
+      - "give {player} minecraft:diamond_block 1"
+
+  2:
+    title: "&eAchieve 5 Win Streak"
+    description:
+      - "&7Achieve a 5-win streak in casual matches."
+    trigger: STREAK
+    required: 5
+    chance: 80
+    rewards:
+      - "give {player} cobblemon:master_ball 1"
+
+  3:
+    title: "&cPlay 15 Ranked Matches"
+    description:
+      - "&7Play 15 ranked matches this week."
+    trigger: PLAY
+    matchType: RANKED
+    required: 15
+    chance: 80
+    rewards:
+      - "give {player} cobblemon:master_ball 1"
+
+  4:
+    title: "&6Achieve 3 Ranked Win Streak"
+    description:
+      - "&7Achieve a 3-win streak in ranked matches."
+    trigger: STREAK
+    matchType: RANKED
+    required: 3
+    chance: 60
+    rewards:
+      - "give {player} minecraft:diamond_block 2"

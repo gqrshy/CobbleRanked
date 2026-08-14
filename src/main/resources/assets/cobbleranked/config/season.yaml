@@ -1,0 +1,54 @@
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+#  Season Configuration
+#  Docs: https://www.gashistudios.site/docs/cobbleranked/configuration/season
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+# Timezone is in config.yaml -> timezone. This field is legacy.
+timezone: "Asia/Tokyo"
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  TIMING
+# ─────────────────────────────────────────────────────────────────────────────
+checkIntervalMinutes: 1          # How often to check for season rotation
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  SCHEDULE
+# ─────────────────────────────────────────────────────────────────────────────
+# Seasons run in order. The first active one (startDate <= now < endDate) is used.
+schedule:
+  - { name: "Season 1", startDate: "2025-01-01", endDate: "2030-12-31 23:59:59", preset: "default" }
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  SEASON END BEHAVIOR
+# ─────────────────────────────────────────────────────────────────────────────
+onSeasonEnd:
+  resetElo: false                # true = hard reset everyone to starting Elo
+  softResetElo: true             # true = pull everyone toward starting Elo
+  softResetFactor: 0.5           # Formula: NewElo = 1000 + (CurrentElo - 1000) * factor
+  resetWinLoss: true
+  resetStreak: true
+  resetRankRewards: true         # Reset rank reward claims so they can be earned again
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  OFF-SEASON
+# ─────────────────────────────────────────────────────────────────────────────
+offSeason:
+  allowCasual: true
+  allowRankedView: true          # Players can view stats but not queue ranked
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  ARCHIVE
+# ─────────────────────────────────────────────────────────────────────────────
+archive:
+  enabled: true
+  keepAllPlayers: false          # true = archive everyone, false = top N only
+  topPlayersCount: 100
+  includeStatistics: true
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  ANNOUNCEMENTS
+# ─────────────────────────────────────────────────────────────────────────────
+announcements:
+  enabled: true
+  intervalMinutes: 30
+  showRemainingDays: true

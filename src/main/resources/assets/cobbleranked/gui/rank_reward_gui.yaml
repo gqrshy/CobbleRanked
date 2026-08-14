@@ -1,0 +1,45 @@
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+#  Rank Reward GUI Configuration
+# Documentation: https://www.gashistudios.site/docs/cobbleranked/configuration/rewards#rank-rewards
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+title: "rank_reward_gui_title"
+rows: 6
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  REWARD SLOTS
+# ─────────────────────────────────────────────────────────────────────────────
+# 6 tier reward slots (centered 3x2 layout, values are 1-indexed like all slot config)
+# Row 2: 21, 23, 25 (POKEBALL, GREATBALL, ULTRABALL)
+# Row 3: 31, 33, 35 (MASTERBALL, BEASTBALL, CHERISH)
+reward_slots: [21, 23, 25, 30, 32, 34]
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  NAVIGATION BUTTONS
+# ─────────────────────────────────────────────────────────────────────────────
+buttons:
+  back:
+    slot: 46
+    material: "ARROW"
+    custom_model_data: 0
+    displayname: "gui_back_button"
+  format_toggle:
+    slot: 50
+    material: "COMPASS"
+    custom_model_data: 0
+    displayname: "rank_reward_format_toggle"
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  BORDER & FILL
+# ─────────────────────────────────────────────────────────────────────────────
+border:
+  enabled: false
+  material: "GRAY_STAINED_GLASS_PANE"
+  custom_model_data: 0
+  displayname: " "
+
+fill:
+  enabled: false
+  material: "BLACK_STAINED_GLASS_PANE"
+  custom_model_data: 0
+  displayname: " "

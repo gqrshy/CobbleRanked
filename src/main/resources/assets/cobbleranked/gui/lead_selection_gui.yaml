@@ -1,0 +1,97 @@
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+#  LEAD SELECTION GUI CONFIGURATION
+# Documentation: https://www.gashistudios.site/docs/cobbleranked/configuration/battle#lead-selection-gui
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+#
+# Lead Pokemon selection screen after team selection. Players:
+#   - Choose which Pokemon to send out first (lead position)
+#   - Number of leads depends on format (1 for singles, 2 for doubles, etc.)
+#   - Timer counts down around the border
+#
+# Pokemon slot layouts adjust dynamically based on team size:
+#   1 Pokemon: slot 23 (center)
+#   2 Pokemon: slots 22, 24
+#   3 Pokemon: slots 22, 23, 24
+#   4 Pokemon: slots 22, 24, 31, 33
+#   5 Pokemon: slots 21, 23, 25, 31, 33
+#   6 Pokemon: slots 22, 23, 24, 31, 32, 33
+#
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+title: "lead_selection_title"
+rows: 6
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  TIMER DISPLAY
+# ─────────────────────────────────────────────────────────────────────────────
+timer_slots: [1, 2, 3, 4, 5, 6, 7, 8, 9, 46, 47, 48, 49, 50, 51, 52, 53, 54]
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  POKEMON SLOT PRESETS
+# ─────────────────────────────────────────────────────────────────────────────
+# Dynamic slot layout based on team size (1-indexed)
+# The appropriate preset is selected based on format's teamSize
+pokemon_slot_presets:
+  "1": [23]
+  "2": [22, 24]
+  "3": [22, 23, 24]
+  "4": [22, 24, 31, 33]
+  "5": [21, 23, 25, 31, 33]
+  "6": [22, 23, 24, 31, 32, 33]
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  CONTROL BUTTONS
+# ─────────────────────────────────────────────────────────────────────────────
+buttons:
+  # Ready/confirm button
+  ready:
+    enabled: true
+    slot: 41
+    material: "LIME_CONCRETE"
+    displayname: "lead_selection_confirm_button"
+
+  # Info panel
+  info:
+    enabled: true
+    slot: 14
+    material: "PAPER"
+    displayname: "lead_selection_info_title"
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  TIMER COLOR CONFIGURATION
+# ─────────────────────────────────────────────────────────────────────────────
+timer:
+  expired_material: "GRAY_STAINED_GLASS_PANE"
+  active_thresholds:
+    - { percent_remaining: 20, material: "RED_STAINED_GLASS_PANE" }
+    - { percent_remaining: 35, material: "ORANGE_STAINED_GLASS_PANE" }
+    - { percent_remaining: 50, material: "YELLOW_STAINED_GLASS_PANE" }
+    - { percent_remaining: 100, material: "LIME_STAINED_GLASS_PANE" }
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  READY STATE MATERIALS
+# ─────────────────────────────────────────────────────────────────────────────
+# Materials for the confirm button based on selection state
+ready_states:
+  # Waiting for opponent (selection confirmed)
+  ready_material: "LIME_CONCRETE"
+  ready_enchant_glint: true
+
+  # Can confirm (enough Pokemon selected)
+  can_confirm_material: "GREEN_CONCRETE"
+
+  # Need more Pokemon selected
+  need_more_material: "GRAY_CONCRETE"
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  BORDER & FILL
+# ─────────────────────────────────────────────────────────────────────────────
+border:
+  enabled: false
+  material: "GRAY_STAINED_GLASS_PANE"
+  displayname: " "
+
+fill:
+  enabled: false
+  material: "BLACK_STAINED_GLASS_PANE"
+  displayname: " "

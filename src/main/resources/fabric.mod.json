@@ -1,0 +1,35 @@
+{
+    "schemaVersion": 1,
+    "id": "cobbleranked",
+    "version": "${version}",
+    "name": "CobbleRanked",
+    "description": "Competitive ranked battles for Cobblemon",
+    "authors": ["Gashi"],
+    "contact": {},
+    "license": "All Rights Reserved",
+    "icon": "assets/cobbleranked/icon.png",
+    "environment": "server",
+    "entrypoints": {
+        "main": [
+            {
+                "adapter": "kotlin",
+                "value": "com.gashi.cobbleranked.CobbleRankedMod"
+            }
+        ]
+    },
+    "mixins": [
+        "cobbleranked.mixins.json"
+    ],
+    "depends": {
+        "fabricloader": ">=0.17.0",
+        "fabric-language-kotlin": ">=1.13.0",
+        "minecraft": ">=1.21",
+        "cobblemon": ">=1.7.0",
+        "maillib": ">=1.0.7",
+        "gashilibs": ">=1.1.0"
+    },
+    "suggests": {
+        "luckperms": "*",
+        "impactor": "*"
+    }
+}

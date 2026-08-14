@@ -1,0 +1,93 @@
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+#  Player Restrictions
+#  Docs: https://www.gashistudios.site/docs/cobbleranked/configuration/restrictions
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+# Two levels: QUEUE (waiting for match) and ARENA (during battle).
+# true = block the action, false = allow it.
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  QUEUE (waiting for a match)
+# ─────────────────────────────────────────────────────────────────────────────
+queue:
+  blockItemUse: false
+  blockItemDrop: false
+  blockItemPickup: false
+  blockEquipmentChange: true
+
+  blockBlockBreak: false
+  blockBlockPlace: false
+  blockBlockInteract: false
+  blockContainerAccess: false
+
+  blockEntityInteract: false
+  blockEntityDamage: false
+  blockEntityMount: false
+
+  blockPvp: false
+  blockPve: false
+  blockProjectileLaunch: false
+
+  blockTeleport: true
+  blockPortalUse: true
+  blockFlight: false
+
+  blockPcAccess: true
+  blockMoveSwap: true
+
+  blockedCommands:
+    - "tp"
+    - "teleport"
+    - "spawn"
+    - "home"
+    - "warp"
+    - "tpa"
+    - "pc"
+    - "pokeheal"
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  ARENA (during battle)
+# ─────────────────────────────────────────────────────────────────────────────
+arena:
+  blockItemUse: true
+  blockItemDrop: true
+  blockItemPickup: true
+  blockEquipmentChange: true
+
+  blockBlockBreak: true
+  blockBlockPlace: true
+  blockBlockInteract: true
+  blockContainerAccess: true
+  blockWorkstationAccess: true
+
+  blockEntityInteract: true
+  blockEntityDamage: true
+  blockEntityMount: true
+
+  blockPvp: true
+  blockPve: true
+  blockProjectileLaunch: true
+
+  blockTeleport: true
+  blockPortalUse: true
+  blockFlight: true
+
+  blockPcAccess: true
+  blockMoveSwap: true
+
+  blockedCommands:
+    - "tp"
+    - "teleport"
+    - "spawn"
+    - "home"
+    - "warp"
+    - "tpa"
+    - "pc"
+    - "pokeheal"
+    - "heal"
+    - "feed"
+    - "fly"
+    - "gamemode"
+    - "gm"
+    - "ranked"
+    - "casual"

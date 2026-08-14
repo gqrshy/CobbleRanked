@@ -1,0 +1,101 @@
+# Gradle
+.gradle/
+build/
+bin/
+out/
+*.log
+
+# IDE
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+
+# Minecraft
+run/
+logs/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Fabric
+remappedSrc/
+nul
+java_pid*.hprof
+
+# Added by code-review-graph
+.code-review-graph/
+
+# Agent tooling instructions (local only — not part of the mod)
+.claude/
+.agents/
+CLAUDE.md
+AGENTS.md
+
+# Codex CLI / ZCode (local agent tooling — not part of the mod)
+.codex/
+.zcode/
+
+# IDE/Tools
+.kotlin/
+.mcp.json
+
+# Libraries (jars and external dependencies)
+*.jar
+decompiled_cfr/
+cfr.jar
+
+# Not part of CobbleRanked — separate mods, server runtime, build debris, duplicate resources.
+# gashilibs/ and maillib/ are standalone mods built locally; not shipped with this repo.
+# /assets/ at root duplicates src/main/resources/assets/cobbleranked/ (the canonical jar resources).
+# Leading slash anchors the rule to the repo root, so it does NOT match
+# src/main/resources/assets/ (which MUST be committed as jar resources) nor
+# src/main/kotlin/.../integration/gashilibs/ and integration/maillib/ (source, MUST be committed).
+/gashilibs/
+/maillib/
+/assets/
+/net/
+/versions/
+/libraries/
+
+# Deployment scripts
+deploy.ps1
+
+# Eclipse
+.settings/
+.classpath
+.project
+.factorypath
+
+# Env / secrets
+.env
+.env.*
+/.secrets/
+/release-output/
+
+# Temp / backup / editor files
+*.tmp
+*.bak
+*.orig
+*.rej
+*.swp
+*~
+
+# Server runtime debris (server run from repo root)
+/config/
+/mods/
+/world/
+/world_nether/
+/world_the_end/
+/crash-reports/
+banned-ips.json
+banned-players.json
+ops.json
+whitelist.json
+usercache.json
+usernamecache.json
+server.properties
+eula.txt
+session.lock

@@ -1,0 +1,108 @@
+CobbleRanked Proprietary License
+
+Copyright (c) 2026 Gashi Studios. All rights reserved.
+
+CobbleRanked is proprietary premium software. Its source code may be publicly
+viewable, but CobbleRanked is not open-source software. Public availability
+does not grant permission to build, use, copy, modify, redistribute, or sell
+the software except as expressly stated below.
+
+1. License Grant
+
+Gashi Studios grants the original purchaser a limited, non-exclusive,
+non-transferable, and revocable license to:
+
+- Use CobbleRanked for personal purposes.
+- Install and use CobbleRanked on Minecraft servers owned or operated by the
+  purchaser.
+- Use CobbleRanked on monetized or commercial servers owned or operated by the
+  purchaser.
+- Install CobbleRanked on multiple servers owned or operated by the purchaser.
+- Compile CobbleRanked with build inputs supplied directly by Gashi Studios,
+  solely for use on servers owned or operated by the purchaser.
+
+This license grants usage rights only. It does not transfer ownership of the
+software or source code.
+
+2. Public Source Access
+
+The official public repository is provided for transparency, security review,
+and contributions. Anyone may:
+
+- View and study the source code.
+- Submit pull requests to the official repository.
+- Use GitHub's fork feature only as reasonably necessary to prepare a pull
+  request to the official repository. A fork grants no additional license and
+  must not publish releases or unofficial builds.
+
+The original purchaser may also create private modifications or private ports
+for non-Fabric environments, such as Arclight, solely for use on servers owned
+or operated by that purchaser. Those modifications and ports may not be
+redistributed.
+
+The private build inputs excluded from the public repository remain
+confidential and may be used only by a purchaser or contributor expressly
+authorized by Gashi Studios.
+
+3. Release Identification
+
+Official builds may contain a signed customer identifier, build identifier,
+issue time, and signature fingerprint. These identifiers do not contain a
+hardware ID and do not require online tracking. Gashi Studios may use them to
+confirm build authenticity and identify the source of unauthorized
+redistribution. You may not remove, alter, or falsify these identifiers.
+
+4. Prohibited Uses
+
+You may not, without prior written permission from Gashi Studios:
+
+- Redistribute, sublicense, transfer, sell, rent, or lease CobbleRanked or its
+  source code, official binaries, private build inputs, or derivative builds.
+- Share a purchased copy or private build inputs with another person or
+  organization.
+- Mirror or upload CobbleRanked, official binaries, private build inputs, or
+  derivative builds to file-sharing sites, public mod repositories, or other
+  distribution services. The limited contribution fork described in Section
+  2 is the only exception.
+- Include CobbleRanked in a modpack.
+- Publish releases or downloadable artifacts from a source code fork.
+- Create independent derivative works, except for the private modifications
+  and ports expressly permitted above.
+- Redistribute modified versions, derivatives, or ports.
+- Use any part of the source code in another project.
+- Remove or alter copyright, license, or other proprietary notices.
+- Claim to be the original author or developer, or impersonate Gashi Studios
+  or its representatives.
+
+5. Ownership
+
+CobbleRanked and its source code remain the exclusive property of Gashi
+Studios. All rights not expressly granted by this license are reserved.
+
+6. Termination
+
+This license terminates automatically upon violation of these terms. After
+termination, you must immediately stop using CobbleRanked and delete all copies
+in your possession or control.
+
+7. Disclaimer
+
+CobbleRanked is provided "AS IS", without warranties of any kind. Gashi
+Studios does not guarantee error-free operation or compatibility with any
+Minecraft, Cobblemon, mod loader, mod, plugin, or server configuration.
+
+8. Limitation of Liability
+
+To the maximum extent permitted by law, Gashi Studios is not liable for
+damages, data loss, or business interruption arising from the use of
+CobbleRanked. Any liability is limited to the original purchase price.
+
+9. Governing Law
+
+This license is governed by the laws of Japan. Disputes are subject to
+resolution in Tokyo, Japan.
+
+The complete Terms & Conditions are available at:
+https://www.gashistudios.site/terms
+
+Licensing inquiries: gashistudios.llc@gmail.com

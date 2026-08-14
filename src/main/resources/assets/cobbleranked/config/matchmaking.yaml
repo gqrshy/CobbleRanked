@@ -1,0 +1,16 @@
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+#  Matchmaking Configuration
+#  Docs: https://www.gashistudios.site/docs/cobbleranked/configuration/matchmaking
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+# Format-specific matchmaking (Elo range, expansion) is in season_presets/.
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  RECENT OPPONENT AVOIDANCE
+# ─────────────────────────────────────────────────────────────────────────────
+recentOpponentAvoidance:
+  enabled: true
+  avoidCount: 3                   # How many recent opponents to skip
+  expirationSeconds: 300          # How long opponents stay on the avoid list
+  relaxAfterSeconds: 120          # Stop avoiding after waiting this long
+  minimumQueueSize: 4             # Only avoid when enough players are queuing

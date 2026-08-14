@@ -1,0 +1,68 @@
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+#  Casual Battle GUI Configuration
+# Documentation: https://www.gashistudios.site/docs/cobbleranked/configuration/battle#gui
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+title: "casual_gui_title"
+rows: 6
+player_info_slot: 5
+format_slots: [21, 23, 25, 30, 32, 34]
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  FORMAT BUTTONS
+# ─────────────────────────────────────────────────────────────────────────────
+format_buttons:
+  singles:
+    material: "cobblemon:poke_ball"
+    custom_model_data: 0
+  doubles:
+    material: "cobblemon:great_ball"
+    custom_model_data: 0
+  triples:
+    material: "cobblemon:ultra_ball"
+    custom_model_data: 0
+  random_singles:
+    material: "cobblemon:verdant_ball"
+    custom_model_data: 0
+  random_doubles:
+    material: "cobblemon:azure_ball"
+    custom_model_data: 0
+  random_triples:
+    material: "cobblemon:premier_ball"
+    custom_model_data: 0
+  # When player is in this queue (ready to leave) — unified black ball
+  in_queue:
+    material: "cobblemon:slate_ball"
+    custom_model_data: 0
+  # When player is in another queue (blocked)
+  in_other_queue:
+    material: "BARRIER"
+    custom_model_data: 0
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  MISSIONS BUTTON
+# ─────────────────────────────────────────────────────────────────────────────
+missions:
+  slot: 41
+  material: "BOOK"
+  custom_model_data: 0
+  displayname: "casual_missions_enabled"
+  lore:
+    - "casual_missions_desc"
+    - ""
+    - "casual_missions_click"
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  BORDER & FILL
+# ─────────────────────────────────────────────────────────────────────────────
+border:
+  enabled: false
+  material: "LIME_STAINED_GLASS_PANE"
+  custom_model_data: 0
+  displayname: " "
+
+fill:
+  enabled: false
+  material: "BLACK_STAINED_GLASS_PANE"
+  custom_model_data: 0
+  displayname: " "

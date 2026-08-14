@@ -1,0 +1,100 @@
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+#  Main Configuration
+# Documentation: https://www.gashistudios.site/docs/cobbleranked/configuration/config
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+#
+# Core settings: language, timezone, database, cross-server, music, debug
+#
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  LANGUAGE
+# ─────────────────────────────────────────────────────────────────────────────
+# Built-in: "en-us" (English) or "ja-jp" (Japanese)
+# Add custom languages in assets/cobbleranked/language/
+language: "en-us"
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  TIMEZONE
+# ─────────────────────────────────────────────────────────────────────────────
+# IANA timezone ID (e.g., "Asia/Tokyo", "America/New_York", "UTC")
+# Used for daily reset time and season scheduling
+timezone: "Asia/Tokyo"
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  CROSS-SERVER
+# ─────────────────────────────────────────────────────────────────────────────
+# Enable for multiple servers sharing one leaderboard (requires Redis + MySQL)
+crossServer:
+  enabled: false
+  serverId: "server1"
+  battleServer: ""
+
+  # Transfer method: "PLUGIN_MESSAGE" (Velocity/Bungee plugin message) or "PROXY_COMMAND" (proxy /server command)
+  transferMethod: "PLUGIN_MESSAGE"
+  transferCommand: "server {server}"
+  allowQueueOnBattleServer: false
+
+  redis:
+    host: "localhost"
+    port: 6379
+    password: ""
+    database: 0
+    useSsl: false
+
+  timing:
+    matchFoundDelaySeconds: 5      # Delay before transferring to battle server
+    battleStartDelaySeconds: 10     # Delay before battle starts
+    playerArrivalTimeoutSeconds: 30 # Cancel if player doesn't arrive
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  DATABASE
+# ─────────────────────────────────────────────────────────────────────────────
+# Type: "sqlite" (single server), "mysql" (multi-server), "mongodb" (multi-server)
+database:
+  type: "sqlite"
+  sqlite:
+    path: "config/cobbleranked/data.db"
+  mysql:
+    host: "localhost"
+    port: 3306
+    database: "cobbleranked"
+    username: "root"
+    password: ""
+    pool:
+      maxSize: 10                  # Max concurrent connections
+      minIdle: 2                   # Min connections to keep open
+  mongodb:
+    connectionString: "mongodb://localhost:27017"
+    database: "cobbleranked"
+
+# ─────────────────────────────────────────────────────────────────────────────
+debug:
+  enabled: false
+  logBattleEvents: false
+  logMatchmaking: false
+  logGuiInteractions: false
+  logMusicEvents: false
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  LEADERBOARD
+# ─────────────────────────────────────────────────────────────────────────────
+leaderboard:
+  cacheTtlMinutes: 15            # Refresh interval (minutes)
+  profileCacheTtlMinutes: 1440   # How long to cache offline players' head skins (minutes)
+  statsCacheTtlMinutes: 5        # How long to cache a player's per-format stats (minutes)
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  DISCORD WEBHOOK
+# ─────────────────────────────────────────────────────────────────────────────
+# Sends rank-up and season-end notifications to a Discord channel via Webhook.
+# Works on both pure-Fabric and Arclight (HTTP POST, no Bukkit dependency).
+# Create a webhook: Discord > Channel Settings > Integrations > Webhooks > New Webhook.
+discord:
+  enabled: false
+  webhookUrl: ""                 # e.g., "https://discord.com/api/webhooks/..."
+  username: "CobbleRanked"        # Bot display name
+  events:
+    rankUp: true                  # Notify when a player ranks up
+    seasonEnd: true               # Notify when a season ends
+    matchResultRanked: true       # Notify on ranked match results (win/loss/draw)
+    matchResultCasual: false      # Notify on casual match results

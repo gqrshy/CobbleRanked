@@ -1,0 +1,3 @@
+[submodule "cobbleranked-private"]
+	path = cobbleranked-private
+	url = https://github.com/gqrshy/CobbleRanked-Private.git

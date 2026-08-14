@@ -1,0 +1,103 @@
+package com.gashi.cobbleranked.infrastructure.database.sql.repository
+
+import com.gashi.cobbleranked.core.model.mission.PlayerMission
+import com.gashi.cobbleranked.core.repository.MissionRepository
+import com.gashi.cobbleranked.infrastructure.database.sql.SqlDatabase
+import java.sql.ResultSet
+import java.time.Instant
+import java.util.UUID
+
+class SqlMissionRepository(private val db: SqlDatabase) : MissionRepository {
+
+    override suspend fun find(uuid: UUID, missionId: String): PlayerMission? =
+        db.queryOne(
+            "SELECT * FROM player_missions WHERE uuid = ? AND mission_id = ?",
+            uuid.toString(), missionId
+        ) { it.toPlayerMission() }
+
+    override suspend fun save(mission: PlayerMission) {
+        val sql = db.dialect.upsertSyntax(
+            "player_missions",
+            listOf("uuid", "mission_id", "progress", "completed", "claimed", "current_streak", "last_reset_at"),
+            "uuid"
+        )
+        db.execute(
+            sql, mission.uuid.toString(), mission.missionId, mission.progress,
+            mission.completed, mission.claimed, mission.currentStreak, mission.lastResetAt.toEpochMilli()
+        )
+    }
+
+    override suspend fun findAllByPlayer(uuid: UUID): List<PlayerMission> =
+        db.queryList("SELECT * FROM player_missions WHERE uuid = ?", uuid.toString()) { it.toPlayerMission() }
+
+    override suspend fun resetDaily(uuid: UUID) = resetByPrefix(uuid, "daily_%")
+
+    override suspend fun resetWeekly(uuid: UUID) = resetByPrefix(uuid, "weekly_%")
+
+    override suspend fun resetAllDaily(cutoffEpochMs: Long) {
+        db.execute(
+            "UPDATE player_missions SET progress = 0, completed = FALSE, claimed = FALSE, current_streak = 0, last_reset_at = ? WHERE mission_id LIKE ? AND last_reset_at < ?",
+            Instant.now().toEpochMilli(), "daily_%", cutoffEpochMs
+        )
+    }
+
+    override suspend fun resetAllWeekly(cutoffEpochMs: Long) {
+        db.execute(
+            "UPDATE player_missions SET progress = 0, completed = FALSE, claimed = FALSE, current_streak = 0, last_reset_at = ? WHERE mission_id LIKE ? AND last_reset_at < ?",
+            Instant.now().toEpochMilli(), "weekly_%", cutoffEpochMs
+        )
+    }
+
+    private suspend fun resetByPrefix(uuid: UUID, prefix: String) {
+        db.execute(
+            "UPDATE player_missions SET progress = 0, completed = FALSE, claimed = FALSE, current_streak = 0, last_reset_at = ? WHERE uuid = ? AND mission_id LIKE ?",
+            Instant.now().toEpochMilli(), uuid.toString(), prefix
+        )
+    }
+
+    override suspend fun tryClaimMission(uuid: UUID, missionId: String): Boolean {
+        val rowsAffected = db.execute(
+            "UPDATE player_missions SET claimed = TRUE WHERE uuid = ? AND mission_id = ? AND completed = TRUE AND claimed = FALSE",
+            uuid.toString(), missionId
+        )
+        return rowsAffected > 0
+    }
+
+    override suspend fun isMilestoneClaimed(uuid: UUID, milestoneId: String): Boolean =
+        db.queryOne(
+            "SELECT 1 FROM claimed_milestones WHERE uuid = ? AND milestone_id = ?",
+            uuid.toString(), milestoneId
+        ) { true } ?: false
+
+    override suspend fun claimMilestone(uuid: UUID, milestoneId: String): Boolean {
+        return try {
+            db.execute(
+                "INSERT INTO claimed_milestones (uuid, milestone_id, claimed_at) VALUES (?, ?, ?)",
+                uuid.toString(), milestoneId, Instant.now().toEpochMilli()
+            )
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    override suspend fun getClaimedMilestones(uuid: UUID): Set<String> =
+        db.queryList(
+            "SELECT milestone_id FROM claimed_milestones WHERE uuid = ?",
+            uuid.toString()
+        ) { it.getString("milestone_id") }.toSet()
+
+    override suspend fun resetAllMilestones() {
+        db.execute("DELETE FROM claimed_milestones")
+    }
+
+    private fun ResultSet.toPlayerMission() = PlayerMission(
+        uuid = UUID.fromString(getString("uuid")),
+        missionId = getString("mission_id"),
+        progress = getInt("progress"),
+        completed = getBoolean("completed"),
+        claimed = getBoolean("claimed"),
+        currentStreak = getInt("current_streak"),
+        lastResetAt = Instant.ofEpochMilli(getLong("last_reset_at"))
+    )
+}

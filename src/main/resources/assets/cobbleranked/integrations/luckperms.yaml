@@ -1,0 +1,84 @@
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+#  LuckPerms Integration
+#  Docs: https://www.gashistudios.site/docs/cobbleranked/integration/luckperms
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+enabled: false
+
+syncMode: "SUFFIX"               # PREFIX, SUFFIX, GROUP, or ALL
+removeOnRankLoss: true
+updateIntervalSeconds: 0          # 0 = update on rank change only
+
+permissionMode: "ALLOW_BY_DEFAULT"  # ALLOW_BY_DEFAULT or REQUIRE_PERMISSION
+opBypassAdminPermissions: true    # OPs (level 2+) can use admin commands without nodes
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  METADATA (write Elo / W-L / tier / matches into LuckPerms player metadata)
+# ─────────────────────────────────────────────────────────────────────────────
+metadata:
+  storeElo: false
+  storeWinsLosses: false
+  storeTier: false
+  storeMatches: false
+  keyPrefix: "cobbleranked"        # metadata key prefix, e.g. "cobbleranked.elo"
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  CONTEXT (apply permissions with server/world context for cross-server setups)
+# ─────────────────────────────────────────────────────────────────────────────
+context:
+  enableServerContext: false
+  enableWorldContext: false
+  # Expose tier/elo as LuckPerms contexts (works on both pure-Fabric and Arclight).
+  enableTierContext: false
+  enableEloContext: false
+  tierKey: "cobbleranked_tier"
+  eloKey: "cobbleranked_elo"
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  TIER MAPPINGS
+# ─────────────────────────────────────────────────────────────────────────────
+# Applied to players when they reach each rank tier.
+tierMappings:
+  POKEBALL:
+    group: "pokeball_rank"
+    prefix: null
+    suffix: " &f[Poké Ball]&r"
+    weight: 100
+    metadata: {}
+
+  GREATBALL:
+    group: "greatball_rank"
+    prefix: null
+    suffix: " &9[Great Ball]&r"
+    weight: 101
+    metadata: {}
+
+  ULTRABALL:
+    group: "ultraball_rank"
+    prefix: null
+    suffix: " &e[Ultra Ball]&r"
+    weight: 102
+    metadata: {}
+
+  MASTERBALL:
+    group: "masterball_rank"
+    prefix: null
+    suffix: " &5[Master Ball]&r"
+    weight: 103
+    metadata: {}
+
+  BEASTBALL:
+    group: "beastball_rank"
+    prefix: null
+    suffix: " &b[Beast Ball]&r"
+    weight: 104
+    metadata: {}
+
+  CHERISH:
+    group: "cherish_rank"
+    prefix: null
+    suffix: " &c[Cherish Ball]&r"
+    weight: 105
+    metadata: {}
+
+customMappings: {}               # Format-specific: key = "FORMAT:TIER"

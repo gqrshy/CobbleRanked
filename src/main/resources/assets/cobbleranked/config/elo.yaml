@@ -1,0 +1,92 @@
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+#  ELO Rating Configuration
+#  Docs: https://www.gashistudios.site/docs/cobbleranked/configuration/elo
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  RATING SYSTEM
+# ─────────────────────────────────────────────────────────────────────────────
+# "POKEMON_SHOWDOWN" or "GLICKO2"
+ratingSystem: POKEMON_SHOWDOWN
+
+startingElo: 1000                # POKEMON_SHOWDOWN starting rating
+floorElo: 1000                   # Minimum possible rating
+dailyEloGainLimit: 200           # Max positive Elo gain per day (losses never capped)
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  POKEMON SHOWDOWN SETTINGS
+# ─────────────────────────────────────────────────────────────────────────────
+# By default (customKFactor: false), uses official hardcoded Pokémon Showdown
+# K-factor values — no configuration needed. The settings below are ignored.
+#
+# Set customKFactor: true to take control of the K-factor yourself:
+#   - newPlayerGames / newPlayerKFactor: fixed K for the first N games (new-player protection)
+#   - kFactorBands: ELO-band-based K-factor lookup
+#   - streakBonus: extra K-factor added on win streaks
+pokemonShowdown:
+  customKFactor: false            # false = official Showdown values (default); true = use settings below
+  newPlayerGames: 30              # First N games use newPlayerKFactor instead of bands
+  newPlayerKFactor: 50            # K-factor during the new-player protection window
+  kFactorBands:                   # First band whose maxElo >= player ELO wins
+    - { maxElo: 1500, kFactor: 48 }
+    - { maxElo: 1700, kFactor: 36 }
+    - { maxElo: 2000, kFactor: 24 }
+    - { maxElo: 2500, kFactor: 18 }
+    - { maxElo: 999999, kFactor: 12 }
+  streakBonus:                    # Extra K-factor on top of the band value for win streaks
+    enabled: false
+    threshold3Wins: 3             # +3 K when current win streak >= 3
+    threshold5Wins: 5             # +5 K when current win streak >= 5
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  GLICKO-2 SETTINGS
+# ─────────────────────────────────────────────────────────────────────────────
+glicko2:
+  startingRating: 1500           # Glicko-2 mean
+  startingRD: 150.0              # Rating Deviation (uncertainty)
+  startingVolatility: 0.06
+  systemConstant: 0.5            # 0.3–1.2 (lower = more volatile)
+  rdDecayDays: 30                # Days inactive before RD increases
+  maxRatingChange: 100           # Max swing per match
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  RANK TIERS — POKEMON SHOWDOWN (1000 start)
+# ─────────────────────────────────────────────────────────────────────────────
+rankTiers:
+  - { name: "POKEBALL", displayName: "Poké Ball", minElo: 0 }
+  - { name: "GREATBALL", displayName: "Great Ball", minElo: 1200 }
+  - { name: "ULTRABALL", displayName: "Ultra Ball", minElo: 1400 }
+  - { name: "MASTERBALL", displayName: "Master Ball", minElo: 1600 }
+  - { name: "BEASTBALL", displayName: "Beast Ball", minElo: 1800 }
+  - { name: "CHERISH", displayName: "Cherish Ball", minElo: 2000 }
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  RANK TIERS — GLICKO-2 (1500 start)
+# ─────────────────────────────────────────────────────────────────────────────
+# Spaced by standard deviation (~173). Ultra = average, Master = +1σ, etc.
+glicko2RankTiers:
+  - { name: "POKEBALL", displayName: "Poké Ball", minElo: 0 }
+  - { name: "GREATBALL", displayName: "Great Ball", minElo: 1410 }
+  - { name: "ULTRABALL", displayName: "Ultra Ball", minElo: 1500 }
+  - { name: "MASTERBALL", displayName: "Master Ball", minElo: 1675 }
+  - { name: "BEASTBALL", displayName: "Beast Ball", minElo: 1850 }
+  - { name: "CHERISH", displayName: "Cherish Ball", minElo: 2020 }
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  ELO DECAY
+# ─────────────────────────────────────────────────────────────────────────────
+# Inactive high-rated players lose Elo over time (off by default).
+eloDecay:
+  enabled: false
+  thresholdDays: 7               # Days before decay starts
+  minimumElo: 1500               # Only affects players above this
+  decayPerDay: 10                # Elo lost per day
+  checkIntervalHours: 6
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  DRAWS
+# ─────────────────────────────────────────────────────────────────────────────
+# false = draws are rating-neutral (default).
+# true  = each player gets a 0.5-score update (higher-rated trends down).
+draws:
+  applyRatingChange: false

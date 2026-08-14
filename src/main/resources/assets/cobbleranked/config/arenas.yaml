@@ -1,0 +1,26 @@
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+#  Arena Configuration
+#  Docs: https://www.gashistudios.site/docs/cobbleranked/configuration/arenas
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+# Selection: "RANDOM" or "SEQUENTIAL"
+selectionMode: "RANDOM"
+
+# When a match ends, leftover battle Pokemon are swept from a box around that arena's two
+# player spots, expanded by this many blocks. Clones belonging to another running match are
+# never removed, so overlapping boxes are safe; lower this only if you have decorative
+# battle-cloned Pokemon standing near an arena.
+cleanupRadius: 32
+
+# Arena list. Use /rankedadmin setArena to create arenas in-game,
+# or define them here manually.
+arenas: []
+
+# Manual definition example:
+# arenas:
+#   - name: "grass_arena"
+#     world: "minecraft:overworld"
+#     enabled: true
+#     player1Position: { x: 100.5, y: 64.0, z: 100.5, yaw: 0.0, pitch: 0.0 }
+#     player2Position: { x: 110.5, y: 64.0, z: 100.5, yaw: 180.0, pitch: 0.0 }
+#     exitPosition:    { x: 0.5,   y: 64.0, z: 0.5,   yaw: 0.0,   pitch: 0.0 }

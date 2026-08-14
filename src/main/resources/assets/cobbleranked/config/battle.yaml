@@ -1,0 +1,214 @@
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+#  Battle Configuration
+#  Docs: https://www.gashistudios.site/docs/cobbleranked/configuration/battle
+# ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  TIMERS
+# ─────────────────────────────────────────────────────────────────────────────
+timers:
+  teamSelectionSeconds: 60
+  leadSelectionSeconds: 30
+  matchReadySeconds: 17
+  countdownSeconds: 5
+  battleTimeWarningSeconds: [300, 60, 30]
+  # 試合全体タイマー（matchDuration）の表示先。
+  #   ACTION_BAR = アクションバーに他のタイマーと並べて表示（デフォルト）
+  #   BOSS_BAR   = 画面上部のボスバーに分離表示（アクションバーは ターン+プレイヤー だけになる）
+  matchTimerDisplay: "ACTION_BAR"
+
+  # Startup delays in ms. Raise these if players see battle UI glitches.
+  startDelays:
+    leadGuiCloseMs: 500
+    titleDisplayMs: 500
+    crossServerPacketSyncMs: 1000
+    arclightInitMs: 500
+    battleMusicMs: 1000
+    # Padding before the battle starts on a single-server setup. Cross-server mode gets this delay
+    # from the transfer itself, so single-server needs it explicitly or the pacing feels rushed.
+    singleServerPaddingMs: 1000
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  COOLDOWNS
+# ─────────────────────────────────────────────────────────────────────────────
+cooldowns:
+  matchCooldownSeconds: 10
+  queueJoinCooldownSeconds: 3
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  FAIR PLAY — Flee / Forfeit Penalties
+# ─────────────────────────────────────────────────────────────────────────────
+competitive:
+  # Escalating queue bans for rage-quitting and disconnecting.
+  fleePenalty:
+    enabled: true
+    tiers:
+      - { minFlees: 1, maxFlees: 2, penaltyMinutes: 0 }       # 1-2: warning
+      - { minFlees: 3, maxFlees: 4, penaltyMinutes: 5 }       # 3-4: 5 min
+      - { minFlees: 5, maxFlees: 7, penaltyMinutes: 15 }      # 5-7: 15 min
+      - { minFlees: 8, maxFlees: 999, penaltyMinutes: 60 }    # 8+: 1 hour
+
+  # Reduces flee count over time.
+  fleeDecay:
+    enabled: true
+    decayRate: 1                 # Flees removed per interval
+    decayIntervalHours: 24
+
+  # Lighter penalty for forfeiting early (within first 6 turns).
+  earlyForfeit:
+    enabled: true
+    maxTurns: 6                  # Turn 0-5 count as "early"
+    penaltyMultiplier: 1.5       # Lighter: base penalty * this value
+
+  # Forbid forfeit entirely during the first few turns.
+  forfeitBlock:
+    enabled: false
+    maxTurns: 3
+
+  pendingMatchTimeoutMinutes: 5
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  REWARDS (ranked + casual matches)
+# ─────────────────────────────────────────────────────────────────────────────
+# Commands run after each match. Placeholders: {player}, {uuid}
+#   victoryCommands/defeatCommands        : ranked only
+#   casualVictoryCommands/casualDefeatCommands : casual only (empty = no reward)
+#   Casual matches are high-frequency, so use lighter rewards than ranked.
+#
+# Economy integration (Impactor, Vault, Essentials, etc.): put the plugin's money command here.
+#   Example (Impactor):      victoryCommands: ["eco deposit 1000 {player}"]
+#   Example (Vault/Essentials on Arclight): victoryCommands: ["eco give {player} 1000"]
+rewards:
+  victoryCommands: []
+  defeatCommands: []
+  casualVictoryCommands: []
+  casualDefeatCommands: []
+
+  # Per-format overrides. Formats not listed here use the four lists above.
+  # Keys: SINGLES, DOUBLES, TRIPLES, RANDOM_SINGLES, RANDOM_DOUBLES, RANDOM_TRIPLES
+  # Within a format, only the lists you write are overridden; the rest fall back to the
+  # generic ones. Write an empty list to give that format no reward at all.
+  #
+  #perFormat:
+  #  DOUBLES:
+  #    victoryCommands: ["eco deposit 1500 {player}"]
+  #    casualVictoryCommands: ["eco deposit 150 {player}"]
+  #  RANDOM_DOUBLES:
+  #    victoryCommands: ["eco deposit 600 {player}"]
+  #    casualVictoryCommands: []
+  perFormat: {}
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  ANNOUNCEMENTS
+# ─────────────────────────────────────────────────────────────────────────────
+announcements:
+  broadcastMatchStart: true
+  broadcastMatchResult: true
+  showActionbarWhileQueued: true
+  queueJoin:
+    enabled: false
+    showPlayerName: true
+    showFormat: true
+    showQueueCount: true
+    showTier: false
+    showElo: false
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  GUI
+# ─────────────────────────────────────────────────────────────────────────────
+gui:
+  detailedTooltips: true            # Show ability/nature/moves/IV/EV in Pokémon tooltips
+  showOpponentDetails: false         # Show detailed tooltips for opponent's Pokémon too
+  statsRefreshCooldownMs: 5000
+  leaderboardPageSize: 25
+  blacklistPageSize: 45
+  battleTimerNormalIntervalSeconds: 5
+  battleTimerCriticalIntervalSeconds: 1
+  queueActionBarIntervalSeconds: 1
+  queueCountUseGlobal: true       # true = global (Redis), false = local only
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  RANDOM BATTLE
+# ─────────────────────────────────────────────────────────────────────────────
+# Server-generated teams for RANDOM_* formats.
+# Per-format on/off is in season_presets/*.yml -> randomSingles/Doubles/Triples.
+randomBattle:
+  enabled: true
+  teamSize: 6
+  setsFile: "gen9randombattle.json"
+  # Local custom sets directory (under config/cobbleranked/). Place custom .json files here
+  # and set setsFile to the filename. Load order: local file > auto-update backup > bundled > fetch.
+  localSetsDir: "random_battle"
+
+  # How IVs/EVs/nature are assigned to generated Pokemon.
+  # OPTIMIZED = 252/252/4 + boosting nature (competitive tuning)
+  # OFFICIAL  = 85 EVs in every stat + neutral nature (Showdown parity)
+  # FLAT      = 31 IVs / 0 EVs / neutral nature (minimal)
+  statsMode: "OFFICIAL"
+
+  # Apply PP Max to every move on generated Random Battle Pokemon (Pokémon Showdown parity).
+  # raisedPpStages = 3 → maxPp = basePP × 8/5 (e.g. Earthquake 10→16, Shadow Ball 15→24).
+  # Set to false to keep Cobblemon's default PP values.
+  maxPP: true
+  optimizeStats: true             # Legacy: only used when statsMode is OPTIMIZED
+
+  # Skip the lead-selection GUI for random battles and throw out team[0] immediately.
+  # true  = no lead-selection screen; the shuffled team's first member is sent out right away.
+  # false = (default) show the lead-selection GUI as usual.
+  skipLeadSelection: false
+
+  # Team composition constraints (all ON by default for balanced teams).
+  weighting:
+    enabled: true
+    multipliers: {}               # speciesId -> weight multiplier
+    exclusions: []                # speciesId list to exclude
+    speciesDuplication:
+      enabled: true
+      maxSameBaseSpecies: 1       # Max team members sharing an evolution line
+    typeDiversity:
+      enabled: true
+      maxPerType: 2               # Max team members sharing a type
+    resistanceDiversity:
+      enabled: true
+      maxWeaknesses: 3            # Max shared single weaknesses
+      maxDoubleWeaknesses: 1      # Max shared 4x weaknesses
+
+  # Auto-generated sets for species that have no entry in setsFile.
+  # Level/ability/moves/tera are read from the species' own Cobblemon data, so custom species
+  # added by a Fakemon datapack can join Random Battle without hand-writing a sets JSON.
+  # Species already present in setsFile are never overwritten — edit the JSON for those.
+  # If setsFile does not exist at all, the pool is built from these alone (no JSON needed) —
+  # point one format at a nonexistent file name in season_presets/*.yml for a custom-only format.
+  # These sets are merged into every pool that loads; to keep them out of one format, list them
+  # in that format's excludedSpecies in season_presets/*.yml.
+  autoSets:
+    enabled: false
+    # Whitelist of species to generate for. Showdown-style ids, punctuation ignored:
+    # "mrmime", "alolanninetales", or a Fakemon's own id such as "flarechu".
+    species: []
+    # true = generate for EVERY species registered in Cobblemon that is missing from setsFile
+    # (vanilla + Fakemon). Combine with excludedSpecies, or with the per-format
+    # limitedSpecies whitelist in season_presets/*.yml to keep a format Fakemon-only.
+    includeAllMissing: false
+    excludedSpecies: []
+    level: 100
+    includeHiddenAbilities: false
+    # Which learnset entries may appear: LEVEL_UP | TM (level-up + TM) | ALL (every legal move)
+    movePool: "LEVEL_UP"
+    # Candidate moves kept per species; 4 of them are drawn per battle.
+    # Attacks are ranked by power (STAB favoured), status moves fill the remainder.
+    maxMovePool: 10
+    # Showdown item ids one of which is held at random ("" = no item). Empty list = never holds one.
+    items: []
+
+  # Auto-fetch latest randbats data (off by default).
+  autoUpdate:
+    enabled: false
+    intervalHours: 24
+    initialDelayMinutes: 5
+    sourceUrl: "https://data.pkmn.cc/randbats"
+    timeoutSeconds: 30
+    maxRetries: 3
+    retryDelaySeconds: 30
+    battleServerOnly: true        # Cross-server: only battle server fetches
+    backupDir: "randbats"
