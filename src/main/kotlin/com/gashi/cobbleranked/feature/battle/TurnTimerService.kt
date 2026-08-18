@@ -404,19 +404,31 @@ object TurnTimerService {
                     "${STALL_GRACE_MS / 1000}s and no actor owes a choice — both players are stuck and " +
                     "blocked from queueing. Nudge $nudge/$STALL_MAX_NUDGES. Estado: ${describeBattle(battle)}"
             )
-            // Nudge 1 is a Showdown-level poke. MEASURED USELESS for the failure seen on Kalos
-            // 2026-08-18: three consecutive raw 'default' writes changed nothing, which means
-            // Showdown was never waiting on a choice — the stall is on Cobblemon's side, where
-            // `dispatches` stops draining so tick() never advances the battle again. From nudge 2
-            // we clear that queue, which is the only lever that actually unblocks tick().
-            if (nudge >= 2) {
-                val pending = battle.dispatches.size
-                try {
-                    battle.dispatches.clear()
-                    logger.error("[Watchdog] STALL: limpiados $pending dispatch(es) atascados en battle $battleId")
-                } catch (e: Exception) {
-                    logger.error("[Watchdog] STALL: no se pudo limpiar la cola de dispatches: ${e.message}")
-                }
+            // ROOT CAUSE, read off the 1.7.3 bytecode:
+            //
+            //   PokemonBattle.tick()  @2  getfield dispatchResult
+            //                         @5  DispatchResult.canProceed()
+            //                         @10 ifeq 46          <- leaves the drain loop
+            //                         @14 dispatches.poll()
+            //
+            // The loop is gated by the dispatchResult FIELD, not by the queue. A post-KO switch
+            // parks an UntilDispatch there whose condition is `switchFuture.isDone()`
+            // (BattleActor.createEntitySwitch), and UntilDispatch.canProceed() is a bare
+            // condition.invoke() with NO timeout. That future is created by hand and the derived
+            // thenApply chain is discarded, so any exception inside the send-out lambda leaves it
+            // never-completed rather than completed-exceptionally: the gate stays shut forever,
+            // tick() bails at offset 10 on every single tick, and the battle is frozen with the
+            // queue intact and nobody owing a choice — exactly the four facts we measured.
+            //
+            // Reposing the gate is therefore the ONLY lever that resumes the battle. Note what we
+            // deliberately do NOT do: the previous attempt cleared `dispatches`, which cannot help
+            // (tick never reaches the poll) and is destructive, since the queue holds the pending
+            // |request| instruction the battle still needs.
+            try {
+                battle.dispatchResult = com.cobblemon.mod.common.battles.dispatch.GO
+                logger.error("[Watchdog] STALL: gate dispatchResult repuesto a GO en battle $battleId")
+            } catch (e: Exception) {
+                logger.error("[Watchdog] STALL: no se pudo reponer el gate: ${e.message}")
             }
             for (actor in battle.actors) {
                 try {
@@ -502,7 +514,12 @@ object TurnTimerService {
                 "${a.showdownId}(mustChoose=${a.mustChoose}, request=${if (a.request == null) "null" else "set"}, " +
                     "active=${a.activePokemon.size}, vivos=${a.pokemonList.count { it.health > 0 }})"
             }
+            // dispatchResult is the gate tick() checks; its CLASS is what tells us whether we are
+            // parked on an UntilDispatch. Never call canProceed() here — UntilDispatch.canProceed
+            // invokes `afterAction` as a side effect when the condition holds (@21-29), so probing
+            // it from a logger would fire real battle logic.
             "turn=${battle.turn} dispatches=${battle.dispatches.size} " +
+                "gate=${battle.dispatchResult?.let { it::class.java.simpleName } ?: "null"} " +
                 "started=${battle.started} ended=${battle.ended} | $actors"
         } catch (e: Exception) {
             "<no legible: ${e.message}>"
