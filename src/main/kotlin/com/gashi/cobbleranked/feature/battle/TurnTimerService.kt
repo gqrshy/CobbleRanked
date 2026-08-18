@@ -79,9 +79,17 @@ object TurnTimerService {
      * it as stalled. Generous on purpose: Cobblemon dispatches animations and waits between turns,
      * but no legitimate inter-turn gap runs for 30s while no actor has mustChoose set.
      */
-    private const val STALL_GRACE_MS = 30_000L
+    private const val STALL_GRACE_MS = 15_000L
 
-    /** Raw "default" nudges to attempt before giving up and closing the match. */
+    /**
+     * Gap between recovery attempts once a stall is confirmed. Deliberately shorter than the
+     * detection window: measured on 2026-08-18, players give up and disconnect roughly 40s into a
+     * frozen battle, which closed the match as DISCONNECT before the old 30s+3x30s escalation ever
+     * finished. The recovery has to land before the human quits, or it may as well not exist.
+     */
+    private const val STALL_RETRY_MS = 10_000L
+
+    /** Recovery attempts before resolving the match on standing. */
     private const val STALL_MAX_NUDGES = 3
 
     /**
@@ -383,7 +391,8 @@ object TurnTimerService {
         }
 
         val since = stallFirstSeen.putIfAbsent(battleId, now) ?: return
-        if (now - since < STALL_GRACE_MS) return
+        val alreadyNudged = (stallNudges[battleId] ?: 0) > 0
+        if (now - since < (if (alreadyNudged) STALL_RETRY_MS else STALL_GRACE_MS)) return
         stallFirstSeen[battleId] = now
 
         val nudge = (stallNudges[battleId] ?: 0) + 1
@@ -419,17 +428,50 @@ object TurnTimerService {
             return
         }
 
+        // Resolve on STANDING, not as a flat draw.
+        //
+        // A draw with no ELO protected the victim, but it also handed the player who was LOSING a
+        // clean way to dodge the loss: provoke the stall, take the draw, keep the rating. That is
+        // precisely the incentive behind the reports of players triggering this on purpose. Ranking
+        // by alive Pokémon and then HP% mirrors what the match-duration timeout already does, so
+        // whoever was ahead when the battle died still wins and provoking it stops paying off.
+        // A genuinely level position still ends as a no-ELO draw.
+        val standings = battle.actors.mapNotNull { actor ->
+            val uuid = actor.getPlayerUUIDs().firstOrNull() ?: return@mapNotNull null
+            val alive = actor.pokemonList.count { it.health > 0 }
+            val maxHp = actor.pokemonList.sumOf { it.effectedPokemon.maxHealth }
+            val curHp = actor.pokemonList.sumOf { it.health }
+            Triple(uuid, alive, if (maxHp > 0) curHp.toDouble() / maxHp else 0.0)
+        }.sortedWith(
+            compareByDescending<Triple<UUID, Int, Double>> { it.second }.thenByDescending { it.third }
+        )
+
+        val level = standings.size < 2 ||
+            (standings[0].second == standings[1].second &&
+                kotlin.math.abs(standings[0].third - standings[1].third) < 1e-6)
+
+        val hpRemaining = mutableMapOf<UUID, Int>()
+        val faintedCounts = mutableMapOf<UUID, Int>()
+        for (actor in battle.actors) {
+            val uuid = actor.getPlayerUUIDs().firstOrNull() ?: continue
+            hpRemaining[uuid] = actor.pokemonList.sumOf { it.health }
+            faintedCounts[uuid] = actor.pokemonList.count { it.health <= 0 }
+        }
+
         logger.error(
-            "[Watchdog] STALL in battle $battleId (match $matchId) survived $STALL_MAX_NUDGES nudges — " +
-                "closing the match as a DRAW with no ELO so both players are released from the queue."
+            "[Watchdog] STALL in battle $battleId (match $matchId) survived $STALL_MAX_NUDGES intentos — " +
+                "resolviendo por vivos/HP: ${standings.joinToString { "${it.first}=${it.second} vivos, ${"%.1f".format(it.third * 100)}% HP" }}" +
+                if (level) " — empate real, sin ELO." else " — gana ${standings[0].first}."
         )
         clearStall(battleId)
         ServiceLocator.battleCoordinator.endMatch(
             matchId,
             MatchResult(
-                winnerUuids = emptyList(),
-                loserUuids = emptyList(),
-                reason = EndReason.ADMIN_CANCEL
+                winnerUuids = if (level) emptyList() else listOf(standings[0].first),
+                loserUuids = if (level) emptyList() else listOf(standings[1].first),
+                reason = if (level) EndReason.ADMIN_CANCEL else EndReason.TIMEOUT,
+                faintedCounts = faintedCounts,
+                hpRemaining = hpRemaining
             )
         )
     }
