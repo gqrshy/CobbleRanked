@@ -393,8 +393,22 @@ object TurnTimerService {
             logger.error(
                 "[Watchdog] STALL detected in battle $battleId (match $matchId): no progress for " +
                     "${STALL_GRACE_MS / 1000}s and no actor owes a choice — both players are stuck and " +
-                    "blocked from queueing. Nudge $nudge/$STALL_MAX_NUDGES: writing raw 'default' for every side."
+                    "blocked from queueing. Nudge $nudge/$STALL_MAX_NUDGES. Estado: ${describeBattle(battle)}"
             )
+            // Nudge 1 is a Showdown-level poke. MEASURED USELESS for the failure seen on Kalos
+            // 2026-08-18: three consecutive raw 'default' writes changed nothing, which means
+            // Showdown was never waiting on a choice — the stall is on Cobblemon's side, where
+            // `dispatches` stops draining so tick() never advances the battle again. From nudge 2
+            // we clear that queue, which is the only lever that actually unblocks tick().
+            if (nudge >= 2) {
+                val pending = battle.dispatches.size
+                try {
+                    battle.dispatches.clear()
+                    logger.error("[Watchdog] STALL: limpiados $pending dispatch(es) atascados en battle $battleId")
+                } catch (e: Exception) {
+                    logger.error("[Watchdog] STALL: no se pudo limpiar la cola de dispatches: ${e.message}")
+                }
+            }
             for (actor in battle.actors) {
                 try {
                     battle.writeShowdownAction(">${actor.showdownId} default")
@@ -433,6 +447,24 @@ object TurnTimerService {
             sig = sig * 31 + actor.pokemonList.sumOf { it.health }
         }
         return sig
+    }
+
+    /**
+     * Internal battle state at stall time. Without this the log can say a battle froze but not WHAT
+     * is stuck, which is exactly the wall hit on 2026-08-18: the nudges failed and there was no way
+     * to tell whether the dispatch queue, a request, or the actors were the problem.
+     */
+    private fun describeBattle(battle: com.cobblemon.mod.common.api.battles.model.PokemonBattle): String {
+        return try {
+            val actors = battle.actors.joinToString("; ") { a ->
+                "${a.showdownId}(mustChoose=${a.mustChoose}, request=${if (a.request == null) "null" else "set"}, " +
+                    "active=${a.activePokemon.size}, vivos=${a.pokemonList.count { it.health > 0 }})"
+            }
+            "turn=${battle.turn} dispatches=${battle.dispatches.size} " +
+                "started=${battle.started} ended=${battle.ended} | $actors"
+        } catch (e: Exception) {
+            "<no legible: ${e.message}>"
+        }
     }
 
     private fun clearStall(battleId: UUID) {
