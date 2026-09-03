@@ -18,6 +18,37 @@ pokemonShowdown:
     threshold3Wins: 3
     threshold5Wins: 5
 
+  # ── Alto rendimiento: que ganar arriba siga valiendo algo ──────────────────
+  # El Elo puro es RELATIVO: ganancia = K x (1 - probabilidad de ganar). Cuanto mas
+  # por encima estas del rival, mas cerca de 1 esta esa probabilidad y menos ganas,
+  # hasta que redondea a CERO. Con las bandas de arriba el umbral del +0 es:
+  #     K=48 -> 791 puntos de ventaja     K=18 -> 618
+  #     K=36 -> 741                       K=12 -> 545
+  # Reportado en produccion: un jugador top ganando partidas y recibiendo +0.
+  # A 2600 de Elo, un rival 400 puntos por debajo ya solo da +1.
+  #
+  # minWinGain garantiza un minimo por victoria a partir de minWinGainAboveElo, para
+  # que la zona alta se suba por winrate y volumen en vez de estancarse.
+  # OJO: esto CREA puntos (deja de ser suma cero), asi que la tabla se infla despacio
+  # a lo largo de la temporada. Es un intercambio deliberado: participacion a cambio de
+  # medicion pura. Pon ambos a 0 para Elo de manual.
+  minWinGain: 8
+  minWinGainAboveElo: 2000
+
+  # Techo de lo que puede costar UNA derrota. 0 = desactivado, y ese es el valor correcto
+  # salvo que sepas lo que haces.
+  #
+  # NO lo pongas en 20 "para proteger al top": la perdida maxima posible YA es K, y arriba
+  # K vale 18 (2000-2500) y 12 (>=2500). Un techo de 20 nunca llega a activarse ahi: es
+  # inerte justo donde crees que ayuda. Donde SI muerde es abajo, con K=48: una partida
+  # igualada resta ~24, recortada a 20 => crea 4 puntos de la nada en CADA combate al 50%
+  # de winrate. Es el grifo de inflacion mas grande de todo este fichero.
+  #
+  # Si aun asi quieres amortiguar upsets en la base, el unico valor no inflacionario es 25
+  # (= K/2 con el K=50 de las colocaciones). Y para proteger de verdad al top haria falta
+  # un `maxLossAboveElo` que hoy NO existe en el codigo.
+  maxLossPerMatch: 0
+
 glicko2:
   startingRD: 150.0
   startingVolatility: 0.06
