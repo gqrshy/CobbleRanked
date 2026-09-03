@@ -594,6 +594,14 @@ object TurnTimerService {
                 .flatMap { it.getPlayerUUIDs().toList() }
                 .filter { it != playerUuid }
 
+            // Never forfeit into the void: with no resolvable opponent this would hand EndHandler a
+            // loser and no winner, and an AFK player would eat a ranked loss with nobody credited.
+            // Let the other nets (personal clock, match duration) take it instead.
+            if (opponents.isEmpty()) {
+                logger.warn("[AFK] $playerUuid cruzo los umbrales pero no resuelvo rival en battle $battleId — no se fuerza la derrota")
+                return
+            }
+
             clearAfk(battleId, playerUuid)
 
             // Declare it inside the simulator first so Cobblemon runs its own victory teardown.
