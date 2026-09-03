@@ -112,8 +112,25 @@ class EndHandler(
 
             // Update stats in database
             updateStats(winnerUuid, match, isWin = true, isFlee = false, winnerStats, adjustedWinnerChange)
-            val isFlee = result.reason == EndReason.FORFEIT || result.reason == EndReason.DISCONNECT
+            // Solo un abandono VOLUNTARIO (/forfeit) cuenta como huida. Una DESCONEXION no debe
+            // marcar fleeCount: withFlee y withLoss aplican el mismo ELO/RD, la unica diferencia es
+            // el contador de huidas, que alimenta la escalada de baneos de cola 5/15/30 min
+            // (MatchReadyGui.addFleePenalty). Con el 9-13% de caidas de red medido en las regiones,
+            // marcar toda desconexion como huida escalaba a jugadores con mala conexion sin que
+            // hubieran huido jamas.
+            val isFlee = result.reason == EndReason.FORFEIT
             updateStats(loserUuid, match, isWin = false, isFlee = isFlee, loserStats, loserChange)
+
+            // The ELO actually applied, per player. Without this a "+0" report costs an entire
+            // investigation: on 2026-09-03 a top player reported winning ranked matches for +0 and
+            // the logs could not say whether the match was even ranked, what the two ratings were,
+            // or whether the daily cap had bitten — all of which this one line answers.
+            CobbleRankedMod.logger.info(
+                "[Elo] match=${match.id} formato=${match.format} tipo=${match.type} motivo=${result.reason} | " +
+                    "ganador=$winnerUuid ${winnerStats.elo}->${winnerStats.elo + winnerEloChange} (${if (winnerEloChange >= 0) "+" else ""}$winnerEloChange) | " +
+                    "perdedor=$loserUuid ${loserStats.elo}->${loserStats.elo + loserEloChange} ($loserEloChange) | " +
+                    "hueco=${winnerStats.elo - loserStats.elo}"
+            )
 
             // Invalidate leaderboard cache for this format
             LeaderboardCache.invalidate(match.format)

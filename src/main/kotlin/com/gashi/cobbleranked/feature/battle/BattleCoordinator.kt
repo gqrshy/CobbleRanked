@@ -303,9 +303,13 @@ class BattleCoordinator(
         // asymmetry made a real incident indistinguishable from a match that simply closed normally
         // — during the Kalos stall on 2026-08-05 there was no way to tell whether any safety net had
         // fired, because a successful close and a match that never closed look identical in the log.
+        // tipo/formato matter as much as the reason: a CASUAL match never enters EndHandler's ELO
+        // block at all, so "I won and got +0" is expected behaviour there. Without the type in this
+        // line there is no way to tell that apart from a real rating bug — which is exactly the dead
+        // end hit while investigating a +0 report on 2026-09-03.
         CobbleRankedMod.logger.info(
-            "[BattleCoordinator] Ending match $matchId — reason=${result.reason} " +
-                "winners=${result.winnerUuids} losers=${result.loserUuids} " +
+            "[BattleCoordinator] Ending match $matchId — tipo=${match.type} formato=${match.format} " +
+                "reason=${result.reason} winners=${result.winnerUuids} losers=${result.loserUuids} " +
                 "state=${currentState::class.simpleName}"
         )
         val teams = matchTeams[matchId] ?: emptyMap()
