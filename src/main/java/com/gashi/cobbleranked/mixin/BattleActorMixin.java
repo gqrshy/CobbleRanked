@@ -93,6 +93,13 @@ public abstract class BattleActorMixin {
                 return;
             }
 
+            // The player is present and playing — reset their AFK streak. This has to be a separate
+            // call rather than living inside cancelTimer: startTimer calls cancelTimer as its first
+            // line, so folding it in there would clear the streak on every arm and the AFK rule
+            // could never trigger. Reaching this point means mustChoose already flipped to false,
+            // which is the only proof in the codebase that the choice was ACCEPTED.
+            TurnTimerService.INSTANCE.notePlayerActed(battleId, actorUuid);
+
             // Cancel timer for this actor
             TurnTimerService.INSTANCE.cancelTimer(battleId, actorUuid);
         } catch (Exception ignored) {

@@ -117,11 +117,47 @@ data class FormatConfig(
     val evasionClause: Boolean = true,
     val endlessBattleClause: Boolean = true,
     val restrictedCount: Int = 1,
+    // Consecutive turns a player may let expire before the AFK rule forfeits the match for them.
+    val maxConsecutiveAfkTurns: Int = 3,
+    // Total auto-resolved turns allowed in one battle (catches "burn one, play one" stalling).
+    val maxTotalAfkTurns: Int = 5,
+    // Accumulated seconds of expired turns required before an AFK forfeit can trigger. Guards the
+    // false positive of a KO chain: three lost forced-switch screens at 25s each is only 75s.
+    val afkMinSilenceSeconds: Int = 120,
     @Serializable(with = LenientStringListSerializer::class)
     val restrictedPokemon: List<String> = emptyList(),
     val matchmaking: FormatMatchmaking = FormatMatchmaking(),
     val blacklist: BlacklistConfig = BlacklistConfig()
 ) {
+    /**
+     * The per-player budget actually armed for a battle, clamped so it can be REACHED before the
+     * match clock kills the game.
+     *
+     * WHY THIS EXISTS (measured, not theoretical): with the shipped defaults the personal clock was
+     * mathematically unreachable, which is why "[PlayerTimer] Player X ran out of time" had never
+     * appeared once in any server log in the mod's entire history:
+     *
+     *     playerTimer 900s, turnTimer 90s, increment 20s  ->  70s net drained per turn
+     *     900 / 70  ~= 13 turns  ->  13 x 90s ~= 1170s of wall time needed
+     *     matchDuration 15 min   =  900s      ->  the match ALWAYS dies first
+     *
+     * So the anti-stall rule the server owner had configured was silently inert for the mod's whole
+     * lifetime. This clamp keeps the budget at a value the game can actually burn through.
+     *
+     * The 0.75 factor is not decoration: the personal clock only ticks between onTurnStart and
+     * onTurnEnd, while the match clock runs continuously — animations, dispatches and switch
+     * screens are wall time the match pays for and the player does not. That gap is what the 25%
+     * margin absorbs.
+     */
+    fun effectivePlayerTimer(): Int {
+        if (playerTimer <= 0) return 0
+        val net = (turnTimer - playerTimerIncrement).coerceAtLeast(1)
+        val wallSecondsNeeded = playerTimer.toDouble() * turnTimer / net
+        val budgetWall = 0.75 * matchDuration * 60
+        if (wallSecondsNeeded <= budgetWall) return playerTimer
+        return (budgetWall * net / turnTimer).toInt().coerceAtLeast(60)
+    }
+
     companion object {
         fun defaultSingles() = FormatConfig(
             enabled = true, teamSize = 3, selectCount = 3, levelCap = 100,

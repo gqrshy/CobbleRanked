@@ -146,6 +146,36 @@ class StartHandler(
             totalSeconds = timerMinutes * 60
         )
 
+        // Arm the per-player chess clock. This is THE anti-stall rule: exhaust your own budget and
+        // you lose, Showdown-style, so refusing to play can never win you the match.
+        //
+        // effectivePlayerTimer() clamps the budget to something the match can actually burn through.
+        // The configured 900s needed ~1170s of wall time against a 900s match cap, so the clock
+        // could never reach zero — which is why "[PlayerTimer] Player X ran out of time" had never
+        // once appeared in any server log. The rule was configured and silently inert.
+        //
+        // Safe to arm here: the match is still MatchState.Starting for the whole of this handler, so
+        // no turn timer can have fired yet and the clock is guaranteed live before the first turn.
+        if (formatConfig != null && formatConfig.playerTimer > 0) {
+            val budget = formatConfig.effectivePlayerTimer()
+            if (budget != formatConfig.playerTimer) {
+                CobbleRankedMod.logger.warn(
+                    "[PlayerTimer] playerTimer=${formatConfig.playerTimer}s es inalcanzable con " +
+                        "turnTimer=${formatConfig.turnTimer}s, incremento=${formatConfig.playerTimerIncrement}s y " +
+                        "matchDuration=${formatConfig.matchDuration}min — recortado a ${budget}s para que la " +
+                        "derrota por tiempo pueda ocurrir de verdad."
+                )
+            }
+            PlayerTimerService.startTimer(
+                battleId = battleId,
+                matchId = match.id,
+                playerUuids = match.players.map { it.uuid },
+                totalSeconds = budget,
+                incrementSeconds = formatConfig.playerTimerIncrement,
+                tieBreakSystem = formatConfig.playerTimerTieBreak
+            )
+        }
+
         // Play battle music AFTER battle starts
         // 1-second delay ensures Cobblemon's default music is overridden
         delay(1000)

@@ -370,7 +370,12 @@ class BattleCoordinator(
             val battle = BattleRegistry.getBattle(battleId)
             if (battle != null) {
                 CobbleRankedMod.logger.info("[BattleCoordinator] Force-stopping battle $battleId")
-                battle.stop()  // Sends forcetie + BattleEndPacket + closeBattle
+                // NOT battle.stop(): that writes ">forcetie" first, and Showdown's |tie| has no
+                // parser in ShowdownInterpreter (only faint/turn/win), so it is dead weight at best
+                // and a Graal TypeError at worst when the stream is already closed. end() is the
+                // half that actually cleans up. A decisive result must be declared with
+                // BattleTerminator.forceLoss BEFORE reaching this point.
+                BattleTerminator.endWithoutResult(battle)
             } else {
                 CobbleRankedMod.logger.debug("[BattleCoordinator] Battle $battleId already ended naturally")
             }

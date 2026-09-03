@@ -75,6 +75,23 @@ object TurnTimerService {
     private val stallNudges = ConcurrentHashMap<UUID, Int>()
 
     /**
+     * AFK accounting, keyed "battleId:actorUuid": turns let expire in a row, turns let expire in
+     * total, and seconds of accumulated silence.
+     *
+     * Auto-selecting "default" on a timeout keeps the battle moving, which is right — but on its own
+     * it makes NOT playing free. A player who is ahead on damage can stop choosing, let the server
+     * play for him, and ride the match clock to a HP-based win. That is the exact abuse reported
+     * in-game. Three counters instead of one because each catches a different shape of it:
+     *  - the streak catches the pure AFK,
+     *  - the total catches "burn one, play one", which resets any streak-only counter forever,
+     *  - the silence floor stops a burst of forced-switch screens (25s each) from ejecting someone
+     *    who is simply being KO'd repeatedly, or a player on a bad connection.
+     */
+    private val afkStreak = ConcurrentHashMap<String, Int>()
+    private val afkTotal = ConcurrentHashMap<String, Int>()
+    private val afkSilence = ConcurrentHashMap<String, Int>()
+
+    /**
      * How long a tracked battle may show zero progress, with nobody owing a choice, before we treat
      * it as stalled. Generous on purpose: Cobblemon dispatches animations and waits between turns,
      * but no legitimate inter-turn gap runs for 30s while no actor has mustChoose set.
@@ -167,7 +184,7 @@ object TurnTimerService {
                 delay(1000L)
             }
 
-            onTimeout(battleId, actor, generation)
+            onTimeout(battleId, actor, generation, timeoutSeconds)
         }
 
         activeTimers.computeIfAbsent(battleId) { ConcurrentHashMap() }[actor.uuid] = job
@@ -222,6 +239,9 @@ object TurnTimerService {
         timerGeneration.remove(battleId)
         deadStateFirstSeen.keys.removeIf { it.startsWith("$battleId:") }
         pendingTimeouts.keys.removeIf { it.startsWith("$battleId:") }
+        afkStreak.keys.removeIf { it.startsWith("$battleId:") }
+        afkTotal.keys.removeIf { it.startsWith("$battleId:") }
+        afkSilence.keys.removeIf { it.startsWith("$battleId:") }
         clearStall(battleId)
         // Clean up player timers
         PlayerTimerService.stopTimer(battleId)
@@ -440,28 +460,19 @@ object TurnTimerService {
             return
         }
 
-        // Resolve on STANDING, not as a flat draw.
+        // DRAW, no ELO for anybody. This is a deliberate reversal of the standing-based resolution
+        // briefly shipped in 2.0.86/2.0.87, which was a mistake of mine.
         //
-        // A draw with no ELO protected the victim, but it also handed the player who was LOSING a
-        // clean way to dodge the loss: provoke the stall, take the draw, keep the rating. That is
-        // precisely the incentive behind the reports of players triggering this on purpose. Ranking
-        // by alive Pokémon and then HP% mirrors what the match-duration timeout already does, so
-        // whoever was ahead when the battle died still wins and provoking it stops paying off.
-        // A genuinely level position still ends as a no-ELO draw.
-        val standings = battle.actors.mapNotNull { actor ->
-            val uuid = actor.getPlayerUUIDs().firstOrNull() ?: return@mapNotNull null
-            val alive = actor.pokemonList.count { it.health > 0 }
-            val maxHp = actor.pokemonList.sumOf { it.effectedPokemon.maxHealth }
-            val curHp = actor.pokemonList.sumOf { it.health }
-            Triple(uuid, alive, if (maxHp > 0) curHp.toDouble() / maxHp else 0.0)
-        }.sortedWith(
-            compareByDescending<Triple<UUID, Int, Double>> { it.second }.thenByDescending { it.third }
-        )
-
-        val level = standings.size < 2 ||
-            (standings[0].second == standings[1].second &&
-                kotlin.math.abs(standings[0].third - standings[1].third) < 1e-6)
-
+        // Ranking by alive Pokémon and HP% looks fair, but alive/HP is precisely the metric an
+        // abuser maximises BEFORE he stops playing, so it turned a provoked engine hang into
+        // "I am ahead → I jam the battle → I bank a full ranked win in ~45s" — ten times faster
+        // than waiting out the 15-minute clock, and the mirror image of the exploit we are trying
+        // to close.
+        //
+        // The governing rule: a state the mod cannot attribute must never hand out rating. Here we
+        // reached the point where the engine is hung and nobody owes a choice — we genuinely cannot
+        // tell who caused it, so nobody gains and nobody loses. Deliberate AFK is punished by the
+        // AFK detector and the personal clock, both of which CAN attribute blame.
         val hpRemaining = mutableMapOf<UUID, Int>()
         val faintedCounts = mutableMapOf<UUID, Int>()
         for (actor in battle.actors) {
@@ -471,17 +482,17 @@ object TurnTimerService {
         }
 
         logger.error(
-            "[Watchdog] STALL in battle $battleId (match $matchId) survived $STALL_MAX_NUDGES intentos — " +
-                "resolviendo por vivos/HP: ${standings.joinToString { "${it.first}=${it.second} vivos, ${"%.1f".format(it.third * 100)}% HP" }}" +
-                if (level) " — empate real, sin ELO." else " — gana ${standings[0].first}."
+            "[Watchdog] STALL en battle $battleId (match $matchId) sobrevivio a $STALL_MAX_NUDGES intentos — " +
+                "cerrando como EMPATE sin ELO (el mod no puede atribuir un cuelgue del motor). " +
+                "Estado: ${describeBattle(battle)}"
         )
         clearStall(battleId)
         ServiceLocator.battleCoordinator.endMatch(
             matchId,
             MatchResult(
-                winnerUuids = if (level) emptyList() else listOf(standings[0].first),
-                loserUuids = if (level) emptyList() else listOf(standings[1].first),
-                reason = if (level) EndReason.ADMIN_CANCEL else EndReason.TIMEOUT,
+                winnerUuids = emptyList(),
+                loserUuids = emptyList(),
+                reason = EndReason.ADMIN_CANCEL,
                 faintedCounts = faintedCounts,
                 hpRemaining = hpRemaining
             )
@@ -526,6 +537,91 @@ object TurnTimerService {
         }
     }
 
+    /**
+     * A choice was ACCEPTED for this actor, so they are present and playing: reset the AFK streak.
+     *
+     * Called from BattleActorMixin at the point where `mustChoose` has already flipped to false,
+     * which is the only signal in the codebase that proves the submission was accepted rather than
+     * silently dropped. Note this cannot live inside [cancelTimer]: [startTimer] calls that as its
+     * very first line, so it fires on arming too and would clear the streak every turn.
+     *
+     * The TOTAL and the silence accumulator are deliberately NOT reset — that is what catches the
+     * player who burns one turn and plays the next to keep any streak counter at zero forever.
+     */
+    fun notePlayerActed(battleId: UUID, actorUuid: UUID) {
+        afkStreak.remove("$battleId:$actorUuid")
+    }
+
+    /**
+     * Record that [actor] let a turn expire and the server had to play it for them, and forfeit the
+     * match if they have crossed the AFK thresholds for this format.
+     */
+    private fun noteTurnExpired(battleId: UUID, actor: BattleActor, timeoutSeconds: Int) {
+        try {
+            if (actor !is PlayerBattleActor) return
+            val playerUuid = actor.getPlayerUUIDs().firstOrNull() ?: return
+            val match = ServiceLocator.battleStateManager.getMatchByBattleId(battleId) ?: return
+            val fmt = ServiceLocator.seasonManager?.currentPreset?.getFormat(match.format) ?: return
+
+            val key = "$battleId:$playerUuid"
+            val streak = afkStreak.merge(key, 1, Int::plus) ?: 1
+            val total = afkTotal.merge(key, 1, Int::plus) ?: 1
+            val silence = afkSilence.merge(key, timeoutSeconds, Int::plus) ?: timeoutSeconds
+
+            val crossedCount = streak >= fmt.maxConsecutiveAfkTurns || total >= fmt.maxTotalAfkTurns
+            val crossedSilence = silence >= fmt.afkMinSilenceSeconds
+
+            if (!crossedCount || !crossedSilence) {
+                // Warn before punishing, through vanilla chat rather than the battle GUI: a player
+                // whose Cobblemon UI is broken must still see why they are about to lose.
+                actor.entity?.sendMessage(
+                    Text.literal(
+                        "§c⚠ §fTurno agotado sin elegir §7($streak seguidos, $total en total). " +
+                            "§cSeguir sin jugar te dara la derrota."
+                    ),
+                    false
+                )
+                return
+            }
+
+            logger.warn(
+                "[AFK] $playerUuid pierde el match ${match.id} por inaccion: $streak turnos seguidos, " +
+                    "$total en total, ${silence}s de silencio acumulado (umbrales: " +
+                    "${fmt.maxConsecutiveAfkTurns}/${fmt.maxTotalAfkTurns}/${fmt.afkMinSilenceSeconds}s)."
+            )
+
+            val opponents = (actor.battle?.actors ?: emptyList<BattleActor>())
+                .flatMap { it.getPlayerUUIDs().toList() }
+                .filter { it != playerUuid }
+
+            clearAfk(battleId, playerUuid)
+
+            // Declare it inside the simulator first so Cobblemon runs its own victory teardown.
+            BattleTerminator.forceLoss(battleId, playerUuid)
+
+            // FORFEIT on purpose, not TIMEOUT: EndHandler only counts a FORFEIT as a flee, and the
+            // queue-ban escalation is exactly the deterrent this needs. Losing on your own clock
+            // while actually playing stays a plain TIMEOUT and carries no flee.
+            ServiceLocator.battleCoordinator.endMatch(
+                match.id,
+                MatchResult(
+                    winnerUuids = opponents,
+                    loserUuids = listOf(playerUuid),
+                    reason = EndReason.FORFEIT
+                )
+            )
+        } catch (e: Exception) {
+            logger.error("[AFK] fallo evaluando inaccion en battle $battleId: ${e.message}", e)
+        }
+    }
+
+    private fun clearAfk(battleId: UUID, playerUuid: UUID) {
+        val key = "$battleId:$playerUuid"
+        afkStreak.remove(key)
+        afkTotal.remove(key)
+        afkSilence.remove(key)
+    }
+
     private fun clearStall(battleId: UUID) {
         stallSignature.remove(battleId)
         stallFirstSeen.remove(battleId)
@@ -554,7 +650,7 @@ object TurnTimerService {
         stallNudges.clear()
     }
 
-    private fun onTimeout(battleId: UUID, actor: BattleActor, generation: Long) {
+    private fun onTimeout(battleId: UUID, actor: BattleActor, generation: Long, timeoutSeconds: Int) {
         val server = ServiceLocator.server
         val pendingKey = "$battleId:${actor.uuid}"
         if (server == null) {
@@ -582,6 +678,7 @@ object TurnTimerService {
                 actor.entity?.sendMessage(LangService.getText("turn_timeout_message"), false)
             }
             autoSelectMove(actor)
+            noteTurnExpired(battleId, actor, timeoutSeconds)
             // Stop player timer countdown and add increment (same as cancelTimer path)
             if (PlayerTimerService.isActive(battleId)) {
                 PlayerTimerService.onTurnEnd(battleId, actor.uuid)

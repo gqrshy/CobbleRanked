@@ -250,46 +250,18 @@ object PlayerTimerService {
                 )
             }
 
-            // Decide the outcome. TIME (the ranked default) simply makes the player who ran out of
-            // their budget lose, decisively. HEALTH is a fallback that ranks by alive Pokémon then
-            // HP% and can be a genuine draw — mirroring BattleTimerService.onTimeout so the same
-            // stall/tie exploit cannot resurface when a server configures HEALTH.
-            val winnerUuid: UUID?
-            val loserUuid: UUID?
-            when (config.tieBreakSystem) {
-                com.gashi.cobbleranked.infrastructure.config.model.TieBreakSystem.TIME -> {
-                    winnerUuid = otherPlayer
-                    loserUuid = timedOutPlayer
-                }
-                com.gashi.cobbleranked.infrastructure.config.model.TieBreakSystem.HEALTH -> {
-                    // alive-count first, then HP%, then a true draw within epsilon. Uses
-                    // BattlePokemon.health for both alive test and numerator. Triple = (uuid, alive, hp%).
-                    val standings = config.playerUuids.mapNotNull { uuid ->
-                        val actor = battle.actors.find { it.uuid == uuid } ?: return@mapNotNull null
-                        val alive = actor.pokemonList.count { it.health > 0 }
-                        val maxHp = actor.pokemonList.sumOf { it.effectedPokemon.maxHealth }
-                        val curHp = actor.pokemonList.sumOf { it.health }
-                        Triple(uuid, alive, if (maxHp > 0) curHp.toDouble() / maxHp else 0.0)
-                    }
-                    if (standings.size < 2) {
-                        winnerUuid = otherPlayer
-                        loserUuid = timedOutPlayer
-                    } else {
-                        val sorted = standings.sortedWith(
-                            compareByDescending<Triple<UUID, Int, Double>> { it.second }.thenByDescending { it.third }
-                        )
-                        val top = sorted[0]
-                        val second = sorted[1]
-                        if (top.second == second.second && kotlin.math.abs(top.third - second.third) < 1e-6) {
-                            winnerUuid = null
-                            loserUuid = null
-                        } else {
-                            winnerUuid = top.first
-                            loserUuid = second.first
-                        }
-                    }
-                }
-            }
+            // SHOWDOWN RULE: running out of your own clock LOSES. Always. No tie-break.
+            //
+            // The old HEALTH branch ranked by alive Pokémon and HP% and could even declare the
+            // player who had just burned their clock the WINNER. That inverts the whole point of a
+            // chess clock: it turned the anti-stall timer into a "cash in my lead now" button,
+            // faster than playing the game out. alive/HP is exactly the metric a staller maximises
+            // before he stops playing, so it must never decide a clock expiry.
+            //
+            // TieBreakSystem is kept in the config for compatibility but no longer changes who
+            // loses here.
+            val winnerUuid: UUID? = otherPlayer
+            val loserUuid: UUID? = timedOutPlayer
 
             // Capture actual HP and fainted counts from battle actors
             val hpRemaining = mutableMapOf<UUID, Int>()
@@ -299,6 +271,12 @@ object PlayerTimerService {
                 hpRemaining[uuid] = actor.pokemonList.sumOf { it.health }
                 faintedCounts[uuid] = actor.pokemonList.count { it.health <= 0 }
             }
+
+            // Declare the loss INSIDE the simulator first, so Cobblemon runs its own victory
+            // teardown for the opponent instead of us tearing the battle down behind its back.
+            // The HP snapshot above is taken beforehand on purpose: >forcelose faints nobody, but
+            // the battle may already be closing by the time we look again.
+            BattleTerminator.forceLoss(battleId, timedOutPlayer)
 
             ServiceLocator.battleCoordinator.endMatch(
                 config.matchId,
