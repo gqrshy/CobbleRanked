@@ -370,10 +370,13 @@ class EndHandler(
                     val exitPos = match.arena.exitPos
                     val arenaWorld = ServiceLocator.server?.getWorld(arenaWorldKey)
                     ServiceLocator.server?.execute {
-                        serverPlayer.teleport(
-                            arenaWorld,
-                            exitPos.x, exitPos.y, exitPos.z, setOf(), exitPos.yaw, exitPos.pitch
-                        )
+                        // Guarded: the restriction may not be cleared yet when we send them out.
+                        com.gashi.cobbleranked.feature.restriction.TeleportGuard.allowing(player.uuid) {
+                            serverPlayer.teleport(
+                                arenaWorld,
+                                exitPos.x, exitPos.y, exitPos.z, setOf(), exitPos.yaw, exitPos.pitch
+                            )
+                        }
                     }
                 }
                 // Clear position AFTER successful teleport (or fallback)

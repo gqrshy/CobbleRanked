@@ -79,7 +79,11 @@ object PositionService {
                 .whenComplete { _, _ ->
                     server.execute {
                         try {
-                            player.teleport(world, pos.x, pos.y, pos.z, setOf(), pos.yaw, pos.pitch)
+                            // Restoring a player to where they were before the match is our own
+                            // teleport; the restriction may not be lifted yet when this runs.
+                            com.gashi.cobbleranked.feature.restriction.TeleportGuard.allowing(player.uuid) {
+                                player.teleport(world, pos.x, pos.y, pos.z, setOf(), pos.yaw, pos.pitch)
+                            }
                             CobbleRankedMod.logger.info("[PositionService] Successfully teleported ${player.uuid} to $worldId")
                         } catch (e: Exception) {
                             CobbleRankedMod.logger.error("Failed to teleport player ${player.uuid}: ${e.message}", e)

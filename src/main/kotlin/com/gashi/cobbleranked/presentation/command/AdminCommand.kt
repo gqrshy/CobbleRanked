@@ -668,11 +668,14 @@ object AdminCommand {
             return 0
         }
 
-        player.teleport(
-            player.serverWorld,
-            arena.player1Pos.x, arena.player1Pos.y, arena.player1Pos.z,
-            arena.player1Pos.yaw, arena.player1Pos.pitch
-        )
+        // Guarded so an admin inspecting an arena is not blocked by their own restriction level.
+        com.gashi.cobbleranked.feature.restriction.TeleportGuard.allowing(player.uuid) {
+            player.teleport(
+                player.serverWorld,
+                arena.player1Pos.x, arena.player1Pos.y, arena.player1Pos.z,
+                arena.player1Pos.yaw, arena.player1Pos.pitch
+            )
+        }
 
         source.sendFeedback({ LangService.getText("admin_arena_teleport", "{arena_name}" to arenaName) }, false)
         return Command.SINGLE_SUCCESS

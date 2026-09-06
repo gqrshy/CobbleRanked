@@ -560,10 +560,14 @@ class BattleCoordinator(
         ServiceLocator.server?.execute {
             players.forEachIndexed { index, player ->
                 val pos = if (index % 2 == 0) match.arena.player1Pos else match.arena.player2Pos
-                player.teleport(
-                    arenaWorld,
-                    pos.x, pos.y, pos.z, setOf(), pos.yaw, pos.pitch
-                )
+                // The restriction level is already ARENA by now, so without the guard TeleportMixin
+                // would block our OWN arena entry and no match could ever start.
+                com.gashi.cobbleranked.feature.restriction.TeleportGuard.allowing(player.uuid) {
+                    player.teleport(
+                        arenaWorld,
+                        pos.x, pos.y, pos.z, setOf(), pos.yaw, pos.pitch
+                    )
+                }
             }
         }
 
