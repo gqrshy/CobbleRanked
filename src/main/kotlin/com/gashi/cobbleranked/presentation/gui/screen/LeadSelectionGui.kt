@@ -37,11 +37,14 @@ class LeadSelectionGui(
     private val guiConfig get() = GuiConfigLoader.getLeadSelectionGuiConfig()
     private val timeoutSeconds get() = config.timers.leadSelectionSeconds
     private val leadPokemons = mutableListOf<Pokemon>()
-    private val maxLeads = when (format) {
+    // Clamp to the actual team size: if the incoming team is smaller than the format's lead count
+    // (short team from a misconfig, or selectCount < leadCount), asking for more leads than the team
+    // contains means the Confirm button never enables and only a partial auto-select can proceed.
+    private val maxLeads = (when (format) {
         BattleFormat.SINGLES, BattleFormat.RANDOM_SINGLES -> 1
         BattleFormat.DOUBLES, BattleFormat.RANDOM_DOUBLES -> 2
         BattleFormat.TRIPLES, BattleFormat.RANDOM_TRIPLES -> 3
-    }
+    }).coerceAtMost(selectedPokemon.size).coerceAtLeast(1)
 
     private var isReady = false
     private var remainingSeconds = ServiceLocator.config.battle.timers.leadSelectionSeconds
@@ -275,6 +278,12 @@ class LeadSelectionGui(
         isReady = true
         cancelTimeout()
         activeGuis.remove(player.uuid)
+        // Dismiss the screen so a cancel or a slow next-phase open never leaves the player stuck on
+        // a stale lead-selection screen (allowClose() stops onClosed from re-opening it).
+        allowClose()
+        ServiceLocator.server?.execute {
+            if (!player.isRemoved) player.closeHandledScreen()
+        }
     }
 
     fun open() {

@@ -5,8 +5,8 @@ import com.gashi.cobbleranked.core.repository.RewardRepository
 import com.gashi.shaded.mongodb.client.MongoDatabase
 import com.gashi.shaded.mongodb.client.model.Filters
 import com.gashi.shaded.mongodb.client.model.FindOneAndUpdateOptions
-import com.gashi.shaded.mongodb.client.model.ReplaceOptions
 import com.gashi.shaded.mongodb.client.model.ReturnDocument
+import com.gashi.shaded.mongodb.client.model.UpdateOptions
 import com.gashi.shaded.mongodb.client.model.Updates
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -16,6 +16,20 @@ import java.util.UUID
 class MongoRewardRepository(private val database: MongoDatabase) : RewardRepository {
 
     private val collection get() = database.getCollection("pending_rewards")
+
+    override suspend fun findSeasonRewardIds(uuid: UUID, formatName: String, seasonName: String): List<String> = withContext(Dispatchers.IO) {
+        val prefix = "season_${formatName}_"
+        collection.find(
+            Filters.and(
+                Filters.eq("uuid", uuid.toString()),
+                Filters.eq("season_name", seasonName),
+                Filters.eq("reward_type", "season")
+            )
+        ).map { it.getString("id") }
+            .toList()
+            .filterNotNull()
+            .filter { it.startsWith(prefix) }
+    }
 
     override suspend fun findPendingRewards(uuid: UUID): List<PendingReward> = withContext(Dispatchers.IO) {
         collection.find(
@@ -27,19 +41,23 @@ class MongoRewardRepository(private val database: MongoDatabase) : RewardReposit
     }
 
     override suspend fun addPendingReward(reward: PendingReward): Boolean = withContext(Dispatchers.IO) {
-        val doc = Document()
-            .append("id", reward.id)
-            .append("uuid", reward.uuid.toString())
-            .append("season_name", reward.seasonName)
-            .append("reward_type", reward.rewardType)
-            .append("commands", reward.commands)
-            .append("claimed", reward.claimed)
-            .append("created_at", reward.createdAt)
-
-        val result = collection.replaceOne(
+        // CRITICAL: `claimed` uses $setOnInsert so it is written ONLY when inserting a new doc.
+        // On an existing doc (re-queue from a second distribution run / redistribute / carryover)
+        // the command list is refreshed but the `claimed` flag is left untouched — an already
+        // claimed reward must NOT be re-armed for a second claim. Mirrors the SQL upsertPreserving.
+        val result = collection.updateOne(
             Filters.eq("id", reward.id),
-            doc,
-            ReplaceOptions().upsert(true)
+            Updates.combine(
+                Updates.set("uuid", reward.uuid.toString()),
+                Updates.set("season_name", reward.seasonName),
+                Updates.set("reward_type", reward.rewardType),
+                Updates.set("commands", reward.commands),
+                // created_at + claimed use $setOnInsert so a re-queue never resets the expiry clock
+                // nor un-claims an already-claimed reward.
+                Updates.setOnInsert("created_at", reward.createdAt),
+                Updates.setOnInsert("claimed", reward.claimed)
+            ),
+            UpdateOptions().upsert(true)
         )
         result.wasAcknowledged()
     }

@@ -1,0 +1,146 @@
+package com.gashi.cobbleranked.integration.cobblemon
+
+import com.cobblemon.mod.common.battles.BattleFormat
+import com.cobblemon.mod.common.pokemon.Pokemon
+import com.gashi.cobbleranked.infrastructure.config.model.FormatConfig
+import net.minecraft.registry.Registries
+import org.slf4j.LoggerFactory
+
+/**
+ * Aplica los baneos de formas (Mega / Z / Dynamax / Gigantamax / Tera) de la config de ranked.
+ *
+ * POR QUE EXISTE
+ * --------------
+ * El baneo que habia solo miraba `pokemon.heldItem()` en el TeamValidator, y eso no puede funcionar:
+ *  - Los accesorios de GenesisForms (Mega Ring, Tera Orb, Dynamax Band...) viven en el INVENTARIO del
+ *    jugador, no equipados en el Pokemon, asi que el validador no los ve nunca.
+ *  - Terastalizacion y Dynamax NO requieren objeto equipado: basta la Tera Orb en la mochila.
+ *  - Cobblemon no valida el `gimmickID` en ningun punto del servidor, asi que cualquier bloqueo que
+ *    viva en la UI (sanitize/blockGimmick/key items) es cosmetico, no enforcement.
+ *
+ * Por eso el bloqueo se hace en los dos unicos sitios que son AUTORITATIVOS para el simulador:
+ *  (A) [applyClauses]  -> clauses nativas de Showdown en el formato del combate.
+ *  (B) [sanitizeClone] -> saneado del CLON del Pokemon, antes de que exista la batalla.
+ *
+ * ALCANCE: solo combates de CobbleRanked. Se invoca desde [CobblemonBattleAdapter.startBattle], que es
+ * el unico call site de BattleBuilder del repo. Un salvaje, un PvE o un /battle normal ni pasan por
+ * aqui: siguen usando los singletons de BattleFormat intactos.
+ */
+object GimmickSanitizer {
+
+    private val logger = LoggerFactory.getLogger("CobbleRanked-GimmickSanitizer")
+
+    private val MEGA_DEVICES = setOf("key_stone", "mega_ring", "mega_bracelet", "mega_cuff", "mega_charm")
+    private val Z_DEVICES = setOf("z_ring", "z_power_ring", "sparkling_stone")
+
+    /**
+     * (A) Devuelve el formato a usar en ESTE combate, con las clauses de Showdown que correspondan.
+     *
+     * ⛔⛔ AVISO CRITICO — NO CAMBIAR A `.ruleSet.add(...)` ⛔⛔
+     * `BattleFormat.GEN_9_SINGLES/DOUBLES/TRIPLES` son SINGLETONS ESTATICOS compartidos por TODO el
+     * servidor, y su `ruleSet` es un `var` construido con `mutableSetOf(...)`. Mutarlo en sitio
+     * contaminaria PERMANENTEMENTE todos los combates del servidor — salvajes, PvE y los de otros
+     * mods — hasta reiniciar. `Set + String` en Kotlin crea un LinkedHashSet NUEVO, y `copy()` deja el
+     * original intacto: por eso esta funcion SIEMPRE devuelve una copia y nunca toca el recibido.
+     *
+     * Las clauses son autoritativas a nivel simulador:
+     *  - "Dynamax Clause": su onBegin pone `side.dynamaxUsed = true` en ambos bandos, asi que el
+     *    `|request|` nunca lleva `canDynamax` ni `maxMoves`. Una eleccion "move N max" forjada por un
+     *    cliente modificado la rechaza el propio Showdown. Sin Dynamax tampoco hay Gigantamax: el
+     *    G-Max move solo se resuelve dentro de getMaxMove, alcanzable solo por el volatil `dynamax`.
+     *  - "Terastal Clause": su onBegin recorre getAllPokemon() y pone `canTerastallize = null`
+     *    (tambien el banquillo), y ese null sobrevive todo el combate.
+     *
+     * ⛔ NO añadir "Mega Rayquaza Clause": su onBegin llama `canTerastallize(pokemon)` para Rayquaza y
+     *    GenesisForms reescribio esa funcion para devolver teraType incondicionalmente -> le DEVUELVE
+     *    la Tera a Rayquaza. Justo lo contrario de lo que queremos.
+     * ⛔ NO añadir "Z-Move Clause": es ValidatorRule (su logica vive en onValidateSet) y Cobblemon
+     *    nunca ejecuta el TeamValidator de Showdown. No haria nada. Los cristales Z se quitan en (B).
+     */
+    fun applyClauses(base: BattleFormat, config: FormatConfig?): BattleFormat {
+        if (config == null) return base
+
+        val extraRules = buildSet {
+            if (!config.dynamax) add("Dynamax Clause")
+            if (!config.terastallize) add("Terastal Clause")
+        }
+        if (extraRules.isEmpty()) return base
+
+        // copy() + (Set + Set): ambos crean colecciones nuevas. El singleton NO se toca.
+        val copy = base.copy(ruleSet = base.ruleSet + extraRules)
+        logger.info("[Gimmick] Formato '${base.battleType.name}' con clauses ranked: $extraRules (copia local, singleton intacto)")
+        return copy
+    }
+
+    /**
+     * (B) Sanea el CLON de un Pokemon antes de que entre al combate.
+     *
+     * Cierra lo que las clauses no pueden: la Mega (que se deriva del objeto equipado) y las formas
+     * persistentes que GenesisForms aplica FUERA de combate (gmaxFactor por Max Soup, features de tera).
+     * Opera SIEMPRE sobre el clon, nunca sobre la party real del jugador.
+     *
+     * @return breve descripcion de lo saneado, o null si no se toco nada (para log).
+     */
+    fun sanitizeClone(clone: Pokemon, config: FormatConfig?): String? {
+        if (config == null) return null
+        val changes = mutableListOf<String>()
+
+        try {
+            // ── Mega ──────────────────────────────────────────────────────────────────────
+            // El simulador deriva `canMegaEvo` del objeto equipado: sin megapiedra no hay gimmick ni
+            // para un cliente parcheado. Ademas removeHeldItem() dispara HELD_ITEM_POST ->
+            // revertFormByItem -> revertMega, asi que un clon que ya venia mega-evolucionado se
+            // revierte solo.
+            if (!config.megaEvolution && isMegaItem(clone)) {
+                clone.removeHeldItem()
+                changes += "megapiedra"
+            }
+
+            // ── Cristales Z / Ultra Burst ─────────────────────────────────────────────────
+            if (!config.zMoves && isZItem(clone)) {
+                clone.removeHeldItem()
+                changes += "cristal-Z"
+            }
+
+            // ── Gigantamax ────────────────────────────────────────────────────────────────
+            // gmaxFactor es persistente y se aplica FUERA de combate con Max Soup. Y ojo: en la fase
+            // QUEUE de restrictions.yaml `blockItemUse` esta a false, asi que hoy se puede usar la
+            // sopa mientras esperas en cola y entrar con la Gigantamax ya habilitada.
+            if (!config.dynamax && clone.gmaxFactor) {
+                clone.gmaxFactor = false
+                changes += "gmaxFactor"
+            }
+        } catch (e: Exception) {
+            // Nunca dejar que un fallo del sanitizer tumbe el slot: el catch del partyAccessor
+            // SALTARIA el Pokemon entero y el jugador entraria con un miembro menos.
+            logger.error("[Gimmick] Fallo saneando ${clone.species.name}: ${e.message}", e)
+            return null
+        }
+
+        return if (changes.isEmpty()) null else changes.joinToString(", ")
+    }
+
+    /** Megapiedras (`*ite`, `*ite-x/y/z`) y dispositivos mega. Excluye "meteorite" (falso positivo). */
+    private fun isMegaItem(pokemon: Pokemon): Boolean {
+        val name = heldItemName(pokemon) ?: return false
+        val isStone = name != "meteorite" &&
+            (name.endsWith("ite") || name.endsWith("ite-x") || name.endsWith("ite-y") || name.endsWith("ite-z"))
+        return isStone || name in MEGA_DEVICES
+    }
+
+    /** Cristales Z: terminan en "ium-z" (incluido ultranecrozium-z) o son dispositivos Z. */
+    private fun isZItem(pokemon: Pokemon): Boolean {
+        val name = heldItemName(pokemon) ?: return false
+        return name.endsWith("ium-z") || name in Z_DEVICES
+    }
+
+    /**
+     * Nombre normalizado del objeto equipado (sin namespace, guiones bajos -> guiones, minusculas),
+     * o null si no lleva nada. Mismo criterio que TeamValidator para que ambos coincidan.
+     */
+    private fun heldItemName(pokemon: Pokemon): String? {
+        val stack = pokemon.heldItem()
+        if (stack.isEmpty) return null
+        return Registries.ITEM.getId(stack.item).path.lowercase().replace('_', '-')
+    }
+}

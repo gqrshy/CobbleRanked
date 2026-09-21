@@ -15,5 +15,6 @@ data class AppConfig(
     val restrictions: RestrictionConfig = RestrictionConfig(),
     val music: MusicSystemConfig = MusicSystemConfig(),
     val api: ApiConfig = ApiConfig(),
-    val sounds: SoundConfig = SoundConfig()
+    val sounds: SoundConfig = SoundConfig(),
+    val cosmetics: CosmeticsConfig = CosmeticsConfig()
 )

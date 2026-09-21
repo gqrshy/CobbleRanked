@@ -120,31 +120,33 @@ class SeasonManager(
                         // Treat like a normal season transition - archive and distribute rewards first
                         logger.info("Ending mismatched season '${season.name}' and starting '${activeScheduled.name}'")
 
-                        // 1. Archive leaderboards for old season
-                        if (config.archive.enabled) {
-                            val leaderboards = mutableMapOf<BattleFormat, List<FormatStats>>()
-                            for (format in BattleFormat.entries.filter { !it.isRandomBattle }) {
-                                val limit = if (config.archive.keepAllPlayers) Int.MAX_VALUE else config.archive.topPlayersCount
-                                leaderboards[format] = formatStatsRepo.findTopByFormat(format, season.name, limit)
+                        // Single-runner guard (shared DB CAS): only one instance distributes.
+                        if (seasonRepo.markEndedIfActiveByName(season.name)) {
+                            // 1. Archive leaderboards for old season
+                            if (config.archive.enabled) {
+                                val leaderboards = mutableMapOf<BattleFormat, List<FormatStats>>()
+                                for (format in BattleFormat.entries.filter { !it.isRandomBattle }) {
+                                    val limit = if (config.archive.keepAllPlayers) Int.MAX_VALUE else config.archive.topPlayersCount
+                                    leaderboards[format] = formatStatsRepo.findTopByFormat(format, season.name, limit)
+                                }
+                                archive.archiveSeason(season, leaderboards, config.archive)
                             }
-                            archive.archiveSeason(season, leaderboards, config.archive)
-                        }
 
-                        // 2. Distribute rewards for old season
-                        try {
-                            distributeSeasonRewardsQuietly(season.name)
-                        } catch (e: Exception) {
-                            logger.error("Failed to distribute rewards for mismatched season ${season.name}", e)
-                        }
+                            // 2. Distribute rewards for old season
+                            try {
+                                distributeSeasonRewardsQuietly(season.name)
+                            } catch (e: Exception) {
+                                logger.error("Failed to distribute rewards for mismatched season ${season.name}", e)
+                            }
 
-                        // 3. Mark old season as ended
-                        seasonRepo.markEnded(season.id)
+                            // 3. Broadcast to lobby servers via Redis
+                            broadcastSeasonRotation(season.name, activeScheduled.name)
+                        } else {
+                            logger.info("Mismatched season '${season.name}' end already handled by another instance — skipping distribution")
+                        }
                         lastEndedSeasonName = season.name
 
-                        // 4. Broadcast to lobby servers via Redis
-                        broadcastSeasonRotation(season.name, activeScheduled.name)
-
-                        // 5. Start new season
+                        // 4. Start new season
                         startSeason(activeScheduled)
                         return
                     }
@@ -286,15 +288,24 @@ class SeasonManager(
     private suspend fun startSeason(scheduled: ScheduledSeason) {
         logger.info("Starting season: ${scheduled.name}")
 
-        val season = Season(
-            id = 0,
-            name = scheduled.name,
-            startDate = scheduled.getStartDate(),
-            endDate = scheduled.getEndDate(),
-            isActive = true
-        )
-        val id = seasonRepo.create(season)
-        currentSeason = season.copy(id = id)
+        // Adopt an already-active season with this name if another instance (sharing the DB) created
+        // it first, instead of inserting a duplicate season row. Reduces duplicate-season rows when
+        // multiple ranked instances rotate at the same time against one MySQL.
+        val existing = seasonRepo.findCurrent()
+        val season: Season = if (existing != null && existing.isActive && existing.name == scheduled.name) {
+            logger.info("Adopting existing active season '${scheduled.name}' (id=${existing.id}) created by another instance")
+            existing
+        } else {
+            val created = Season(
+                id = 0,
+                name = scheduled.name,
+                startDate = scheduled.getStartDate(),
+                endDate = scheduled.getEndDate(),
+                isActive = true
+            )
+            created.copy(id = seasonRepo.create(created))
+        }
+        currentSeason = season
         currentScheduledSeason = scheduled
         currentPreset = PresetLoader.load(scheduled.preset)
 
@@ -351,25 +362,32 @@ class SeasonManager(
 
         logger.info("Transitioning from season '${oldSeason.name}' to '${newScheduled.name}'")
 
-        // 1. Archive leaderboards for old season
-        if (config.archive.enabled) {
-            val leaderboards = mutableMapOf<BattleFormat, List<FormatStats>>()
-            for (format in BattleFormat.entries.filter { !it.isRandomBattle }) {
-                val limit = if (config.archive.keepAllPlayers) Int.MAX_VALUE else config.archive.topPlayersCount
-                leaderboards[format] = formatStatsRepo.findTopByFormat(format, oldSeason.name, limit)
+        // Single-runner guard (shared DB CAS): only the instance that flips the old season inactive
+        // archives + distributes its rewards. Others skip straight to adopting the new season.
+        val isEnder = seasonRepo.markEndedIfActiveByName(oldSeason.name)
+        if (isEnder) {
+            // 1. Archive leaderboards for old season
+            if (config.archive.enabled) {
+                val leaderboards = mutableMapOf<BattleFormat, List<FormatStats>>()
+                for (format in BattleFormat.entries.filter { !it.isRandomBattle }) {
+                    val limit = if (config.archive.keepAllPlayers) Int.MAX_VALUE else config.archive.topPlayersCount
+                    leaderboards[format] = formatStatsRepo.findTopByFormat(format, oldSeason.name, limit)
+                }
+                archive.archiveSeason(oldSeason, leaderboards, config.archive)
             }
-            archive.archiveSeason(oldSeason, leaderboards, config.archive)
-        }
 
-        // 2. Distribute rewards for old season
-        try {
-            distributeSeasonRewardsQuietly(oldSeason.name)
-        } catch (e: Exception) {
-            logger.error("Failed to distribute rewards for season ${oldSeason.name}", e)
-        }
+            // 2. Distribute rewards for old season
+            try {
+                distributeSeasonRewardsQuietly(oldSeason.name)
+            } catch (e: Exception) {
+                logger.error("Failed to distribute rewards for season ${oldSeason.name}", e)
+            }
 
-        // 3. Mark old season as ended
-        seasonRepo.markEnded(oldSeason.id)
+            // 3. Broadcast to lobby servers via Redis
+            broadcastSeasonRotation(oldSeason.name, newScheduled.name)
+        } else {
+            logger.info("Transition end of '${oldSeason.name}' already handled by another instance — skipping distribution")
+        }
 
         // 4. Track for stats carryover
         lastEndedSeasonName = oldSeason.name
@@ -377,14 +395,25 @@ class SeasonManager(
         // 5. Clear leaderboard cache
         LeaderboardCache.clear()
 
-        // 6. Broadcast to lobby servers via Redis
-        broadcastSeasonRotation(oldSeason.name, newScheduled.name)
-
-        // 7. Start new season (stats carryover happens here)
+        // 6. Start new season (stats carryover happens here)
         startSeason(newScheduled)
 
-        // 8. Notify players about the transition
+        // 7. Notify players about the transition
         notifySeasonTransition(oldSeason.name, newScheduled.name)
+    }
+
+    /**
+     * Number of top players per format that season-end rewards must cover. Derived from the highest
+     * configured season-reward rank (NOT the archive top-N), so shrinking archive size can never
+     * silently stop paying ranks that still have rewards defined. Falls back to the archive limit
+     * only when no season rewards are configured at all.
+     */
+    private fun rewardRankLimit(): Int {
+        val maxRewardRank = ServiceLocator.config.rewards.seasonRewards.values
+            .flatten()
+            .maxOfOrNull { it.getMaxRank() }
+        return maxRewardRank
+            ?: if (config.archive.keepAllPlayers) Int.MAX_VALUE else config.archive.topPlayersCount
     }
 
     /**
@@ -395,21 +424,30 @@ class SeasonManager(
 
         var successCount = 0
         var failCount = 0
-        val rewardLimit = if (config.archive.keepAllPlayers) Int.MAX_VALUE else config.archive.topPlayersCount
+        val rewardLimit = rewardRankLimit()
         for (format in BattleFormat.entries.filter { !it.isRandomBattle }) {
-            val topPlayers = formatStatsRepo.findTopByFormat(format, seasonName, rewardLimit)
-            topPlayers.forEachIndexed { index, stats ->
-                val rank = index + 1
-                try {
-                    rewardManager.addSeasonReward(stats.uuid, format, rank, seasonName)
-                    successCount++
-                } catch (e: Exception) {
-                    failCount++
-                    logger.error("Failed to add season reward for ${stats.uuid} (format=$format, rank=$rank): ${e.message}")
+            try {
+                val topPlayers = formatStatsRepo.findTopByFormat(format, seasonName, rewardLimit)
+                topPlayers.forEachIndexed { index, stats ->
+                    val rank = index + 1
+                    try {
+                        rewardManager.addSeasonReward(stats.uuid, format, rank, seasonName)
+                        successCount++
+                    } catch (e: Exception) {
+                        failCount++
+                        logger.error("Failed to add season reward for ${stats.uuid} (format=$format, rank=$rank): ${e.message}")
+                    }
                 }
+            } catch (e: Exception) {
+                failCount++
+                logger.error("Failed to load/distribute format $format for season $seasonName — skipping this format", e)
             }
         }
-        logger.info("Distributed season rewards for season $seasonName ($successCount success, $failCount failed)")
+        if (failCount > 0) {
+            logger.warn("Distributed season rewards for season $seasonName ($successCount success, $failCount FAILED). Run '/rankedadmin season redistribute $seasonName' to retry.")
+        } else {
+            logger.info("Distributed season rewards for season $seasonName ($successCount success, 0 failed)")
+        }
     }
 
     private fun notifySeasonTransition(oldName: String, newName: String) {
@@ -522,36 +560,49 @@ class SeasonManager(
 
         logger.info("Ending season: ${season.name}")
 
-        // 1. Archive leaderboards
-        if (config.archive.enabled) {
-            val leaderboards = mutableMapOf<BattleFormat, List<FormatStats>>()
-            for (format in BattleFormat.entries.filter { !it.isRandomBattle }) {
-                val limit = if (config.archive.keepAllPlayers) Int.MAX_VALUE else config.archive.topPlayersCount
-                leaderboards[format] = formatStatsRepo.findTopByFormat(format, season.name, limit)
+        // Single-runner guard via the shared DB (no Redis required): only ONE instance flips
+        // is_active TRUE->FALSE and therefore archives + distributes the season's rewards. Other
+        // instances sharing the same database skip the (otherwise duplicated) distribution and just
+        // move their own local state to off-season. This is what makes season-end safe when N ranked
+        // instances point at one MySQL without a designated battle server.
+        val isEnder = seasonRepo.markEndedIfActiveByName(season.name)
+        if (isEnder) {
+            // 1. Archive leaderboards
+            if (config.archive.enabled) {
+                val leaderboards = mutableMapOf<BattleFormat, List<FormatStats>>()
+                for (format in BattleFormat.entries.filter { !it.isRandomBattle }) {
+                    val limit = if (config.archive.keepAllPlayers) Int.MAX_VALUE else config.archive.topPlayersCount
+                    leaderboards[format] = formatStatsRepo.findTopByFormat(format, season.name, limit)
+                }
+                archive.archiveSeason(season, leaderboards, config.archive)
             }
-            archive.archiveSeason(season, leaderboards, config.archive)
+
+            // 2. Distribute rewards synchronously (prevents data loss on server shutdown)
+            try {
+                distributeSeasonRewards(season.name)
+            } catch (e: Exception) {
+                logger.error("Failed to distribute rewards for season ${season.name}", e)
+            }
+
+            // Settled: stop any later boot's reconciliation from recomputing this season's ranks
+            // (which is how a rank drift across a bracket boundary handed out a second prize).
+            try {
+                seasonRepo.markRewardsDistributed(season.name)
+            } catch (e: Exception) {
+                logger.warn("Could not mark rewards_distributed for ${season.name}: ${e.message}")
+            }
+
+            // 3. Broadcast to lobby servers via Redis (no-op when cross-server disabled)
+            broadcastSeasonRotation(season.name, null)
+            logger.info("This instance distributed season-end rewards for ${season.name}")
+        } else {
+            logger.info("Season ${season.name} end already claimed by another instance — skipping archive/distribution")
         }
 
-        // 2. Distribute rewards synchronously (prevents data loss on server shutdown)
-        try {
-            distributeSeasonRewards(season.name)
-        } catch (e: Exception) {
-            logger.error("Failed to distribute rewards for season ${season.name}", e)
-        }
-
-        // 3. Mark season as ended
-        seasonRepo.markEnded(season.id)
-
-        // 4. Track for stats carryover when next season starts
+        // Every instance: track carryover, clear cache, notify its own online players, go off-season.
         lastEndedSeasonName = season.name
-
-        // 5. Clear leaderboard cache for clean transition
         LeaderboardCache.clear()
-
-        // 6. Broadcast to lobby servers via Redis
-        broadcastSeasonRotation(season.name, null)
-
-        // 7. Enter off-season
+        notifyOnlinePlayersSeasonEnd()
         state = SeasonState.OFF_SEASON
         currentSeason = null
         currentScheduledSeason = null
@@ -567,18 +618,23 @@ class SeasonManager(
         if (rewardManager == null) return 0 to 0
         var success = 0
         var fail = 0
-        val rewardLimit = if (config.archive.keepAllPlayers) Int.MAX_VALUE else config.archive.topPlayersCount
+        val rewardLimit = rewardRankLimit()
         for (format in BattleFormat.entries.filter { !it.isRandomBattle }) {
-            val topPlayers = formatStatsRepo.findTopByFormat(format, seasonName, rewardLimit)
-            topPlayers.forEachIndexed { index, stats ->
-                val rank = index + 1
-                try {
-                    rewardManager!!.addSeasonReward(stats.uuid, format, rank, seasonName)
-                    success++
-                } catch (e: Exception) {
-                    fail++
-                    logger.error("Redistribute: Failed to add season reward for ${stats.uuid} (format=$format, rank=$rank): ${e.message}")
+            try {
+                val topPlayers = formatStatsRepo.findTopByFormat(format, seasonName, rewardLimit)
+                topPlayers.forEachIndexed { index, stats ->
+                    val rank = index + 1
+                    try {
+                        rewardManager!!.addSeasonReward(stats.uuid, format, rank, seasonName)
+                        success++
+                    } catch (e: Exception) {
+                        fail++
+                        logger.error("Redistribute: Failed to add season reward for ${stats.uuid} (format=$format, rank=$rank): ${e.message}")
+                    }
                 }
+            } catch (e: Exception) {
+                fail++
+                logger.error("Redistribute: Failed to load/distribute format $format for season $seasonName — skipping this format", e)
             }
         }
         logger.info("Redistribute season $seasonName complete ($success success, $fail failed)")
@@ -594,7 +650,8 @@ class SeasonManager(
         var totalEligible = 0
         var queued = 0
         var claimed = 0
-        val rewardLimit = if (config.archive.keepAllPlayers) Int.MAX_VALUE else config.archive.topPlayersCount
+        // Same reward-derived limit as distribution so `/season verify` counts the exact eligible set.
+        val rewardLimit = rewardRankLimit()
         for (format in BattleFormat.entries.filter { !it.isRandomBattle }) {
             val topPlayers = formatStatsRepo.findTopByFormat(format, seasonName, rewardLimit)
             topPlayers.forEachIndexed { index, stats ->
@@ -615,29 +672,81 @@ class SeasonManager(
         return Triple(totalEligible, queued, claimed)
     }
 
+    /**
+     * Startup self-heal for the crash-during-distribution case. If the most-recently-ended season
+     * has fewer queued+claimed reward rows than eligible players (because the distributing instance
+     * was killed part-way, or a transient DB error skipped a format), re-run distribution ONCE.
+     * Safe to call on every boot: addSeasonReward is idempotent (wasDelivered dedupe +
+     * upsert-preserving-claimed), so already-delivered rewards are never touched or duplicated.
+     */
+    suspend fun reconcileLastEndedSeasonRewards() {
+        if (rewardManager == null) return
+        val lastEnded = try {
+            seasonRepo.findLastEnded() ?: return
+        } catch (e: Exception) {
+            logger.warn("[Reconcile] Could not query last-ended season: ${e.message}")
+            return
+        }
+
+        // Once a season's rewards are marked distributed, NEVER recompute them again. findLastEnded
+        // is sticky (it keeps returning the same season until a newer one ends), so without this the
+        // reconciliation re-derived ranks from a LIVE leaderboard on every single boot — and any
+        // rank drift across a bracket boundary minted a second prize.
+        try {
+            if (seasonRepo.areRewardsDistributed(lastEnded.name)) {
+                logger.info("[Reconcile] Season '${lastEnded.name}' already marked as distributed — nothing to do")
+                return
+            }
+        } catch (e: Exception) {
+            logger.warn("[Reconcile] Could not read rewards_distributed for '${lastEnded.name}', skipping reconcile to stay safe: ${e.message}")
+            return
+        }
+        try {
+            val (eligible, queued, claimed) = countDeliveredSeasonRewards(lastEnded.name)
+            val missing = eligible - queued - claimed
+            if (missing > 0) {
+                logger.warn("[Reconcile] Season '${lastEnded.name}': $missing reward row(s) missing after restart (eligible=$eligible, queued=$queued, claimed=$claimed) — auto-redistributing")
+                val (success, fail) = redistributeSeasonRewards(lastEnded.name)
+                logger.info("[Reconcile] Season '${lastEnded.name}': re-queued $success, $fail failed")
+            } else {
+                logger.info("[Reconcile] Season '${lastEnded.name}' reward delivery is complete (eligible=$eligible, queued=$queued, claimed=$claimed)")
+            }
+            // Either way this season is settled — never recompute it again on a later boot.
+            seasonRepo.markRewardsDistributed(lastEnded.name)
+        } catch (e: Exception) {
+            logger.error("[Reconcile] Failed to reconcile rewards for season '${lastEnded.name}'", e)
+        }
+    }
+
     private suspend fun distributeSeasonRewards(seasonName: String) {
         if (rewardManager == null) return
 
         var successCount = 0
         var failCount = 0
-        val rewardLimit = if (config.archive.keepAllPlayers) Int.MAX_VALUE else config.archive.topPlayersCount
+        val rewardLimit = rewardRankLimit()
         for (format in BattleFormat.entries.filter { !it.isRandomBattle }) {
-            val topPlayers = formatStatsRepo.findTopByFormat(format, seasonName, rewardLimit)
-            topPlayers.forEachIndexed { index, stats ->
-                val rank = index + 1
-                try {
-                    rewardManager.addSeasonReward(stats.uuid, format, rank, seasonName)
-                    successCount++
-                } catch (e: Exception) {
-                    failCount++
-                    logger.error("Failed to add season reward for ${stats.uuid} (format=$format, rank=$rank): ${e.message}")
+            try {
+                val topPlayers = formatStatsRepo.findTopByFormat(format, seasonName, rewardLimit)
+                topPlayers.forEachIndexed { index, stats ->
+                    val rank = index + 1
+                    try {
+                        rewardManager.addSeasonReward(stats.uuid, format, rank, seasonName)
+                        successCount++
+                    } catch (e: Exception) {
+                        failCount++
+                        logger.error("Failed to add season reward for ${stats.uuid} (format=$format, rank=$rank): ${e.message}")
+                    }
                 }
+            } catch (e: Exception) {
+                failCount++
+                logger.error("Failed to load/distribute format $format for season $seasonName — skipping this format", e)
             }
         }
-        logger.info("Distributed season rewards for season $seasonName ($successCount success, $failCount failed)")
-
-        // Notify online players about season end and pending rewards
-        notifyOnlinePlayersSeasonEnd()
+        if (failCount > 0) {
+            logger.warn("Distributed season rewards for season $seasonName ($successCount success, $failCount FAILED). Run '/rankedadmin season redistribute $seasonName' to retry.")
+        } else {
+            logger.info("Distributed season rewards for season $seasonName ($successCount success, 0 failed)")
+        }
     }
 
     private fun notifyOnlinePlayersSeasonEnd() {

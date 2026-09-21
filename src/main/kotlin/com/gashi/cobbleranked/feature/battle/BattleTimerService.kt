@@ -160,18 +160,22 @@ object BattleTimerService {
                 it.sendMessage(LangService.getText("battle_timeout_message"), false)
             }
 
-            // Determine winner by total remaining HP percentage
-            val hpPercentages = playerUuids.mapNotNull { uuid ->
-                val actor = battle.actors.find { it.uuid == uuid }
-                if (actor == null) return@mapNotNull null
+            // Determine winner by (1) Pokémon still ALIVE, then (2) total remaining HP%.
+            // Ranking alive-count FIRST is what the tie-break is meant to do: a player who is ahead on
+            // Pokémon remaining must NOT lose to a raw HP% snapshot (e.g. 3 full mons should beat 6
+            // mons at 45%). Uses BattlePokemon.health for both the alive test and the HP numerator so
+            // alive-status and the ratio stay consistent. Triple = (uuid, aliveCount, hpPercent).
+            val standings = playerUuids.mapNotNull { uuid ->
+                val actor = battle.actors.find { it.uuid == uuid } ?: return@mapNotNull null
+                val alive = actor.pokemonList.count { it.health > 0 }
                 val totalMaxHp = actor.pokemonList.sumOf { it.effectedPokemon.maxHealth }
-                val totalCurrentHp = actor.pokemonList.sumOf { it.effectedPokemon.currentHealth }
-                uuid to if (totalMaxHp > 0) totalCurrentHp.toDouble() / totalMaxHp else 0.0
+                val totalCurrentHp = actor.pokemonList.sumOf { it.health }
+                Triple(uuid, alive, if (totalMaxHp > 0) totalCurrentHp.toDouble() / totalMaxHp else 0.0)
             }
 
-            if (hpPercentages.size < 2) {
+            if (standings.size < 2) {
                 // Can't determine winner - treat as draw/admin cancel
-                CobbleRankedMod.logger.warn("[BattleTimer] Cannot determine winner by HP for battle $battleId, cancelling")
+                CobbleRankedMod.logger.warn("[BattleTimer] Cannot determine winner for battle $battleId, cancelling")
                 ServiceLocator.battleCoordinator.endMatch(
                     matchId,
                     MatchResult(
@@ -183,11 +187,33 @@ object BattleTimerService {
                 return@execute
             }
 
-            val sorted = hpPercentages.sortedByDescending { it.second }
-            val winnerUuid = sorted[0].first
-            val loserUuid = sorted[1].first
+            val sorted = standings.sortedWith(
+                compareByDescending<Triple<UUID, Int, Double>> { it.second }.thenByDescending { it.third }
+            )
+            val top = sorted[0]
+            val second = sorted[1]
 
-            CobbleRankedMod.logger.info("[BattleTimer] Battle $battleId timed out. Winner by HP: $winnerUuid")
+            // Genuine draw: identical alive-count AND HP% within epsilon (e.g. a mutual full-HP stall).
+            // Without this, Kotlin's stable sort silently handed the "win" to whoever was first in
+            // playerUuids order (= match-creation order), applying ELO on a true tie. Empty winner/loser
+            // lists route through EndHandler.handleDraw (no ELO change).
+            if (top.second == second.second && kotlin.math.abs(top.third - second.third) < 1e-6) {
+                CobbleRankedMod.logger.info("[BattleTimer] Battle $battleId timed out TIED (alive=${top.second}, hp%=${top.third}) — declaring draw (no ELO)")
+                ServiceLocator.battleCoordinator.endMatch(
+                    matchId,
+                    MatchResult(
+                        winnerUuids = emptyList(),
+                        loserUuids = emptyList(),
+                        reason = EndReason.TIMEOUT
+                    )
+                )
+                return@execute
+            }
+
+            val winnerUuid = top.first
+            val loserUuid = second.first
+
+            CobbleRankedMod.logger.info("[BattleTimer] Battle $battleId timed out. Winner=$winnerUuid (alive=${top.second} hp%=${top.third}) over loser=$loserUuid (alive=${second.second} hp%=${second.third})")
 
             // Capture actual HP and fainted counts from battle actors
             val hpRemaining = mutableMapOf<UUID, Int>()

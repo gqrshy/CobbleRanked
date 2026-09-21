@@ -43,6 +43,10 @@ class MongoDatabase(private val config: MongoDbConfig) : Database {
         MongoUsageStatsRepository(database!!)
     }
 
+    override val cosmeticRepository: com.gashi.cobbleranked.core.repository.CosmeticRepository by lazy {
+        com.gashi.cobbleranked.infrastructure.database.mongo.repository.MongoCosmeticRepository(database!!)
+    }
+
     override suspend fun initialize() {
         try {
             val mongoClient = MongoClients.create(config.connectionString)

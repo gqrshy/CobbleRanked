@@ -279,9 +279,13 @@ object GuiConfigLoader {
                 blacklist = parseButton(buttonsJson?.getObject("blacklist"),
                     GuiButtonConfig(slot = 37, material = "BARRIER", displayname = "ranked_gui_blacklist_button")),
                 leaderboard = parseButton(buttonsJson?.getObject("leaderboard"),
-                    GuiButtonConfig(slot = 40, material = "DIAMOND", displayname = "ranked_gui_leaderboard_button")),
+                    GuiButtonConfig(slot = 39, material = "DIAMOND", displayname = "ranked_gui_leaderboard_button")),
+                progression = parseButton(buttonsJson?.getObject("progression"),
+                    GuiButtonConfig(slot = 41, material = "minecraft:experience_bottle", displayname = "ranked_gui_progression_button")),
                 rewards = parseButton(buttonsJson?.getObject("rewards"),
-                    GuiButtonConfig(slot = 43, material = "CHEST", displayname = "ranked_gui_rewards_button"))
+                    GuiButtonConfig(slot = 43, material = "CHEST", displayname = "ranked_gui_rewards_button")),
+                cosmetics = parseButton(buttonsJson?.getObject("cosmetics"),
+                    GuiButtonConfig(slot = 13, material = "minecraft:blaze_powder", displayname = "ranked_gui_cosmetics_button"))
             ),
             blacklistSlot = (json.getInt("blacklist_slot") ?: 38) - 1,
             leaderboardSlot = (json.getInt("leaderboard_slot") ?: 41) - 1,

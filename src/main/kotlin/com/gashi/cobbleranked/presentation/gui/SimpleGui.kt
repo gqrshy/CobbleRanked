@@ -16,7 +16,6 @@ import net.minecraft.screen.ScreenHandlerType
 import net.minecraft.screen.slot.SlotActionType
 import net.minecraft.server.network.ServerPlayerEntity
 import net.minecraft.text.Text
-import java.util.UUID
 
 open class SimpleGui(
     protected var title: String,
@@ -164,15 +163,4 @@ open class SimpleGui(
         val leftClick: Boolean,
         val rightClick: Boolean
     )
-
-    companion object {
-        private val playersOpening = mutableSetOf<UUID>()
-
-        /**
-         * Force clear the opening state for a player.
-         */
-        fun forceClearOpeningState(playerUuid: UUID) {
-            playersOpening.remove(playerUuid)
-        }
-    }
 }

@@ -4,7 +4,6 @@ import com.gashi.cobbleranked.ServiceLocator
 import com.gashi.cobbleranked.core.model.match.Match
 import com.gashi.cobbleranked.core.model.match.MatchType
 import com.gashi.cobbleranked.infrastructure.lang.LangService
-import com.gashi.cobbleranked.presentation.gui.SimpleGui
 import com.gashi.cobbleranked.presentation.gui.screen.MatchReadyGui
 import com.gashi.cobbleranked.presentation.util.SoundUtil
 import kotlinx.coroutines.async
@@ -60,9 +59,7 @@ class PrepareHandler {
 
         // Open MatchReadyGui for both players on main thread
         ServiceLocator.server?.execute {
-            // Clear stale GUI state and close open screens
-            SimpleGui.forceClearOpeningState(player1.uuid)
-            SimpleGui.forceClearOpeningState(player2.uuid)
+            // Close any open screens before the ready GUI opens
             player1.closeHandledScreen()
             player2.closeHandledScreen()
 

@@ -56,7 +56,9 @@ object CommandExecutor {
         }
 
         if (!vanillaOk && !bukkitOk) {
-            CobbleRankedMod.logger.warn("[CommandExecutor] No dispatcher accepted command `$cleaned`")
+            // ERROR not warn: a rejected command usually means a plugin is missing/offline, which
+            // for a reward command silently burns a real prize. Ops must see this.
+            CobbleRankedMod.logger.error("[CommandExecutor] No dispatcher accepted command `$cleaned` — is the target plugin installed and enabled?")
         }
         return vanillaOk || bukkitOk
     }

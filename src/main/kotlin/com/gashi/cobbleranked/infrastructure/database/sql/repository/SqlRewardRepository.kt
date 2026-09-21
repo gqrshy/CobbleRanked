@@ -8,6 +8,18 @@ import java.util.UUID
 
 class SqlRewardRepository(private val db: SqlDatabase) : RewardRepository {
 
+    override suspend fun findSeasonRewardIds(uuid: UUID, formatName: String, seasonName: String): List<String> {
+        // Filter the format prefix in Kotlin rather than with SQL LIKE: '_' is a LIKE wildcard and
+        // the ids are full of underscores, so a LIKE pattern here would be subtly wrong.
+        val prefix = "season_${formatName}_"
+        return db.queryList(
+            "SELECT id FROM pending_rewards WHERE uuid = ? AND season_name = ? AND reward_type = 'season'",
+            uuid.toString(), seasonName
+        ) { it.getString("id") }
+            .filterNotNull()
+            .filter { it.startsWith(prefix) }
+    }
+
     override suspend fun findPendingRewards(uuid: UUID): List<PendingReward> =
         db.queryList(
             "SELECT * FROM pending_rewards WHERE uuid = ? AND claimed = FALSE",
@@ -15,10 +27,18 @@ class SqlRewardRepository(private val db: SqlDatabase) : RewardRepository {
         ) { it.toPendingReward() }
 
     override suspend fun addPendingReward(reward: PendingReward): Boolean {
-        val sql = db.dialect.upsertSyntax(
+        // CRITICAL: preserve `claimed` on conflict. A plain upsert (INSERT OR REPLACE /
+        // ON DUPLICATE KEY UPDATE claimed=VALUES(claimed)) would reset an already-claimed reward
+        // back to claimed=false, letting the player claim it a second time when distribution
+        // re-runs (multiple instances, admin redistribute, season carryover). Re-queuing an
+        // UNCLAIMED row still refreshes its command list; a CLAIMED row is left fully intact.
+        val sql = db.dialect.upsertPreserving(
             "pending_rewards",
             listOf("id", "uuid", "season_name", "reward_type", "commands", "claimed", "created_at"),
-            "id"
+            "id",
+            // Preserve BOTH claimed (never re-arm a claimed reward) and created_at (anchor the expiry
+            // clock at the ORIGINAL queue time so a redistribute doesn't silently push it forward).
+            preserveOnConflict = setOf("claimed", "created_at")
         )
         return db.execute(
             sql,

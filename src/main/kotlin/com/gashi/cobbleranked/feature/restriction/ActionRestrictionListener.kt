@@ -143,6 +143,13 @@ object ActionRestrictionListener {
             val uuid = player.uuid
 
             if (entity is PokemonEntity) {
+                // ANTI-DUPE: battle-clone entities are NEVER interactable, no matter who clicks or
+                // when. After a forfeit the clone lingers a few seconds with restrictions already
+                // cleared — interacting with it could extract its held item while the original
+                // party Pokémon kept the real one (item duplication).
+                if (com.gashi.cobbleranked.feature.battle.BattleCloneRegistry.isClone(entity.pokemon.uuid)) {
+                    return@register ActionResult.FAIL
+                }
                 if (RestrictionService.isRestricted(uuid)) {
                     return@register ActionResult.FAIL
                 }
@@ -172,6 +179,14 @@ object ActionRestrictionListener {
             }
 
             val uuid = player.uuid
+
+            // ANTI-DUPE: attacking a lingering battle-clone entity could kill it and drop its held
+            // item — same duplication vector as interacting with it. Always blocked.
+            if (entity is PokemonEntity &&
+                com.gashi.cobbleranked.feature.battle.BattleCloneRegistry.isClone(entity.pokemon.uuid)
+            ) {
+                return@register ActionResult.FAIL
+            }
 
             // PvP check
             if (entity is PlayerEntity) {

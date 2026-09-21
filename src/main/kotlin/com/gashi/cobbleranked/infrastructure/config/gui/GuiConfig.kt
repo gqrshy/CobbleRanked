@@ -75,8 +75,16 @@ data class FormatButtonsConfig(
 
 data class RankedButtonsConfig(
     val blacklist: GuiButtonConfig = GuiButtonConfig(slot = 37, material = "BARRIER", displayname = "ranked_gui_blacklist_button"),
-    val leaderboard: GuiButtonConfig = GuiButtonConfig(slot = 40, material = "DIAMOND", displayname = "ranked_gui_leaderboard_button"),
-    val rewards: GuiButtonConfig = GuiButtonConfig(slot = 43, material = "CHEST", displayname = "ranked_gui_rewards_button")
+    val leaderboard: GuiButtonConfig = GuiButtonConfig(slot = 39, material = "DIAMOND", displayname = "ranked_gui_leaderboard_button"),
+    /**
+     * Direct entry to the reward catalog (RewardGui: season top rewards + milestones).
+     * Previously this view was only reachable from inside the pending-rewards mailbox, which
+     * buried it two clicks deep — players never found it.
+     */
+    val progression: GuiButtonConfig = GuiButtonConfig(slot = 41, material = "minecraft:experience_bottle", displayname = "ranked_gui_progression_button"),
+    val rewards: GuiButtonConfig = GuiButtonConfig(slot = 43, material = "CHEST", displayname = "ranked_gui_rewards_button"),
+    /** Cosmetic battle-effect shop (SCC). Disabled automatically when cosmetics are off. */
+    val cosmetics: GuiButtonConfig = GuiButtonConfig(slot = 13, material = "minecraft:blaze_powder", displayname = "ranked_gui_cosmetics_button")
 )
 
 // ============================================================

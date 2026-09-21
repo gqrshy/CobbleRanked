@@ -392,6 +392,9 @@ class BattleCoordinator(
         scope.launch {
             delay(5000)
             cleanupRemainingEntities(match)
+            // ANTI-DUPE: release the clone registry only AFTER the lingering entities are gone —
+            // interaction with them stays blocked for the entire recall/cleanup window.
+            BattleCloneRegistry.clearBattle(battleId)
         }
     }
 
@@ -557,26 +560,27 @@ class BattleCoordinator(
             return false
         }
 
-        ServiceLocator.server?.execute {
-            players.forEachIndexed { index, player ->
-                val pos = if (index % 2 == 0) match.arena.player1Pos else match.arena.player2Pos
-                // The restriction level is already ARENA by now, so without the guard TeleportMixin
-                // would block our OWN arena entry and no match could ever start.
-                com.gashi.cobbleranked.feature.restriction.TeleportGuard.allowing(player.uuid) {
-                    player.teleport(
-                        arenaWorld,
-                        pos.x, pos.y, pos.z, setOf(), pos.yaw, pos.pitch
-                    )
-                }
-            }
-        }
-
-        // Post-teleport verification: poll for up to ~3s. A cross-world teleport on hybrid
-        // servers (Arclight) can take more than one server tick and may re-create the player
-        // entity, so a single 500ms check produced false "disconnect" cancels. Retry first.
+        // Post-teleport verification: poll for up to ~6s, RE-ISSUING the teleport each iteration for
+        // any player not yet in the arena world. On Arclight (Bukkit-on-Fabric) a cross-world TP
+        // re-creates the player entity and can take several ticks — or be silently dropped on a cold
+        // destination chunk — so a single teleport + short poll produced false "could not teleport"
+        // cancels ("freeze then cancel"). Re-issuing is idempotent and self-heals a dropped TP.
         var landed = false
         var attempts = 0
-        while (!landed && attempts < 12) {
+        while (!landed && attempts < 24) {
+            ServiceLocator.server?.execute {
+                match.players.forEachIndexed { index, mp ->
+                    val p = getPlayer(mp.uuid) ?: return@forEachIndexed
+                    if (p.world.registryKey != arenaWorldKey) {
+                        val pos = if (index % 2 == 0) match.arena.player1Pos else match.arena.player2Pos
+                        // The restriction level is already ARENA at this point, so without the guard
+                        // TeleportMixin would block our OWN arena entry and no match could start.
+                        com.gashi.cobbleranked.feature.restriction.TeleportGuard.allowing(mp.uuid) {
+                            p.teleport(arenaWorld, pos.x, pos.y, pos.z, setOf(), pos.yaw, pos.pitch)
+                        }
+                    }
+                }
+            }
             delay(250)
             landed = match.players.all { mp ->
                 val p = getPlayer(mp.uuid)

@@ -4,6 +4,17 @@ import com.gashi.cobbleranked.core.model.reward.PendingReward
 import java.util.UUID
 
 interface RewardRepository {
+    /**
+     * Every season-reward id this player holds for the given season + format, claimed or not.
+     *
+     * Needed for PLACEMENT-INVARIANT dedupe. The reward id embeds the reward BRACKET
+     * (`season_<format>_<bracketId>_<season>_<uuid>`), so if a player's rank drifts across a bracket
+     * boundary between distribution runs the recomputed id differs and the exact-id `wasDelivered`
+     * check reports "not delivered" — queueing a SECOND full prize next to the one already claimed.
+     * Callers use this to dedupe on (player, format, season) instead of on the bracket.
+     */
+    suspend fun findSeasonRewardIds(uuid: UUID, formatName: String, seasonName: String): List<String>
+
     suspend fun findPendingRewards(uuid: UUID): List<PendingReward>
     suspend fun addPendingReward(reward: PendingReward): Boolean
     suspend fun markClaimed(rewardId: String): Boolean

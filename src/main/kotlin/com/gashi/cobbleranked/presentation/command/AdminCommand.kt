@@ -1965,27 +1965,22 @@ object AdminCommand {
 
         ServiceLocator.modScope.launch {
             try {
-                // Close Cobblemon battle if in progress
-                if (match.state is com.gashi.cobbleranked.core.model.match.MatchState.InProgress) {
-                    val battleId = (match.state as com.gashi.cobbleranked.core.model.match.MatchState.InProgress).battleId
-                    val battle = com.cobblemon.mod.common.battles.BattleRegistry.getBattle(battleId)
-                    if (battle != null) {
-                        com.cobblemon.mod.common.battles.BattleRegistry.closeBattle(battle)
-                        com.gashi.cobbleranked.CobbleRankedMod.logger.info("[ForceEnd] Closed Cobblemon battle $battleId")
-                    }
-                }
-
-                // Call EndHandler to clean up the match properly
-                val endHandler = com.gashi.cobbleranked.feature.battle.handler.EndHandler(
-                    ServiceLocator.playerStatsRepository,
-                    ServiceLocator.formatStatsRepository
-                )
+                // FIX (audit): enrutar por BattleCoordinator.endMatch, el UNICO camino que libera
+                // TODOS los recursos en su bloque finally: stateManager.unregister,
+                // arenaManager.setInUse(false), RestrictionService.clear, cleanupBattle de timers y
+                // BattleCloneRegistry.clearBattle. El codigo anterior instanciaba un EndHandler suelto
+                // y llamaba handle() directamente: hacia solo el calculo de ELO y dejaba el match ZOMBI
+                // (los dos jugadores bloqueados para encolar, arena marcada ocupada y restriccion ARENA
+                // activa hasta reiniciar; el que se relogeaba se comia una derrota ranked por una
+                // partida que el admin habia anulado como empate). endMatch tambien para la batalla
+                // Cobblemon via cleanupBattleEntities, asi que el closeBattle manual sobraba. Con
+                // listas vacias + ADMIN_CANCEL, EndHandler.handle sale por handleDraw (:65-68): sin ELO.
                 val drawResult = com.gashi.cobbleranked.core.model.match.MatchResult(
                     winnerUuids = emptyList(),
                     loserUuids = emptyList(),
                     reason = com.gashi.cobbleranked.core.model.match.EndReason.ADMIN_CANCEL
                 )
-                endHandler.handle(match, drawResult)
+                ServiceLocator.battleCoordinator.endMatch(matchId, drawResult)
 
                 source.server?.execute {
                     source.sendFeedback({

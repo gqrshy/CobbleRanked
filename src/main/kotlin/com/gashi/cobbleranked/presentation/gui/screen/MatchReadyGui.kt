@@ -48,7 +48,10 @@ class MatchReadyGui(
 
     private val guiConfig get() = GuiConfigLoader.getReadyGuiConfig()
     private val state = AtomicReference(GuiState.WAITING)
-    private var secondsRemaining = timeoutSeconds
+    // coerceAtLeast(5): a 0/negative matchReadySeconds would make the countdown loop never run, so
+    // the timer would never complete the result deferred → both players stall until the 5-min global
+    // timeout. Never let a misconfig disable the only per-player backstop.
+    private var secondsRemaining = timeoutSeconds.coerceAtLeast(5)
     private var timerJob: Job? = null
     private var hasNotifiedOpponentReady = false
 
@@ -389,14 +392,6 @@ class MatchReadyGui(
             return state.compareAndSet(from, to)
         }
         return false
-    }
-
-    /**
-     * Force close the GUI regardless of current state.
-     * Used for emergency cleanup.
-     */
-    private fun forceClose() {
-        state.set(GuiState.CLOSED)
     }
 
     /**

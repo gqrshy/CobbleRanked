@@ -31,6 +31,24 @@ class SqlSeasonRepository(private val db: SqlDatabase) : SeasonRepository {
         db.execute("UPDATE seasons SET is_active = FALSE WHERE id = ?", seasonId)
     }
 
+    override suspend fun areRewardsDistributed(name: String): Boolean =
+        db.queryOne(
+            "SELECT 1 FROM seasons WHERE name = ? AND rewards_distributed = TRUE",
+            name
+        ) { true } ?: false
+
+    override suspend fun markRewardsDistributed(name: String) {
+        db.execute("UPDATE seasons SET rewards_distributed = TRUE WHERE name = ?", name)
+    }
+
+    override suspend fun markEndedIfActiveByName(name: String): Boolean =
+        // Atomic CAS by name: the first instance to run this closes ALL active rows for the season
+        // and gets rows > 0; concurrent callers then match 0 rows. Also collapses legacy duplicates.
+        db.execute(
+            "UPDATE seasons SET is_active = FALSE WHERE name = ? AND is_active = TRUE",
+            name
+        ) > 0
+
     override suspend fun findHistory(limit: Int): List<Season> =
         db.queryList("SELECT * FROM seasons ORDER BY id DESC LIMIT ?", limit) { it.toSeason() }
 

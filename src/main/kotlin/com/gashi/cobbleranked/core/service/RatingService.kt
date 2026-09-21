@@ -64,7 +64,14 @@ object RatingService {
         if (psConfig.minWinGain > 0 && winnerElo >= psConfig.minWinGainAboveElo) {
             winnerChange = max(winnerChange, psConfig.minWinGain)
         }
-        val loserChange = (loserK * (0.0 - expectedLoser)).roundToInt()
+
+        var loserChange = (loserK * (0.0 - expectedLoser)).roundToInt()
+        // Cap the damage of a single loss. Pure Elo makes an upset cost ~K points while the
+        // matching win grants ~0 — a risk/reward ratio that makes strong players stop queueing.
+        // loserChange is negative, so the cap is a lower bound.
+        if (psConfig.maxLossPerMatch > 0) {
+            loserChange = max(loserChange, -psConfig.maxLossPerMatch)
+        }
 
         val winnerNewElo = max(winnerElo + winnerChange, config.floorElo)
         val loserNewElo = max(loserElo + loserChange, config.floorElo)

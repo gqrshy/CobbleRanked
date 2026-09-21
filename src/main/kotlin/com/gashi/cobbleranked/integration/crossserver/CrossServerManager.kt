@@ -7,7 +7,6 @@ import com.gashi.cobbleranked.feature.restriction.RestrictionLevel
 import com.gashi.cobbleranked.feature.restriction.RestrictionService
 import com.gashi.cobbleranked.infrastructure.config.model.CrossServerConfig
 import com.gashi.cobbleranked.infrastructure.lang.LangService
-import com.gashi.cobbleranked.presentation.gui.SimpleGui
 import com.gashi.cobbleranked.presentation.gui.screen.MatchReadyGui
 import com.gashi.cobbleranked.presentation.notification.AdminNotification
 import com.google.gson.JsonObject
@@ -247,9 +246,6 @@ class CrossServerManager(
                 delay(5000)
 
                 server.execute {
-                    p1?.let { SimpleGui.forceClearOpeningState(it.uuid) }
-                    p2?.let { SimpleGui.forceClearOpeningState(it.uuid) }
-
                     p1?.closeHandledScreen()
                     p2?.closeHandledScreen()
 

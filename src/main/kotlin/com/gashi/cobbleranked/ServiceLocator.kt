@@ -111,6 +111,8 @@ object ServiceLocator {
 
     val missionRepository: MissionRepository get() = database.missionRepository
     val usageStatsRepository: UsageStatsRepository? get() = _database?.usageStatsRepository
+    val cosmeticRepository: com.gashi.cobbleranked.core.repository.CosmeticRepository
+        get() = database.cosmeticRepository
 
     private var _missionService: MissionService? = null
     val missionService: MissionService
@@ -189,15 +191,63 @@ object ServiceLocator {
         // queued and the next matchmaking tick retries instead of silently dropping them.
         queueManager.setOnMatchFound { battleCoordinator.startMatch(it) != null }
 
+        // Cosmetics: bind the optional SCC economy bridge and hook the battle effects. Both degrade
+        // cleanly — no CustomCoreSCC just means purchases are disabled, not a broken mod.
+        if (config.cosmetics.enabled) {
+            com.gashi.cobbleranked.integration.economy.SccBridge.bind()
+            com.gashi.cobbleranked.feature.cosmetics.CosmeticBattleListener.register()
+        }
+
         registerTimers()
         seasonManager?.startEloDecayTask()
 
-        // Startup + recurring 6h sweep of expired pending_rewards (>30 days unclaimed).
+        // Clickable rank-up nudge: when a player reaches a new tier, tell them and let one click
+        // take them straight to the GUI so they go look at what they just unlocked. Rank-DOWNS stay
+        // silent on purpose (no need to rub it in).
+        CobbleRankedEvents.RANK_CHANGED.register { uuid, oldTier, newTier ->
+            if (newTier.ordinal > oldTier.ordinal) {
+                server?.execute {
+                    val p = server?.playerManager?.getPlayer(uuid) ?: return@execute
+                    val hover = net.minecraft.text.Text.literal(LangService.getColored("rank_up_notify_hover"))
+                    val msg = net.minecraft.text.Text.literal(
+                        LangService.getColored("rank_up_notify", "{tier}" to newTier.displayName)
+                    ).styled { style ->
+                        style.withClickEvent(
+                            net.minecraft.text.ClickEvent(
+                                net.minecraft.text.ClickEvent.Action.RUN_COMMAND, "/ranked"
+                            )
+                        ).withHoverEvent(
+                            net.minecraft.text.HoverEvent(
+                                net.minecraft.text.HoverEvent.Action.SHOW_TEXT, hover
+                            )
+                        )
+                    }
+                    p.sendMessage(msg)
+                }
+            }
+        }
+
+        // Startup + recurring 6h sweep of expired pending_rewards (no-op unless rewardExpiryDays > 0).
         modScope.launch {
             _rewardManager?.sweepExpiredRewards()
             while (true) {
                 kotlinx.coroutines.delay(6L * 60L * 60L * 1000L)
                 _rewardManager?.sweepExpiredRewards()
+            }
+        }
+
+        // Startup self-heal: if the last season's reward distribution was interrupted (e.g. the
+        // distributing instance was killed mid-way), re-queue the missing rows. Idempotent. Only the
+        // season authority (single-server, or the designated battle server) runs it.
+        modScope.launch {
+            try {
+                val isSeasonAuthority = !config.main.crossServer.enabled ||
+                    crossServerManager?.isBattleServer() == true
+                if (isSeasonAuthority) {
+                    seasonManager?.reconcileLastEndedSeasonRewards()
+                }
+            } catch (e: Exception) {
+                CobbleRankedMod.logger.error("[CobbleRanked] Startup reward reconciliation failed: ${e.message}", e)
             }
         }
         initialized = true

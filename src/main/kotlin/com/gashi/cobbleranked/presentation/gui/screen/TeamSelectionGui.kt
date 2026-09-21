@@ -277,14 +277,22 @@ class TeamSelectionGui(
     private fun confirmSelection() {
         if (selectedPokemon.size != requiredCount) return
 
-        isReady = true
-        cancelTimeout()
-
+        // Build the team FIRST and only commit if it still resolves to a full team. If the party
+        // changed since selection, some UUIDs no longer resolve → a short team; reset and let the
+        // player reselect instead of marking ready==true with a bad team stored.
         val party = getPartyPokemon(player)
         val team = selectedPokemon.mapNotNull { uuid ->
             party.find { it.uuid == uuid }
         }
+        if (team.size != requiredCount) {
+            selectedPokemon.clear()
+            selectionOrder.clear()
+            loadItems()
+            return
+        }
 
+        isReady = true
+        cancelTimeout()
         markReady(player.uuid, team)
         player.sendMessage(LangService.getText("team_selection_confirmed"))
         SoundUtil.playTeamConfirm(player)
@@ -306,7 +314,17 @@ class TeamSelectionGui(
         }
 
         player.sendMessage(LangService.getText("team_selection_auto_select"))
-        confirmSelection()
+
+        // Force-ready even if the party can't fill requiredCount. confirmSelection() no-ops when
+        // size != requiredCount, which would leave an AFK player with a too-small party un-ready
+        // FOREVER (the timeout coroutine already exited) — stalling the match and the opponent for
+        // the full wait and trapping the player in an un-closable GUI. The auto path must always
+        // resolve; a short/empty team is caught quickly downstream by StartHandler validation.
+        val team = selectedPokemon.mapNotNull { uuid -> party.find { it.uuid == uuid } }
+        isReady = true
+        markReady(player.uuid, team)
+        loadItems()
+        onReady(team)
     }
 
     private fun startTimeout() {
@@ -377,6 +395,12 @@ class TeamSelectionGui(
         isReady = true
         cancelTimeout()
         clearState(player.uuid)
+        // Dismiss the screen so a cancel or a slow next-phase open never leaves the player stuck on
+        // a stale team-selection screen (allowClose() stops onClosed from re-opening it).
+        allowClose()
+        ServiceLocator.server?.execute {
+            if (!player.isRemoved) player.closeHandledScreen()
+        }
     }
 
     private fun getPartyPokemon(target: ServerPlayerEntity): List<Pokemon> {

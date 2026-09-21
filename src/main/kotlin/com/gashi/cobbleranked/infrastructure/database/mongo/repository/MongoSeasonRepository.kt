@@ -60,6 +60,34 @@ class MongoSeasonRepository(private val database: MongoDatabase) : SeasonReposit
         )
     }
 
+    override suspend fun areRewardsDistributed(name: String): Boolean = withContext(Dispatchers.IO) {
+        collection.find(
+            Filters.and(
+                Filters.eq("name", name),
+                Filters.eq("rewards_distributed", true)
+            )
+        ).first() != null
+    }
+
+    override suspend fun markRewardsDistributed(name: String): Unit = withContext(Dispatchers.IO) {
+        collection.updateMany(
+            Filters.eq("name", name),
+            Updates.set("rewards_distributed", true)
+        )
+        Unit
+    }
+
+    override suspend fun markEndedIfActiveByName(name: String): Boolean = withContext(Dispatchers.IO) {
+        // Atomic CAS by name on the shared collection: updateMany closes every active row for the
+        // season; the first caller gets modifiedCount > 0, concurrent callers get 0. Also collapses
+        // legacy duplicate season docs that share the same name.
+        val result = collection.updateMany(
+            Filters.and(Filters.eq("name", name), Filters.eq("is_active", true)),
+            Updates.set("is_active", false)
+        )
+        result.modifiedCount > 0
+    }
+
     override suspend fun findHistory(limit: Int): List<Season> = withContext(Dispatchers.IO) {
         collection.find()
             .sort(Sorts.descending("id"))

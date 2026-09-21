@@ -11,6 +11,7 @@ interface Database : AutoCloseable {
     val rewardRepository: RewardRepository
     val missionRepository: MissionRepository
     val usageStatsRepository: UsageStatsRepository
+    val cosmeticRepository: CosmeticRepository
 
     suspend fun initialize()
     suspend fun isConnected(): Boolean

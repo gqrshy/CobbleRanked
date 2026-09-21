@@ -19,8 +19,9 @@ class RewardManager(
     @Volatile private var config: RewardConfig
 ) {
 
-    /** 30 days — pending rewards older than this and still unclaimed get purged. */
-    private val expirationMillis: Long = 30L * 24L * 60L * 60L * 1000L
+    /** Millis after which an unclaimed reward is purged; 0 = never (config.rewardExpiryDays). */
+    private val expirationMillis: Long
+        get() = config.rewardExpiryDays.toLong() * 24L * 60L * 60L * 1000L
 
     /**
      * Reload reward configuration at runtime.
@@ -35,10 +36,13 @@ class RewardManager(
      * Called at server startup and on a recurring 6h timer from ServiceLocator.
      */
     suspend fun sweepExpiredRewards() {
+        // Expiry disabled (default) → NEVER purge. pending_rewards holds only high-value season/rank
+        // rewards, so a top finisher who is away for weeks must not lose their prize to a sweep.
+        if (config.rewardExpiryDays <= 0) return
         try {
             val deleted = rewardRepo.deleteExpired(expirationMillis)
             if (deleted > 0) {
-                CobbleRankedMod.logger.info("[Rewards] Expiration sweep deleted $deleted pending row(s) older than 30 days")
+                CobbleRankedMod.logger.info("[Rewards] Expiration sweep deleted $deleted pending row(s) older than ${config.rewardExpiryDays} days")
             }
         } catch (e: Exception) {
             CobbleRankedMod.logger.warn("[Rewards] Expiration sweep failed: ${e.message}")
@@ -74,7 +78,9 @@ class RewardManager(
         val uuid = player.uuid.toString()
 
         ServiceLocator.server?.execute {
-            commands.filter { it.isNotBlank() }.forEach { cmd ->
+            val toRun = commands.filter { it.isNotBlank() }
+            var failed = 0
+            toRun.forEach { cmd ->
                 // FIX (audit B3): wrap the FULL command pipeline per-command. Previously a
                 // placeholder-expansion exception would bubble out of the forEach and silently
                 // kill every remaining command in the reward.
@@ -84,16 +90,31 @@ class RewardManager(
                         .removePrefix("/")
                         .replace("{player}", safeName)
                         .replace("{uuid}", uuid)
-                    com.gashi.cobbleranked.integration.arclight.CommandExecutor.execute(command)
+                    // Capture the dispatcher result: false = NO dispatcher accepted the command
+                    // (plugin missing / offline / misnamed). Previously ignored, which silently
+                    // burned prizes. Now it is logged loudly so an admin can grant it manually.
+                    val accepted = com.gashi.cobbleranked.integration.arclight.CommandExecutor.execute(command)
+                    if (!accepted) {
+                        failed++
+                        CobbleRankedMod.logger.error("[Rewards] Reward '$rewardId': command REJECTED by all dispatchers (plugin missing/offline?): `$command` — ${player.name.string} ($uuid) may be missing part of this prize.")
+                    }
                 } catch (e: Exception) {
-                    CobbleRankedMod.logger.error("[Rewards] Failed to execute reward command: $cmd", e)
+                    failed++
+                    CobbleRankedMod.logger.error("[Rewards] Reward '$rewardId': failed to execute command `$cmd` for ${player.name.string}", e)
                 }
             }
-        }
 
-        // Check player still connected before sending message
-        if (!player.isRemoved) {
-            player.sendMessage(LangService.getText("reward_claimed"))
+            // Message the player based on ACTUAL delivery, not just that the row was claimed.
+            if (!player.isRemoved) {
+                if (failed == 0) {
+                    player.sendMessage(LangService.getText("reward_claimed"))
+                } else {
+                    player.sendMessage(LangService.getText("reward_claim_delivery_failed"))
+                }
+            }
+            if (failed > 0) {
+                CobbleRankedMod.logger.error("[Rewards] DELIVERY INCOMPLETE for reward '$rewardId' (${player.name.string}): $failed/${toRun.size} command(s) did not run. Row is marked claimed — an admin must grant the missing items manually.")
+            }
         }
         return true
     }
@@ -174,9 +195,21 @@ class RewardManager(
 
         val rewardId = "season_${format.name}_${rewardData.id}_${seasonName}_$uuid"
 
-        // Only skip if actually delivered; re-upsert unclaimed rows so command list stays fresh.
-        if (rewardRepo.wasDelivered(uuid, rewardId)) {
-            CobbleRankedMod.logger.info("[Rewards] Season reward $rewardId already delivered — skipping")
+        // ── PLACEMENT-INVARIANT DEDUPE (fixes "season reward received twice") ──
+        // The id embeds the reward BRACKET (rewardData.id), not the placement. Distribution is
+        // re-run in several situations (season-end paths, /rankedadmin season redistribute, and the
+        // startup reconciliation on EVERY boot), and each run recomputes the rank from a LIVE
+        // findTopByFormat query and the LIVE rewards.yaml. If the player's rank drifts across a
+        // bracket boundary between runs — one late match resolving, an admin setelo, an edited
+        // rankRange — the recomputed id DIFFERS. The old exact-id `wasDelivered` check then found
+        // nothing and queued a SECOND full prize beside the one already claimed.
+        //
+        // Dedupe on the whole (player, format, season) instead: exactly ONE season reward each,
+        // whatever bracket the recomputed rank lands in. This also matches legacy bracket-keyed ids
+        // already in the DB, so deploying this does NOT re-pay anyone.
+        val existing = rewardRepo.findSeasonRewardIds(uuid, format.name, seasonName)
+        if (existing.isNotEmpty()) {
+            CobbleRankedMod.logger.info("[Rewards] $uuid already has a season reward for ${format.name}/$seasonName (${existing.joinToString()}) — skipping duplicate (placement-invariant dedupe)")
             return
         }
 

@@ -122,19 +122,24 @@ object CobblemonEventListener {
 
     private fun handleBattleVictory(event: BattleVictoryEvent) {
         val battle = event.battle
-        val winners = event.winners.flatMap { it.getPlayerUUIDs() }
-        val losers = event.losers.flatMap { it.getPlayerUUIDs() }
 
-        // Guard against empty winners/losers lists (should not happen in normal battles)
-        if (winners.isEmpty() || losers.isEmpty()) {
-            CobbleRankedMod.logger.warn("[CobblemonEventListener] Battle victory event with empty winners or losers lists. Battle ID: ${battle.battleId}")
-            return
-        }
-
+        // Only ranked matches matter. Wild / PvE / non-ranked battles fire BattleVictoryEvent
+        // constantly with an empty player list on the non-player side — that is NORMAL, not an
+        // anomaly. Resolve the ranked match FIRST and return silently when this battle is not a
+        // tracked ranked match, so wild battles no longer spam the log every few seconds.
         val matchId = findMatchIdByBattle(battle.battleId) ?: return
         val match = ServiceLocator.battleStateManager.getMatch(matchId) ?: return
 
         if (match.state !is MatchState.InProgress) return
+
+        val winners = event.winners.flatMap { it.getPlayerUUIDs() }
+        val losers = event.losers.flatMap { it.getPlayerUUIDs() }
+
+        // Now empty lists ARE a genuine anomaly: a tracked ranked match missing a player side.
+        if (winners.isEmpty() || losers.isEmpty()) {
+            CobbleRankedMod.logger.warn("[CobblemonEventListener] Ranked match $matchId ended with empty winners/losers lists. Battle ID: ${battle.battleId}")
+            return
+        }
 
         // Capture fainted counts and remaining HP from battle actors before battle cleanup
         // Each player's fainted count = how many of their own Pokemon fainted

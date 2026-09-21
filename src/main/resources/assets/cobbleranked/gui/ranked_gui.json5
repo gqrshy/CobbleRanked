@@ -40,10 +40,22 @@
       "displayname": "ranked_gui_blacklist_button"
     },
     "leaderboard": {
-      "slot": 41,
+      "slot": 40,
       "material": "COMPASS",
       "custom_model_data": 0,
       "displayname": "ranked_gui_leaderboard_button"
+    },
+    // Direct entry to the reward catalog (what you earn by rank / season top / milestones).
+    "progression": {
+      "slot": 42,
+      "material": "minecraft:experience_bottle",
+      "custom_model_data": 0,
+      "displayname": "ranked_gui_progression_button",
+      "lore": [
+        "ranked_gui_progression_lore",
+        "ranked_gui_progression_lore_2",
+        "ranked_gui_progression_lore_3"
+      ]
     },
     "rewards": {
       "slot": 44,

@@ -10,7 +10,14 @@ data class RewardConfig(
     val seasonRewards: Map<String, List<SeasonRankReward>> = defaultSeasonRewards(),
     val milestones: Map<String, List<RankedMilestone>> = defaultMilestones(),
     val rankRewardsEnabled: Boolean = true,
-    val rankRewardsUseHighestElo: Boolean = true
+    val rankRewardsUseHighestElo: Boolean = true,
+    /**
+     * Days after which an UNCLAIMED pending reward is purged by the sweeper.
+     * 0 (default) = NEVER expire. pending_rewards only ever holds high-value season/rank
+     * rewards (milestones are tracked separately), so the safe default is to never delete
+     * them — a top finisher who is away for a month must not lose their prize.
+     */
+    val rewardExpiryDays: Int = 0
 ) {
     /**
      * Get season rank rewards for a specific format
@@ -103,6 +110,23 @@ data class SeasonRankReward(
             }
         } catch (e: Exception) {
             999
+        }
+    }
+
+    /**
+     * Get the maximum rank in this range (the range end, e.g. 100 for "51-100").
+     * Used to size the season-end distribution loop so it always covers exactly the
+     * ranks that have rewards defined — independent of the archive top-N setting.
+     */
+    fun getMaxRank(): Int {
+        return try {
+            if (rankRange.contains("-")) {
+                rankRange.split("-")[1].trim().toInt()
+            } else {
+                rankRange.trim().toInt()
+            }
+        } catch (e: Exception) {
+            getMinRank()
         }
     }
 }

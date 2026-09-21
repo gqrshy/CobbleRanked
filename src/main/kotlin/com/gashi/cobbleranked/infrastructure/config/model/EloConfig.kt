@@ -35,7 +35,18 @@ data class PokemonShowdownSettings(
     val minWinGain: Int = 0,
     // Only apply minWinGain when the winner's ELO is >= this. Keeps the lower/mid ladder pure
     // skill-based Elo, and turns the high end into a skill+grind climb toward the cap.
-    val minWinGainAboveElo: Int = 0
+    val minWinGainAboveElo: Int = 0,
+    // Maximum ELO a SINGLE loss can take away (absolute value). 0 = disabled (pure Elo).
+    //
+    // Why: pure Elo punishes an upset brutally and rewards the expected win with almost nothing.
+    // A 1800 beating a 1200 gains ~1 point; losing to that same 1200 costs ~23. Mathematically
+    // correct, but it is exactly what makes strong players stop queueing ("I risk 23 to win 1").
+    // Capping the loss keeps the downside survivable without removing the sting entirely.
+    //
+    // NOTE: combined with minWinGain this makes the ladder NON-zero-sum (points are created, so
+    // ratings inflate slowly over a season). That is a deliberate trade: engagement over pure
+    // rating measurement. Set both to 0 for textbook Elo.
+    val maxLossPerMatch: Int = 0
 )
 
 @Serializable

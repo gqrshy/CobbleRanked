@@ -4,6 +4,7 @@ import com.cobblemon.mod.common.Cobblemon
 import com.gashi.cobbleranked.ServiceLocator
 import com.gashi.cobbleranked.core.model.BattleFormat
 import com.gashi.cobbleranked.core.model.player.FormatStats
+import com.gashi.cobbleranked.core.model.player.RankTier
 import com.gashi.cobbleranked.feature.music.MusicService
 import com.gashi.cobbleranked.feature.restriction.RestrictionService
 import com.gashi.cobbleranked.feature.validation.TeamValidator
@@ -159,13 +160,91 @@ class RankedGui(private val player: ServerPlayerEntity) : SimpleGui(LangService.
             LeaderboardGui(player).open()
         }
 
-        setItem(guiConfig.buttons.rewards.slot, createButtonFromConfig(guiConfig.buttons.rewards)) {
+        // Cosmetic battle-effect shop (SCC). Hidden entirely when cosmetics are disabled.
+        val cosmeticsConfig = guiConfig.buttons.cosmetics
+        if (cosmeticsConfig.enabled && ServiceLocator.config.cosmetics.enabled) {
+            setItem(cosmeticsConfig.slot, createButtonFromConfig(cosmeticsConfig)) {
+                SoundUtil.playButtonClick(player)
+                allowClose()
+                close(player)
+                CosmeticsGui(player).open()
+            }
+        }
+
+        // Reward catalog ("what can I earn") — now a top-level entry instead of being buried two
+        // clicks deep inside the pending-rewards mailbox, where players never found it.
+        val progressionConfig = guiConfig.buttons.progression
+        if (progressionConfig.enabled) {
+            setItem(progressionConfig.slot, createButtonFromConfig(progressionConfig)) {
+                SoundUtil.playButtonClick(player)
+                allowClose()
+                close(player)
+                RewardGui(player).open()
+            }
+        }
+
+        // Pending-rewards mailbox. The unclaimed count + glint are filled in by the async loader so
+        // players can see they have something to claim WITHOUT opening it.
+        setItem(guiConfig.buttons.rewards.slot, createPendingRewardsButton(null)) {
             SoundUtil.playButtonClick(player)
             allowClose()
             close(player)
-            // Default entry point is now the claim-focused mailbox GUI.
-            // The classic progression view (RewardGui) is reachable from within PendingRewardsGui.
             PendingRewardsGui(player).open()
+        }
+        loadPendingRewardsCountAsync()
+    }
+
+    /**
+     * Build the pending-rewards (mailbox) button.
+     * @param pendingCount unclaimed reward count, or null while the async load is in flight.
+     */
+    private fun createPendingRewardsButton(pendingCount: Int?): ItemStack {
+        val cfg = guiConfig.buttons.rewards
+        val stack = createButtonFromConfig(cfg)
+
+        val lore = mutableListOf<Text>()
+        cfg.lore.forEach { lore.add(LangService.getText(it)) }
+        when {
+            pendingCount == null -> lore.add(LangService.getText("player_info_loading"))
+            pendingCount > 0 -> {
+                lore.add(Text.literal(""))
+                lore.add(LangService.getText("ranked_gui_rewards_pending_count",
+                    "{pending_count}" to pendingCount.toString()))
+                // Glint makes an unclaimed reward impossible to miss at a glance.
+                stack.set(DataComponentTypes.ENCHANTMENT_GLINT_OVERRIDE, true)
+            }
+            else -> {
+                lore.add(Text.literal(""))
+                lore.add(LangService.getText("ranked_gui_rewards_none_pending"))
+            }
+        }
+        stack.set(DataComponentTypes.LORE, LoreComponent(lore))
+        return stack
+    }
+
+    /**
+     * Load the unclaimed reward count off the main thread (JDBC) and repopulate the mailbox button
+     * on the server thread. Mirrors [loadPlayerStatsAsync] — opening the GUI must never block a tick.
+     */
+    private fun loadPendingRewardsCountAsync() {
+        guiScope.launch(Dispatchers.IO) {
+            val count = try {
+                ServiceLocator.rewardManager?.getPendingRewards(player.uuid)?.size ?: 0
+            } catch (e: Exception) {
+                com.gashi.cobbleranked.CobbleRankedMod.logger.error(
+                    "[RankedGui] Failed to load pending reward count (player=${player.uuid}): ${e.message}", e
+                )
+                return@launch
+            }
+            ServiceLocator.server?.execute {
+                if (player.isRemoved) return@execute
+                setItem(guiConfig.buttons.rewards.slot, createPendingRewardsButton(count)) {
+                    SoundUtil.playButtonClick(player)
+                    allowClose()
+                    close(player)
+                    PendingRewardsGui(player).open()
+                }
+            }
         }
     }
 
@@ -280,13 +359,28 @@ class RankedGui(private val player: ServerPlayerEntity) : SimpleGui(LangService.
                     "{stats_losses}" to losses.toString(),
                     "{stats_winrate}" to winRate.toString()))
             }
+
+            // Next-rank teaser: gives players a concrete target and nudges them toward the reward
+            // catalog, instead of leaving progression invisible.
+            val bestElo = enabledFormats.mapNotNull { statsByFormat[it]?.elo }.maxOrNull()
+                ?: FormatStats.DEFAULT_ELO
+            val nextTier = RankTier.entries.firstOrNull { it.minElo > bestElo }
+            if (nextTier != null) {
+                lore.add(Text.literal(""))
+                lore.add(LangService.getText("player_info_next_rank",
+                    "{next_rank}" to nextTier.displayName,
+                    "{elo_needed}" to (nextTier.minElo - bestElo).toString()))
+            }
         }
 
-        // Season info
-        ServiceLocator.seasonManager?.currentSeason?.let { season ->
+        // Season info + season-end countdown so players see how long is left before ranked resets.
+        val seasonManager = ServiceLocator.seasonManager
+        seasonManager?.currentSeason?.let { season ->
             lore.add(Text.literal(""))
             lore.add(Text.literal(LangService.getColored("common_separator_long")))
             lore.add(LangService.getText("player_info_season_name", "{season_name}" to season.name))
+            lore.add(LangService.getText("player_info_season_ends_in",
+                "{season_time_remaining}" to seasonManager.getRemainingTimeFormatted()))
         }
 
         lore.add(Text.literal(""))

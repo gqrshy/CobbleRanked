@@ -34,7 +34,8 @@ class CobblemonBattleAdapter {
         team1: List<Pokemon>,
         team2: List<Pokemon>,
         format: CRBattleFormat,
-        levelCap: Int? = null
+        levelCap: Int? = null,
+        formatConfig: com.gashi.cobbleranked.infrastructure.config.model.FormatConfig? = null
     ): UUID? {
         return AsyncExecutor.awaitOnMainThread {
             // Pre-check: ensure neither player is already in battle
@@ -46,7 +47,7 @@ class CobblemonBattleAdapter {
                 logger.warn("[BattleAdapter] Player ${player2.name.string} is already in battle, cannot start new battle")
                 return@awaitOnMainThread null
             }
-            startBattle(player1, player2, team1, team2, format, levelCap)
+            startBattle(player1, player2, team1, team2, format, levelCap, formatConfig)
         }
     }
 
@@ -59,9 +60,10 @@ class CobblemonBattleAdapter {
         team1: List<Pokemon>,
         team2: List<Pokemon>,
         format: CRBattleFormat,
-        levelCap: Int? = null
+        levelCap: Int? = null,
+        formatConfig: com.gashi.cobbleranked.infrastructure.config.model.FormatConfig? = null
     ): UUID? {
-        val battleFormat = when (format) {
+        val baseFormat = when (format) {
             CRBattleFormat.SINGLES -> BattleFormat.GEN_9_SINGLES
             CRBattleFormat.DOUBLES -> BattleFormat.GEN_9_DOUBLES
             CRBattleFormat.TRIPLES -> BattleFormat.GEN_9_TRIPLES
@@ -69,6 +71,10 @@ class CobblemonBattleAdapter {
             CRBattleFormat.RANDOM_DOUBLES -> BattleFormat.GEN_9_DOUBLES
             CRBattleFormat.RANDOM_TRIPLES -> BattleFormat.GEN_9_TRIPLES
         }
+
+        // BANEO DE FORMAS (A): copia LOCAL del formato con las clauses de Showdown que toquen.
+        // GimmickSanitizer.applyClauses NUNCA muta el singleton — ver el aviso en ese fichero.
+        val battleFormat = GimmickSanitizer.applyClauses(baseFormat, formatConfig)
 
         // Validate teams not empty
         if (team1.isEmpty()) {
@@ -126,6 +132,11 @@ class CobblemonBattleAdapter {
                         if (clonedPokemon.currentHealth <= 0) {
                             clonedPokemon.currentHealth = clonedPokemon.maxHealth
                         }
+                        // BANEO DE FORMAS (B): saneado del CLON (megapiedra, cristal Z, gmaxFactor).
+                        // Cierra lo que las clauses no pueden. Solo toca el clon, jamas la party real.
+                        GimmickSanitizer.sanitizeClone(clonedPokemon, formatConfig)?.let { saneado ->
+                            logger.info("[BattleAdapter] Saneado ${clonedPokemon.species.name}: $saneado")
+                        }
                         tempStore.set(index, clonedPokemon)
                     } catch (e: Exception) {
                         logger.error("[BattleAdapter] Failed to clone Pokemon ${pokemon.species.name}: ${e.message}")
@@ -143,8 +154,15 @@ class CobblemonBattleAdapter {
                 battlePartyStores.forEach { tempStore ->
                     result.battle.battlePartyStores.add(tempStore)
                 }
+
+                // ANTI-DUPE: register every clone's UUID so all interaction with their entities is
+                // blocked for the battle's whole lifetime. A lingering clone entity after a forfeit
+                // let players pull the held item off the clone while the original kept its own.
+                val cloneUuids = battlePartyStores.flatMap { store -> store.mapNotNull { it.uuid } }
+                com.gashi.cobbleranked.feature.battle.BattleCloneRegistry.register(result.battle.battleId, cloneUuids)
+
                 logger.info("[BattleAdapter] Battle started successfully: ${result.battle.battleId}")
-                logger.info("[BattleAdapter] Added ${battlePartyStores.size} temp stores to battlePartyStores")
+                logger.info("[BattleAdapter] Added ${battlePartyStores.size} temp stores to battlePartyStores (${cloneUuids.size} clones registered)")
                 result.battle.battleId
             }
             is ErroredBattleStart -> {

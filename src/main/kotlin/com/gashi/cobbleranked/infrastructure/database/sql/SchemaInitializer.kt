@@ -51,9 +51,14 @@ object SchemaInitializer {
                     name VARCHAR(64) NOT NULL UNIQUE,
                     start_date DATE NOT NULL,
                     end_date DATE NOT NULL,
-                    is_active BOOLEAN DEFAULT TRUE
+                    is_active BOOLEAN DEFAULT TRUE,
+                    rewards_distributed BOOLEAN DEFAULT FALSE
                 )
             """.trimIndent())
+
+            // Existing installs: add the column (backfilled TRUE so already-paid seasons are never
+            // re-distributed by the startup reconciliation).
+            migrateSeasonsRewardsDistributed(conn, dialect)
 
             stmt.execute("""
                 CREATE TABLE IF NOT EXISTS pending_rewards (
@@ -69,6 +74,18 @@ object SchemaInitializer {
 
             // Migration: add created_at column to existing pending_rewards tables.
             migratePendingRewardsCreatedAt(conn, dialect)
+
+            // Purchasable cosmetic battle effects: ownership + equipped state. Lives in the shared
+            // DB so a purchase on one region is instantly valid on every other one.
+            stmt.execute("""
+                CREATE TABLE IF NOT EXISTS player_cosmetics (
+                    uuid VARCHAR(36) NOT NULL,
+                    cosmetic_id VARCHAR(64) NOT NULL,
+                    equipped BOOLEAN DEFAULT FALSE,
+                    acquired_at BIGINT DEFAULT 0,
+                    PRIMARY KEY (uuid, cosmetic_id)
+                )
+            """.trimIndent())
 
             stmt.execute("""
                 CREATE TABLE IF NOT EXISTS player_missions (
@@ -391,6 +408,32 @@ object SchemaInitializer {
      * Add `created_at` column to pending_rewards if missing. Used by the 30-day expiration
      * cleanup task to identify stale unclaimed rows.
      */
+    /**
+     * Adds `seasons.rewards_distributed`, the marker that stops the startup reconciliation from
+     * re-running distribution on every boot forever (which re-derived ranks from a live leaderboard
+     * and handed out second season prizes).
+     *
+     * CRITICAL: existing rows are backfilled to TRUE. Every season already in the table has already
+     * had its rewards distributed, so defaulting them to FALSE would make the very first boot after
+     * this update re-distribute them — exactly the bug we are fixing.
+     */
+    private fun migrateSeasonsRewardsDistributed(conn: Connection, dialect: SqlDialect) {
+        try {
+            if (!tableExists(conn, "seasons")) return
+            if (hasColumn(conn, "seasons", "rewards_distributed")) return
+
+            logger.info("[CobbleRanked] Migrating seasons: adding rewards_distributed column...")
+            conn.createStatement().use { stmt ->
+                stmt.execute("ALTER TABLE seasons ADD COLUMN rewards_distributed BOOLEAN DEFAULT FALSE")
+                // Backfill: pre-existing seasons were already paid out — never reconcile them again.
+                stmt.execute("UPDATE seasons SET rewards_distributed = TRUE")
+            }
+            logger.info("[CobbleRanked] seasons.rewards_distributed migration complete (existing seasons marked as already distributed)")
+        } catch (e: Exception) {
+            logger.warn("[CobbleRanked] seasons.rewards_distributed migration failed (will retry next start): ${e.message}")
+        }
+    }
+
     private fun migratePendingRewardsCreatedAt(conn: Connection, dialect: SqlDialect) {
         try {
             if (!tableExists(conn, "pending_rewards")) return

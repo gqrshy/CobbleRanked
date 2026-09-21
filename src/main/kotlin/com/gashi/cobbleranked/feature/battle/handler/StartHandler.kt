@@ -9,6 +9,7 @@ import com.gashi.cobbleranked.feature.battle.PlayerTimerService
 import com.gashi.cobbleranked.feature.music.MusicService
 import com.gashi.cobbleranked.infrastructure.lang.LangService
 import com.gashi.cobbleranked.integration.cobblemon.CobblemonBattleAdapter
+import com.gashi.cobbleranked.infrastructure.config.model.TieBreakSystem
 import com.gashi.cobbleranked.feature.validation.TeamValidator
 import kotlinx.coroutines.delay
 import net.minecraft.network.packet.s2c.play.SubtitleS2CPacket
@@ -109,7 +110,9 @@ class StartHandler(
             team1 = teams[players[0].uuid] ?: emptyList(),
             team2 = teams[players[1].uuid] ?: emptyList(),
             format = match.format,
-            levelCap = levelCap
+            levelCap = levelCap,
+            // Necesario para aplicar los baneos de formas (Mega/Z/Dynamax/Gmax/Tera) de ESTE formato.
+            formatConfig = formatConfig
         )
         val duration = System.currentTimeMillis() - startTime
         if (duration > 5000) {
@@ -146,17 +149,18 @@ class StartHandler(
             totalSeconds = timerMinutes * 60
         )
 
-        // Arm the per-player chess clock. This is THE anti-stall rule: exhaust your own budget and
-        // you lose, Showdown-style, so refusing to play can never win you the match.
-        //
-        // effectivePlayerTimer() clamps the budget to something the match can actually burn through.
-        // The configured 900s needed ~1170s of wall time against a 900s match cap, so the clock
-        // could never reach zero — which is why "[PlayerTimer] Player X ran out of time" had never
-        // once appeared in any server log. The rule was configured and silently inert.
-        //
-        // Safe to arm here: the match is still MatchState.Starting for the whole of this handler, so
-        // no turn timer can have fired yet and the clock is guaranteed live before the first turn.
+        // Arm the per-player chess-clock (anti-stall). A player who exhausts their own thinking
+        // budget loses DECISIVELY (TieBreakSystem.TIME) before the shared match clock can be dragged
+        // to a favorable HP-snapshot tie — so stalling on the move screen OR the forced-switch screen
+        // is strictly self-harming. Disabled when playerTimer <= 0.
+        // Safe to arm here: the match state is still MatchState.Starting throughout this handler, so
+        // no turn timer / onTurnStart can have fired yet (BattleCoordinator flips InProgress only
+        // AFTER handle() returns). The clock is therefore guaranteed active before the first turn.
         if (formatConfig != null && formatConfig.playerTimer > 0) {
+            // effectivePlayerTimer() clamps the budget to something the match can actually burn
+            // through. The configured 900s needed ~1170s of wall time against a 900s match cap, so
+            // the clock could never reach zero and the "you lose on time" rule never fired once in
+            // production. See FormatConfig.effectivePlayerTimer.
             val budget = formatConfig.effectivePlayerTimer()
             if (budget != formatConfig.playerTimer) {
                 CobbleRankedMod.logger.warn(

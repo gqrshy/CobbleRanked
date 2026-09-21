@@ -204,10 +204,18 @@ class LeaderboardGui(
         val rankText = if (isUnranked) LangService.getColored("leaderboard_player_unranked") else "#$rank"
 
         item.set(DataComponentTypes.CUSTOM_NAME, Text.literal(LangService.getColored("leaderboard_your_rank", "{leaderboard_rank}" to rankText)))
-        item.set(DataComponentTypes.LORE, LoreComponent(listOf(
+        val lore = mutableListOf<Text>(
             Text.literal(LangService.getColored("leaderboard_player_rank_lore_format", "{battle_format}" to format.name)),
             Text.literal(LangService.getColored("leaderboard_player_rank_lore_desc"))
-        )))
+        )
+        // Season-end countdown (active season only) so players see how long is left on the ladder.
+        val seasonManager = ServiceLocator.seasonManager
+        seasonManager?.currentSeason?.let {
+            lore.add(Text.empty())
+            lore.add(LangService.getText("player_info_season_ends_in",
+                "{season_time_remaining}" to seasonManager.getRemainingTimeFormatted()))
+        }
+        item.set(DataComponentTypes.LORE, LoreComponent(lore))
 
         return item
     }

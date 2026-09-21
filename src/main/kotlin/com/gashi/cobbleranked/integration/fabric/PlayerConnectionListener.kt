@@ -38,6 +38,9 @@ object PlayerConnectionListener {
 
         MusicService.stopAll(player)
 
+        // Drop the cosmetic cache for this player.
+        com.gashi.cobbleranked.feature.cosmetics.CosmeticService.clearCache(uuid)
+
         // Clear restrictions
         RestrictionService.clear(uuid)
 
@@ -60,21 +63,28 @@ object PlayerConnectionListener {
             .firstOrNull { match -> match.players.any { it.uuid == uuid } }
             ?: return
 
-        // Process forfeit for TeamSelection, Starting, and InProgress states
-        // Preparing state: player hasn't committed yet (MatchReadyGui), let cancelMatch handle it
         val state = match.state
+
+        // Preparing: el jugador aun no confirmo (MatchReadyGui) -> lo gestiona cancelMatch, sin ELO.
         if (state is MatchState.Preparing) return
 
-        // Determine winner and loser
-        val winnerUuids = match.players.filter { it.uuid != uuid }.map { it.uuid }
-        val loserUuids = listOf(uuid)
-
-        // ELO calculation is handled by EndHandler - don't duplicate here
-        val result = MatchResult(
-            winnerUuids = winnerUuids,
-            loserUuids = loserUuids,
-            reason = EndReason.DISCONNECT
-        )
+        // FIX (audit #1, parte A): una desconexion ANTES de que empiece el combate no debe puntuar.
+        // En TeamSelection / LeadSelection todavia no se ha lanzado un solo Pokemon (el battle se crea
+        // en StartHandler, ya en estado Starting), asi que aplicar una derrota ranked completa por
+        // caerse eligiendo equipo/leads es ELO regalado — la ventana es de ~90s por partida y, con el
+        // 9-13% de caidas medido en las regiones, es el camino frecuente. Listas vacias ->
+        // EndHandler.handle sale por handleDraw: sin ELO y sin fleeCount. Starting e InProgress SI
+        // puntuan (ya hay combate real).
+        val result = when (state) {
+            is MatchState.TeamSelection, is MatchState.LeadSelection ->
+                MatchResult(emptyList(), emptyList(), EndReason.ADMIN_CANCEL)
+            else ->
+                MatchResult(
+                    winnerUuids = match.players.filter { it.uuid != uuid }.map { it.uuid },
+                    loserUuids = listOf(uuid),
+                    reason = EndReason.DISCONNECT
+                )
+        }
 
         ServiceLocator.battleCoordinator.endMatch(match.id, result)
     }
@@ -93,6 +103,13 @@ object PlayerConnectionListener {
 
         // Notify the player about unclaimed rewards waiting in PendingRewardsGui.
         notifyPendingRewards(player)
+
+        // Warm the cosmetic cache so battle hooks never touch the DB mid-fight.
+        if (ServiceLocator.config.cosmetics.enabled) {
+            ServiceLocator.modScope.launch {
+                com.gashi.cobbleranked.feature.cosmetics.CosmeticService.refreshCache(uuid)
+            }
+        }
     }
 
     /**

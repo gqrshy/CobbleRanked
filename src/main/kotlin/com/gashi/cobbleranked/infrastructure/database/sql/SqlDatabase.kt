@@ -37,6 +37,10 @@ abstract class SqlDatabase : Database {
         SqlUsageStatsRepository(this)
     }
 
+    override val cosmeticRepository: com.gashi.cobbleranked.core.repository.CosmeticRepository by lazy {
+        com.gashi.cobbleranked.infrastructure.database.sql.repository.SqlCosmeticRepository(this)
+    }
+
     suspend fun <T> withConnection(block: suspend (Connection) -> T): T =
         withContext(Dispatchers.IO) {
             dataSource.connection.use { block(it) }

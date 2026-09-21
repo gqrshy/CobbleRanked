@@ -15,6 +15,47 @@ object ConfigLoader {
         )
     )
 
+    // Lenient recovery parser: ignores unknown/legacy keys. A single stray or renamed property must
+    // NOT collapse an entire config file to hard-coded defaults — for config.yaml that silently drops
+    // the database back to local SQLite instead of the configured MySQL/Mongo, which fragments
+    // leaderboards and rewards across instances. Known values are still type-checked here; only
+    // unrecognized keys are dropped.
+    private val lenientYaml = Yaml(
+        configuration = YamlConfiguration(
+            strictMode = false,
+            encodeDefaults = false
+        )
+    )
+
+    /**
+     * Parse [text] strictly; if that fails purely on unknown/legacy keys, retry leniently so the rest
+     * of the file (e.g. database.type) still loads. Returns null only if even the lenient parse fails
+     * (genuine syntax/type error) — callers then fall back to defaults.
+     */
+    private fun <T> decodeResilient(
+        serializer: kotlinx.serialization.KSerializer<T>,
+        text: String,
+        fileName: String
+    ): T? {
+        return try {
+            yaml.decodeFromString(serializer, text)
+        } catch (strict: Exception) {
+            try {
+                val recovered = lenientYaml.decodeFromString(serializer, text)
+                val banner = "━".repeat(72)
+                CobbleRankedMod.logger.warn(banner)
+                CobbleRankedMod.logger.warn("[CobbleRanked] CONFIG has unknown/legacy keys — IGNORED them and loaded the rest")
+                CobbleRankedMod.logger.warn("[CobbleRanked]   file: $fileName")
+                CobbleRankedMod.logger.warn("[CobbleRanked]   detail: ${strict.message}")
+                CobbleRankedMod.logger.warn("[CobbleRanked]   ► The file LOADED with its real values (NOT on defaults). Remove the listed key to silence this.")
+                CobbleRankedMod.logger.warn(banner)
+                recovered
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
     fun load(basePath: Path): AppConfig {
         basePath.createDirectories()
         val integrationsPath = basePath / "integrations"
@@ -36,7 +77,8 @@ object ConfigLoader {
             luckPerms = loadOrCreateBaseOrIntegrations(basePath, integrationsPath, LuckPermsConfig.serializer(), LuckPermsConfig(), "luckperms.yaml"),
             restrictions = loadOrCreate(basePath / "restrictions.yaml", RestrictionConfig.serializer(), RestrictionConfig(), "restrictions.yaml"),
             api = loadOrCreate(basePath / "api.yaml", ApiConfig.serializer(), ApiConfig(), "api.yaml"),
-            sounds = loadOrCreate(basePath / "sounds.yaml", SoundConfig.serializer(), SoundConfig(), "sounds.yaml")
+            sounds = loadOrCreate(basePath / "sounds.yaml", SoundConfig.serializer(), SoundConfig(), "sounds.yaml"),
+            cosmetics = loadOrCreate(basePath / "cosmetics.yaml", CosmeticsConfig.serializer(), CosmeticsConfig(), "cosmetics.yaml")
         )
     }
 
@@ -145,19 +187,17 @@ object ConfigLoader {
 
         return when {
             path.exists() -> {
-                try {
-                    yaml.decodeFromString(serializer, path.readText())
-                } catch (e: Exception) {
-                    // FIX (audit B5): SHOUT loud so admins notice. Silently falling back to
-                    // defaults has burned multiple players.
+                decodeResilient(serializer, path.readText(), path.fileName.toString()) ?: run {
+                    // Even lenient parsing failed → genuine syntax/type error. SHOUT loud (audit B5):
+                    // silently falling back to defaults has burned multiple players.
                     val banner = "━".repeat(72)
                     CobbleRankedMod.logger.error(banner)
                     CobbleRankedMod.logger.error("[CobbleRanked] CONFIG PARSE FAILED — falling back to hard-coded defaults")
                     CobbleRankedMod.logger.error("[CobbleRanked]   file: ${path.fileName}")
-                    CobbleRankedMod.logger.error("[CobbleRanked]   error: ${e.message}")
+                    CobbleRankedMod.logger.error("[CobbleRanked]   ► This is a real syntax/type error (not just an unknown key).")
                     CobbleRankedMod.logger.error("[CobbleRanked]   ► Server is using DEFAULTS until this file is fixed.")
                     CobbleRankedMod.logger.error("[CobbleRanked]   ► Run /rankedadmin reload after fixing.")
-                    CobbleRankedMod.logger.error(banner, e)
+                    CobbleRankedMod.logger.error(banner)
                     default
                 }
             }
@@ -233,10 +273,8 @@ object ConfigLoader {
 
         return when {
             integrationsFile.exists() -> {
-                try {
-                    yaml.decodeFromString(serializer, integrationsFile.readText())
-                } catch (e: Exception) {
-                    CobbleRankedMod.logger.error("Failed to parse config ${integrationsFile.fileName}: ${e.message}. Using defaults.", e)
+                decodeResilient(serializer, integrationsFile.readText(), integrationsFile.fileName.toString()) ?: run {
+                    CobbleRankedMod.logger.error("Failed to parse config ${integrationsFile.fileName}: real syntax/type error. Using defaults.")
                     default
                 }
             }
@@ -252,10 +290,8 @@ object ConfigLoader {
                 // Fallback: check base directory for legacy config
                 val legacyFile = basePath / resourceName
                 if (legacyFile.exists()) {
-                    try {
-                        yaml.decodeFromString(serializer, legacyFile.readText())
-                    } catch (e: Exception) {
-                        CobbleRankedMod.logger.error("Failed to parse legacy config ${legacyFile.fileName}: ${e.message}. Using defaults.", e)
+                    decodeResilient(serializer, legacyFile.readText(), legacyFile.fileName.toString()) ?: run {
+                        CobbleRankedMod.logger.error("Failed to parse legacy config ${legacyFile.fileName}: real syntax/type error. Using defaults.")
                         default
                     }
                 } else {
@@ -278,11 +314,10 @@ object ConfigLoader {
     }
 
     fun <T> reload(path: Path, serializer: kotlinx.serialization.KSerializer<T>): T? {
-        return try {
-            yaml.decodeFromString(serializer, path.readText())
-        } catch (e: Exception) {
-            com.gashi.cobbleranked.CobbleRankedMod.logger.error("Failed to reload config from $path: ${e.message}", e)
-            null
+        val result = decodeResilient(serializer, path.readText(), path.fileName.toString())
+        if (result == null) {
+            com.gashi.cobbleranked.CobbleRankedMod.logger.error("Failed to reload config from $path (real syntax/type error)")
         }
+        return result
     }
 }
