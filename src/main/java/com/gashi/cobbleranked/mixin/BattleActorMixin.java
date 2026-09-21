@@ -37,6 +37,7 @@ public abstract class BattleActorMixin {
     @Inject(method = "setActionResponses", at = @At("HEAD"))
     private void cobbleranked$validateActionResponses(List<ShowdownActionResponse> responses, CallbackInfo ci) {
         BattleActor actor = (BattleActor) (Object) this;
+        cobbleranked$rechazaEleccionTardia(actor);
         for (ShowdownActionResponse response : responses) {
             if (!(response instanceof MoveActionResponse)) {
                 continue;
@@ -48,6 +49,50 @@ public abstract class BattleActorMixin {
                 throw new IllegalActionChoiceException(actor, "Illegal characters in battle action");
             }
         }
+    }
+
+    /**
+     * v2.0.90 · Rechaza la eleccion que llega DESPUES de que el reloj haya contestado por el mismo
+     * turno. Reporte del staff: "cuando estan en el cambio de pokemon y cambian justo antes de que
+     * se acabe el tiempo se bugea la partida".
+     *
+     * <p>Cobblemon no comprueba {@code mustChoose} en {@code setActionResponses}: ANADE la
+     * respuesta a la lista. Si el reloj ya mando el `default` del post-KO y 100 ms despues entra el
+     * cambio que el jugador pulso, el mismo request recibe dos elecciones, Showdown rechaza la
+     * segunda, la lambda de salida del Pokemon revienta y el `switchFuture` se queda sin completar:
+     * el gate {@code dispatchResult} no vuelve a abrirse y la partida se congela hasta que el
+     * watchdog la cierra como empate (medido en Kanto el 20-sept 20:45).
+     *
+     * <p>Lanzar {@code IllegalActionChoiceException} es la via limpia: Cobblemon la recoge y vuelve
+     * a pedir la eleccion, igual que hace la validacion de caracteres de arriba. La marca se borra
+     * al armar el turno siguiente, asi que esto nunca puede bloquear una eleccion legitima.
+     */
+    private static void cobbleranked$rechazaEleccionTardia(BattleActor actor) {
+        try {
+            if (!(actor instanceof PlayerBattleActor)) {
+                return;
+            }
+            UUID actorUuid = actor.getUuid();
+            UUID battleId = ServiceLocator.INSTANCE.getBattleStateManager().getBattleIdByPlayer(actorUuid);
+            if (battleId == null) {
+                return;
+            }
+            if (!ServiceLocator.INSTANCE.getBattleStateManager().isTrackedBattle(battleId)) {
+                return;
+            }
+            if (!TurnTimerService.yaRespondioElReloj(battleId, actorUuid)) {
+                return;
+            }
+            // El actor ya no debe elegir: su turno lo cerro el reloj. Cualquier respuesta que llegue
+            // ahora es la tardia, y es la que congela el combate.
+            if (actor.getMustChoose()) {
+                return;
+            }
+        } catch (Exception ignored) {
+            return;   // ante la duda, no se estorba al combate
+        }
+        throw new IllegalActionChoiceException(actor,
+                "El tiempo del turno ya se agoto y se jugo la accion por defecto");
     }
 
     private static boolean cobbleranked$hasIllegalChars(String s) {

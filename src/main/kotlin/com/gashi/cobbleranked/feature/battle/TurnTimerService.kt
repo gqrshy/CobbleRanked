@@ -60,6 +60,39 @@ object TurnTimerService {
     private val pendingTimeouts = ConcurrentHashMap<String, Long>()
 
     /**
+     * v2.0.90 · Turnos que YA contestó el reloj, por "battleId:actorUuid".
+     *
+     * Reporte del staff: *"cuando estan en el cambio de pokemon y cambian justo antes de que se
+     * acabe el tiempo se bugea la partida"*. Medido en el log de Kanto (20-sept 20:45): la batalla
+     * se queda con `turn=8 dispatches=0`, los dos actores con `mustChoose=false` y `request=null`,
+     * el watchdog repone el gate tres veces sin efecto y el combate acaba en EMPATE sin ELO.
+     *
+     * La carrera, con las dos tareas en el hilo del servidor y en este orden:
+     *   1. vence el reloj y [autoSelectMove] pasa su guardia (`mustChoose` todavia true) y manda
+     *      `default` con [submitDefaults]; Cobblemon lo acepta y baja `mustChoose`
+     *   2. llega el paquete del cambio que el jugador pulso 100 ms antes
+     *   3. `BattleActor.setActionResponses` **no tiene guardia de `mustChoose` y ANADE** a
+     *      `responses` (asi esta documentado en [autoSelectMove]): el mismo request recibe dos
+     *      elecciones
+     *   4. Showdown rechaza la segunda, la lambda de salida del Pokemon revienta y el
+     *      `switchFuture` del post-KO se queda sin completar → el gate `dispatchResult` no vuelve a
+     *      abrirse y `tick()` sale en cada tick: exactamente el estado medido
+     *
+     * La guardia del paso 1 no puede cerrar esto, porque en su instante el jugador aun no habia
+     * contestado. Hay que cerrarlo en el paso 3: este mapa deja constancia de que el reloj ya
+     * contesto por ese actor y [BattleActorMixin] rechaza la eleccion tardia con
+     * `IllegalActionChoiceException`, la unica via de rechazo de la que Cobblemon se recupera
+     * limpiamente. Se limpia al armar el turno siguiente, asi que no puede bloquear una eleccion
+     * legitima.
+     */
+    private val respondioElReloj = ConcurrentHashMap<String, Long>()
+
+    /** true si el reloj ya mando la accion por defecto de este actor en el turno en curso. */
+    @JvmStatic
+    fun yaRespondioElReloj(battleId: UUID, actorUuid: UUID): Boolean =
+        respondioElReloj.containsKey("$battleId:$actorUuid")
+
+    /**
      * STALL DETECTOR state, keyed by battleId: last observed progress signature, when it was first
      * seen unchanged, and how many nudges we have already written.
      *
@@ -123,6 +156,9 @@ object TurnTimerService {
      */
     fun startTimer(battleId: UUID, actor: BattleActor, timeoutSeconds: Int) {
         cancelTimer(battleId, actor.uuid)
+        // v2.0.90 · turno nuevo: el reloj vuelve a no haber contestado, asi que la proxima eleccion
+        // de este jugador es legitima y no se le puede rechazar. Ver [respondioElReloj].
+        respondioElReloj.remove("$battleId:${actor.uuid}")
 
         val generation = generationCounter.incrementAndGet()
         timerGeneration.computeIfAbsent(battleId) { ConcurrentHashMap() }[actor.uuid] = generation
@@ -239,6 +275,7 @@ object TurnTimerService {
         timerGeneration.remove(battleId)
         deadStateFirstSeen.keys.removeIf { it.startsWith("$battleId:") }
         pendingTimeouts.keys.removeIf { it.startsWith("$battleId:") }
+        respondioElReloj.keys.removeIf { it.startsWith("$battleId:") }
         afkStreak.keys.removeIf { it.startsWith("$battleId:") }
         afkTotal.keys.removeIf { it.startsWith("$battleId:") }
         afkSilence.keys.removeIf { it.startsWith("$battleId:") }
@@ -685,7 +722,12 @@ object TurnTimerService {
             if (actor is PlayerBattleActor) {
                 actor.entity?.sendMessage(LangService.getText("turn_timeout_message"), false)
             }
-            autoSelectMove(actor)
+            // v2.0.90 · Si el reloj contesta por el actor, queda anotado: la eleccion que el
+            // jugador mando un instante antes llegara DESPUES y Cobblemon la anadiria al mismo
+            // request, que es lo que congela el combate. Ver [respondioElReloj].
+            if (autoSelectMove(actor)) {
+                respondioElReloj["$battleId:${actor.uuid}"] = System.currentTimeMillis()
+            }
             noteTurnExpired(battleId, actor, timeoutSeconds)
             // Stop player timer countdown and add increment (same as cancelTimer path)
             if (PlayerTimerService.isActive(battleId)) {
@@ -698,16 +740,17 @@ object TurnTimerService {
         }
     }
 
-    private fun autoSelectMove(actor: BattleActor) {
+    /** @return true si el reloj llego a mandar la accion por defecto de este actor. */
+    private fun autoSelectMove(actor: BattleActor): Boolean {
         // CRITICAL: never submit for an actor that is not currently choosing. `request` stays
         // non-null until the WHOLE side's responses are flushed (writeShowdownResponse) — it is NOT
         // nulled when this actor picks. Verified in Cobblemon 1.7.3 bytecode: setActionResponses has
         // no mustChoose guard and APPENDS to `responses`, so a stale/ghost timer firing after this
         // actor already chose would double-submit, corrupt the Showdown write and freeze the battle.
-        if (!actor.mustChoose) return
-        val request = actor.request ?: return
+        if (!actor.mustChoose) return false
+        val request = actor.request ?: return false
         // Force switch must always be responded to, even when wait is set (double KO scenario)
-        if (request.wait && !request.forceSwitch.any { it }) return
+        if (request.wait && !request.forceSwitch.any { it }) return false
 
         // Submit Showdown "default" for every slot. `default` is ALWAYS legal (Showdown's autoChoose
         // resolves a valid move+target or switch server-side), unlike our previous hand-built picks:
@@ -718,11 +761,12 @@ object TurnTimerService {
         if (!submitDefaults(actor)) {
             logger.error("Default auto-select failed for actor ${actor.uuid} — force-ending match to avoid a frozen battle")
             forceEndForStall(actor)
-            return
+            return false
         }
 
         // Detect total knockout (double-KO where Cobblemon may not fire BATTLE_VICTORY).
         checkTotalKnockout(actor)
+        return true
     }
 
     /**
