@@ -286,11 +286,13 @@ class EndHandler(
         val server = ServiceLocator.server ?: return
         val safeName = player.name.string.replace(Regex("[;|&$()<>`\\\\]"), "")
 
-        commands.forEach { cmd ->
-            val processedCommand = cmd
-                .replace("{player}", safeName)
-                .replace("{uuid}", player.uuidAsString)
-            com.gashi.cobbleranked.integration.arclight.CommandExecutor.execute(server, processedCommand)
+        val processed = commands.map { cmd ->
+            cmd.replace("{player}", safeName).replace("{uuid}", player.uuidAsString)
+        }
+        // Called from the BattleCoordinator coroutine: commands must run on the server thread (Bukkit rejects
+        // async dispatch and plugins mutate state). Season, rank and milestone rewards already do this.
+        server.execute {
+            processed.forEach { com.gashi.cobbleranked.integration.arclight.CommandExecutor.execute(server, it) }
         }
     }
 

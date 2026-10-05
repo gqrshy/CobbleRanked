@@ -58,7 +58,8 @@ object CommandExecutor {
         val root = command.substringBefore(' ')
         return try {
             val tree = server.commandManager.dispatcher.root
-            tree.getChild(root) != null || tree.getChild(root.lowercase()) != null
+            // exact literal only: Brigadier is case-sensitive, so "ECO give" must go to Bukkit (which is not)
+            tree.getChild(root) != null
         } catch (e: Exception) {
             // Can't inspect the tree: prefer Bukkit on Arclight (its CommandMap also wraps vanilla
             // and mod commands), never both.
