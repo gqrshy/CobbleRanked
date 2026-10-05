@@ -19,10 +19,17 @@ import java.util.concurrent.ConcurrentHashMap
 object LeaderboardCache {
     private val logger = LoggerFactory.getLogger(LeaderboardCache::class.java)
     private val cache = ConcurrentHashMap<BattleFormat, CacheEntry>()
-    private val archiveCache = ConcurrentHashMap<BattleFormat, List<LeaderboardEntry>>()
+    private val archiveCache = ConcurrentHashMap<BattleFormat, ArchiveCacheEntry>()
     private val archiveLoading = ConcurrentHashMap<BattleFormat, Boolean>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private const val TTL_MS = 30_000L
+    private const val ARCHIVE_TTL_MS = 60_000L
+
+    private data class ArchiveCacheEntry(
+        val seasonName: String,
+        val data: List<LeaderboardEntry>,
+        val timestamp: Long
+    )
 
     private data class CacheEntry(
         val data: List<FormatStats>,
@@ -53,45 +60,58 @@ object LeaderboardCache {
         return entry.data.take(limit)
     }
 
+    /**
+     * Final top of the most recently ENDED season (shown while off-season).
+     *
+     * Source of truth is the shared database (`seasons` + `format_stats`), never the local JSON in
+     * config/cobbleranked/archives: that file is written only by the instance that wins the
+     * season-end CAS (markEndedIfActiveByName). On a network where several servers share one MySQL
+     * the others never get it, and they kept showing an archive from seasons ago (Kanto and Kalos
+     * still showed Season 1 after Season 3 ended on 2026-09-20; only Pruebas had the new file).
+     * SeasonArchive also memoised its first answer for the whole JVM life, so even a new file was
+     * never picked up until a restart.
+     *
+     * The cache is keyed by the season it was built from and refreshed every [ARCHIVE_TTL_MS], so
+     * the top switches to the season that just ended as soon as it ends.
+     */
     fun getArchive(format: BattleFormat): List<LeaderboardEntry> {
-        archiveCache[format]?.let { return it }
-
-        val seasonManager = ServiceLocator.seasonManager ?: return emptyList()
-
-        val archive = seasonManager.getSeasonArchive().getLastEndedSeasonArchive()
-        if (archive != null) {
-            val entries = archive.leaderboards[format.name] ?: emptyList()
-            archiveCache[format] = entries
-            return entries
-        }
-
-        if (archiveLoading.putIfAbsent(format, true) != null) {
-            return emptyList()
-        }
-
-        scope.launch {
-            try {
-                val lastSeason = ServiceLocator.seasonRepository.findLastEnded() ?: return@launch
-                val entries = ServiceLocator.formatStatsRepository.findTopByFormat(format, lastSeason.name, 100).map { stats ->
-                    LeaderboardEntry(
-                        uuid = stats.uuid.toString(),
-                        playerName = "",
-                        elo = stats.elo,
-                        wins = stats.wins,
-                        matches = stats.matches,
-                        winRate = if (stats.matches > 0) stats.wins.toDouble() / stats.matches else 0.0
-                    )
-                }
-                archiveCache[format] = entries
-                logger.info("Loaded off-season leaderboard from DB for $format: ${entries.size} entries")
-            } catch (e: Exception) {
-                logger.error("Failed to load archive leaderboard for $format", e)
-            } finally {
-                archiveLoading.remove(format)
+        val cached = archiveCache[format]
+        val now = System.currentTimeMillis()
+        if (cached == null || now - cached.timestamp > ARCHIVE_TTL_MS) {
+            if (archiveLoading.putIfAbsent(format, true) == null) {
+                scope.launch { loadArchive(format) }
             }
         }
+        return cached?.data ?: emptyList()
+    }
 
-        return emptyList()
+    /** Kick off loading the ended-season top for every ranked format (used right after a season ends). */
+    fun preloadArchives() {
+        BattleFormat.entries.filter { !it.isRandomBattle }.forEach { getArchive(it) }
+    }
+
+    private suspend fun loadArchive(format: BattleFormat) {
+        try {
+            val lastSeason = ServiceLocator.seasonRepository.findLastEnded() ?: return
+            val entries = ServiceLocator.formatStatsRepository.findTopByFormat(format, lastSeason.name, 100).map { stats ->
+                LeaderboardEntry(
+                    uuid = stats.uuid.toString(),
+                    playerName = "",
+                    elo = stats.elo,
+                    wins = stats.wins,
+                    matches = stats.matches,
+                    winRate = if (stats.matches > 0) stats.wins.toDouble() / stats.matches else 0.0
+                )
+            }
+            val previous = archiveCache.put(format, ArchiveCacheEntry(lastSeason.name, entries, System.currentTimeMillis()))
+            if (previous?.seasonName != lastSeason.name) {
+                logger.info("Loaded off-season leaderboard for $format from season '${lastSeason.name}': ${entries.size} entries")
+            }
+        } catch (e: Exception) {
+            logger.error("Failed to load archive leaderboard for $format", e)
+        } finally {
+            archiveLoading.remove(format)
+        }
     }
 
     private suspend fun loadFromDatabase(format: BattleFormat, limit: Int): List<FormatStats> {

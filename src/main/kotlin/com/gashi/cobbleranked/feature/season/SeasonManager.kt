@@ -282,6 +282,7 @@ class SeasonManager(
             currentSeason = null
             currentScheduledSeason = null
             logger.info("Synced off-season state from schedule")
+            LeaderboardCache.preloadArchives()
         }
     }
 
@@ -608,6 +609,9 @@ class SeasonManager(
         currentScheduledSeason = null
 
         logger.info("Season ended - entering off-season mode")
+        // Show the season that just ended in the top right away (read from the shared DB, so
+        // every instance gets it, not only the one that wrote the local archive file).
+        LeaderboardCache.preloadArchives()
     }
 
     /**

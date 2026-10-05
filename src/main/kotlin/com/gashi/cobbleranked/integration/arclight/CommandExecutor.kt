@@ -6,17 +6,20 @@ import net.fabricmc.loader.api.FabricLoader
 import net.minecraft.server.MinecraftServer
 
 /**
- * Dual-dispatch command executor for hybrid Fabric/Arclight environments.
+ * Single-dispatch command executor for hybrid Fabric/Arclight environments.
  *
- * Problem: On Arclight (Bukkit-on-Fabric), the vanilla [net.minecraft.server.command.CommandManager]
- * does NOT dispatch Bukkit plugin commands. Calling `executeWithPrefix` for a plugin command like
- * `eco give Player 100` silently does nothing — vanilla CommandManager has no node registered for it.
+ * Every command is executed by EXACTLY ONE dispatcher:
+ * - If its root literal is registered in the vanilla Brigadier tree (vanilla, Fabric mods, and — on
+ *   Arclight — Bukkit plugin commands, which Arclight merges into that tree), it goes through
+ *   `CommandManager.executeWithPrefix`.
+ * - Otherwise, on Arclight, it goes through `Bukkit.getServer().dispatchCommand(console, cmd)`.
  *
- * Solution: try vanilla CommandManager first (handles `/give`, `/effect`, `/tellraw`, etc.).
- * If Arclight is detected, ALSO try `Bukkit.getServer().dispatchCommand(getConsoleSender(), cmd)`
- * which routes through Bukkit's SimplePluginManager and reaches plugin commands.
- *
- * On vanilla Fabric (non-Arclight), only the vanilla path runs — zero overhead.
+ * History (2.0.91): this used to run the vanilla path AND the Bukkit path for every command. On
+ * Arclight both dispatchers know every command (plugin commands live in the Brigadier tree and
+ * vanilla/mod commands live in Bukkit's CommandMap), so every reward command ran TWICE: one season
+ * reward claim paid `admineconomy add scc`, `ruleta add` and `crates key give` two times each
+ * (Kalos log 2026-09-20 22:00:34, TommyTT7 1481 -> 2731 SCC for a 1250 SCC prize). Milestones,
+ * rank rewards, battle-end and mission commands were doubled the same way.
  *
  * All Bukkit interaction is reflection-only so this class does NOT compile-depend on Bukkit.
  */
@@ -31,38 +34,47 @@ object CommandExecutor {
     }
 
     /**
-     * Execute a single command. Strips leading `/` if present.
+     * Execute a single command exactly once. Strips leading `/` if present.
      *
-     * @return true if at least one dispatcher accepted the command (does not guarantee success).
+     * @return true if a dispatcher accepted the command (does not guarantee success).
      */
     fun execute(server: MinecraftServer, command: String): Boolean {
         val cleaned = command.trim().removePrefix("/")
         if (cleaned.isEmpty()) return false
 
-        var vanillaOk = false
-        var bukkitOk = false
+        val useVanilla = !isArclight || isInBrigadierTree(server, cleaned)
+        val accepted = if (useVanilla) dispatchVanilla(server, cleaned) else dispatchBukkit(cleaned)
 
-        // Path 1: vanilla CommandManager (covers vanilla + Fabric mod commands)
-        try {
-            server.commandManager.executeWithPrefix(server.commandSource, cleaned)
-            vanillaOk = true
-        } catch (e: Exception) {
-            CobbleRankedMod.logger.debug("[CommandExecutor] Vanilla dispatch failed for `$cleaned`: ${e.message}")
-        }
-
-        // Path 2: Bukkit dispatcher (covers plugin commands on Arclight)
-        if (isArclight) {
-            bukkitOk = dispatchBukkit(cleaned)
-        }
-
-        if (!vanillaOk && !bukkitOk) {
+        if (!accepted) {
             // ERROR not warn: a rejected command usually means a plugin is missing/offline, which
             // for a reward command silently burns a real prize. Ops must see this.
             CobbleRankedMod.logger.error("[CommandExecutor] No dispatcher accepted command `$cleaned` — is the target plugin installed and enabled?")
         }
-        return vanillaOk || bukkitOk
+        return accepted
     }
 
+    /** True if the command's root literal is registered in the server's Brigadier dispatcher. */
+    private fun isInBrigadierTree(server: MinecraftServer, command: String): Boolean {
+        val root = command.substringBefore(' ')
+        return try {
+            val tree = server.commandManager.dispatcher.root
+            tree.getChild(root) != null || tree.getChild(root.lowercase()) != null
+        } catch (e: Exception) {
+            // Can't inspect the tree: prefer Bukkit on Arclight (its CommandMap also wraps vanilla
+            // and mod commands), never both.
+            CobbleRankedMod.logger.debug("[CommandExecutor] Could not inspect Brigadier tree for `$command`: ${e.message}")
+            false
+        }
+    }
+
+    private fun dispatchVanilla(server: MinecraftServer, command: String): Boolean =
+        try {
+            server.commandManager.executeWithPrefix(server.commandSource, command)
+            true
+        } catch (e: Exception) {
+            CobbleRankedMod.logger.debug("[CommandExecutor] Vanilla dispatch failed for `$command`: ${e.message}")
+            false
+        }
     /**
      * Execute a list of commands. Skips blanks. Logs failures but does not throw.
      */
