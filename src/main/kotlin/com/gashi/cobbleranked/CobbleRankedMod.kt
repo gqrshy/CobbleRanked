@@ -94,6 +94,11 @@ object CobbleRankedMod : ModInitializer {
 
         ServerLifecycleEvents.SERVER_STOPPING.register { _ ->
             logger.info("[$MOD_ID] Server stopping...")
+            try {
+                if (ServiceLocator.isInitialized()) ServiceLocator.battleCoordinator.onServerStopping()
+            } catch (e: Exception) {
+                logger.error("[$MOD_ID] Match cleanup on stop failed: ${e.message}", e)
+            }
             CobblemonEventListener.unregister()
             RestrictionService.clearAll()
             ServiceLocator.shutdown()

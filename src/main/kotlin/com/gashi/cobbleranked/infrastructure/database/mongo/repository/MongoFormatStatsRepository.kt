@@ -70,7 +70,10 @@ class MongoFormatStatsRepository(private val database: MongoDatabase) : FormatSt
             collection.find(
                 Filters.and(
                     Filters.eq("format", format.name),
-                    Filters.eq("season_name", seasonName)
+                    Filters.eq("season_name", seasonName),
+                    // Same rule as the SQL repository: carried-over players with no match this
+                    // season are not ranked.
+                    Filters.gt("matches", 0)
                 )
             )
                 .sort(Sorts.orderBy(Sorts.descending("elo"), Sorts.ascending("uuid")))
@@ -81,12 +84,14 @@ class MongoFormatStatsRepository(private val database: MongoDatabase) : FormatSt
 
     override suspend fun getRank(uuid: UUID, format: BattleFormat, seasonName: String): Int =
         withContext(Dispatchers.IO) {
-            val elo = find(uuid, format, seasonName)?.elo ?: return@withContext 0
+            val own = find(uuid, format, seasonName)?.takeIf { it.matches > 0 } ?: return@withContext 0
+            val elo = own.elo
             val higherCount = collection.countDocuments(
                 Filters.and(
                     Filters.eq("format", format.name),
                     Filters.eq("season_name", seasonName),
-                    Filters.gt("elo", elo)
+                    Filters.gt("elo", elo),
+                    Filters.gt("matches", 0)
                 )
             )
             (higherCount + 1).toInt()

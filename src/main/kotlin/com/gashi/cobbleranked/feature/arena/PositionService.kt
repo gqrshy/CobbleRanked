@@ -45,7 +45,11 @@ object PositionService {
      * Restore player to their saved position.
      * Does NOT remove the position - caller must call clear() after successful teleport.
      */
-    fun restore(player: ServerPlayerEntity): Boolean {
+    /**
+     * @param clearOnSuccess forget the saved position only once the teleport has actually happened,
+     *        so a failed or abandoned restore (chunk load, disconnect) can be retried later.
+     */
+    fun restore(player: ServerPlayerEntity, clearOnSuccess: Boolean = false): Boolean {
         val pos = positions[player.uuid] ?: run {
             CobbleRankedMod.logger.warn("[PositionService] No saved position for player ${player.uuid}")
             return false
@@ -85,6 +89,7 @@ object PositionService {
                                 player.teleport(world, pos.x, pos.y, pos.z, setOf(), pos.yaw, pos.pitch)
                             }
                             CobbleRankedMod.logger.info("[PositionService] Successfully teleported ${player.uuid} to $worldId")
+                            if (clearOnSuccess) positions.remove(player.uuid, pos)
                         } catch (e: Exception) {
                             CobbleRankedMod.logger.error("Failed to teleport player ${player.uuid}: ${e.message}", e)
                         }
@@ -92,6 +97,27 @@ object PositionService {
                 }
         }
         return true
+    }
+
+    /**
+     * Synchronous restore for SERVER_STOPPING: the deferred [restore] would be queued on a server
+     * that never ticks again, leaving the player saved inside the arena. Must run on the server
+     * thread. Returns true if the player was moved.
+     */
+    fun restoreNow(player: ServerPlayerEntity): Boolean {
+        val pos = positions[player.uuid] ?: return false
+        val server = ServiceLocator.server ?: return false
+        val worldId = Identifier.tryParse(pos.worldId) ?: return false
+        val world = server.getWorld(RegistryKey.of(RegistryKeys.WORLD, worldId)) ?: return false
+        return try {
+            com.gashi.cobbleranked.feature.restriction.TeleportGuard.allowing(player.uuid) {
+                player.teleport(world, pos.x, pos.y, pos.z, setOf(), pos.yaw, pos.pitch)
+            }
+            true
+        } catch (e: Exception) {
+            CobbleRankedMod.logger.error("[PositionService] Shutdown restore failed for ${player.uuid}: ${e.message}", e)
+            false
+        }
     }
 
     /**

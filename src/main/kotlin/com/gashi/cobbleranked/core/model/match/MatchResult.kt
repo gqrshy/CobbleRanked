@@ -19,5 +19,7 @@ enum class EndReason {
     TIMEOUT,
     DISCONNECT,
     DEATH,
-    ADMIN_CANCEL
+    ADMIN_CANCEL,
+    /** Showdown itself declared a tie (`|tie`). No ELO, like every draw. */
+    DRAW
 }

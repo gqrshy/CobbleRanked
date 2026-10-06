@@ -49,7 +49,11 @@ object AsyncExecutor {
             }
         }
 
-        latch.await()
+        // Bounded: during shutdown the queued block may never run, and an unbounded await would
+        // park this coroutine thread forever.
+        if (!latch.await(60, java.util.concurrent.TimeUnit.SECONDS)) {
+            throw IllegalStateException("Timed out after 60s waiting for the server thread")
+        }
         exception?.let { throw it }
         @Suppress("UNCHECKED_CAST")
         return result as T

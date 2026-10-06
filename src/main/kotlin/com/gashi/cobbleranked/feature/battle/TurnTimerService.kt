@@ -87,6 +87,26 @@ object TurnTimerService {
      */
     private val respondioElReloj = ConcurrentHashMap<String, Long>()
 
+    /**
+     * The last request each actor was asked to answer, keyed "battleId:actorUuid". Cobblemon nulls
+     * `actor.request` as soon as a choice is written, so after a rejected choice ([Invalid choice] →
+     * mustChoose=true, request=null) or a stall this is the only record of what Showdown is still
+     * waiting for. It decides whether a recovery may use `default` (move request) or must name a
+     * switch-in explicitly (switch request — `default` there crashes Showdown, see [SafeAutoChoice]).
+     */
+    private val lastRequests = ConcurrentHashMap<String, ShowdownActionRequest>()
+
+    /**
+     * True while the server itself is submitting a timed-out actor's choice. BattleActorMixin's
+     * "choice accepted" hook cannot tell that apart from a real player choice, and it used to reset
+     * the AFK streak on every auto-select — so the streak never went past 1 and the
+     * "N turns in a row" rule could never fire. The mixin skips its player bookkeeping while set.
+     */
+    private val autoSubmitting = ThreadLocal.withInitial { false }
+
+    @JvmStatic
+    fun isAutoSubmitting(): Boolean = autoSubmitting.get()
+
     /** true si el reloj ya mando la accion por defecto de este actor en el turno en curso. */
     @JvmStatic
     fun yaRespondioElReloj(battleId: UUID, actorUuid: UUID): Boolean =
@@ -155,10 +175,11 @@ object TurnTimerService {
      * Start a turn timer for a battle actor.
      */
     fun startTimer(battleId: UUID, actor: BattleActor, timeoutSeconds: Int) {
-        cancelTimer(battleId, actor.uuid)
+        cancelTimer(battleId, actor.uuid, creditIncrement = false)
         // v2.0.90 · turno nuevo: el reloj vuelve a no haber contestado, asi que la proxima eleccion
         // de este jugador es legitima y no se le puede rechazar. Ver [respondioElReloj].
         respondioElReloj.remove("$battleId:${actor.uuid}")
+        actor.request?.let { lastRequests["$battleId:${actor.uuid}"] = it }
 
         val generation = generationCounter.incrementAndGet()
         timerGeneration.computeIfAbsent(battleId) { ConcurrentHashMap() }[actor.uuid] = generation
@@ -229,7 +250,8 @@ object TurnTimerService {
     /**
      * Cancel a turn timer when player manually acts.
      */
-    fun cancelTimer(battleId: UUID, actorUuid: UUID) {
+    @JvmOverloads
+    fun cancelTimer(battleId: UUID, actorUuid: UUID, creditIncrement: Boolean = true) {
         activeTimers[battleId]?.remove(actorUuid)?.cancel()
         turnStartTimes[battleId]?.remove(actorUuid)
         sendingActionBar[battleId]?.remove(actorUuid)
@@ -239,8 +261,10 @@ object TurnTimerService {
         // and leaving the key behind would make the watchdog skip a genuinely un-armed actor.
         pendingTimeouts.remove("$battleId:$actorUuid")
 
-        // Notify player timer service that the turn ended (adds increment)
-        if (PlayerTimerService.isActive(battleId)) {
+        // Notify player timer service that the turn ended (adds increment). Only for a real end of
+        // turn: a RE-ARM (startTimer -> here, e.g. a watchdog re-arm or a restored request) must
+        // not refund thinking time for a move that was never made.
+        if (creditIncrement && PlayerTimerService.isActive(battleId)) {
             PlayerTimerService.onTurnEnd(battleId, actorUuid)
         }
 
@@ -276,6 +300,7 @@ object TurnTimerService {
         deadStateFirstSeen.keys.removeIf { it.startsWith("$battleId:") }
         pendingTimeouts.keys.removeIf { it.startsWith("$battleId:") }
         respondioElReloj.keys.removeIf { it.startsWith("$battleId:") }
+        lastRequests.keys.removeIf { it.startsWith("$battleId:") }
         afkStreak.keys.removeIf { it.startsWith("$battleId:") }
         afkTotal.keys.removeIf { it.startsWith("$battleId:") }
         afkSilence.keys.removeIf { it.startsWith("$battleId:") }
@@ -311,6 +336,8 @@ object TurnTimerService {
         for (match in matches) {
             val state = match.state
             if (state !is com.gashi.cobbleranked.core.model.match.MatchState.InProgress) continue
+            // Its result is already being applied; nothing here may act on it any more.
+            if (ServiceLocator.battleCoordinator.isEnding(match.id)) continue
             val battle = com.cobblemon.mod.common.battles.BattleRegistry.getBattle(state.battleId)
             if (battle == null) {
                 // REAPER (audit #6): match InProgress cuyo battle YA NO existe en el registro. Antes
@@ -338,6 +365,7 @@ object TurnTimerService {
                 continue
             }
             orphanFirstSeen.remove(match.id)
+            if (endIfShowdownTied(match.id, state.battleId, battle)) continue
             for (actor in battle.actors) {
                 if (actor !is PlayerBattleActor) continue
                 val deadKey = "${state.battleId}:${actor.uuid}"
@@ -364,13 +392,7 @@ object TurnTimerService {
                     val firstSeen = deadStateFirstSeen.putIfAbsent(deadKey, System.currentTimeMillis())
                     if (firstSeen != null && System.currentTimeMillis() - firstSeen >= DEAD_STATE_GRACE_MS) {
                         deadStateFirstSeen.remove(deadKey)
-                        logger.error("[Watchdog] DEAD STATE detected (mustChoose=true, request=null) for actor ${actor.uuid} in battle ${state.battleId} — Showdown rejected a choice ([Invalid choice]). Forcing raw 'default' to unfreeze.")
-                        try {
-                            battle.writeShowdownAction(">${actor.showdownId} default")
-                        } catch (e: Exception) {
-                            logger.error("[Watchdog] Raw default recovery FAILED for ${actor.uuid} — force-ending match to avoid permanent freeze", e)
-                            forceEndForStall(actor)
-                        }
+                        recoverDeadState(battle, actor, state.battleId)
                     }
                     continue
                 }
@@ -413,6 +435,90 @@ object TurnTimerService {
             // Battle-level net for the "nobody owes anything and nothing moves" state that every
             // per-actor branch above is blind to. See [stallSignature].
             checkForStall(match.id, state.battleId, battle)
+        }
+    }
+
+    /**
+     * A REAL draw. Showdown ends a battle as a tie with a bare `|tie` line (both sides out of
+     * Pokemon with no faint data, Endless Battle Clause, `>forcetie`). Cobblemon's interpreter has
+     * parsers for `win` but not for `tie`, so nothing fires: no BATTLE_VICTORY, the battle is never
+     * ended, and before this check the match sat frozen until the stall detector closed it ~45s
+     * later as an "engine hang". Here it closes at once, as what it is.
+     */
+    private fun endIfShowdownTied(
+        matchId: UUID,
+        battleId: UUID,
+        battle: com.cobblemon.mod.common.api.battles.model.PokemonBattle
+    ): Boolean {
+        if (battle.ended) return false
+        val tied = try {
+            battle.showdownMessages.takeLast(3).any { message ->
+                message.lineSequence().any { it == "|tie" || it.startsWith("|tie|") }
+            }
+        } catch (e: Exception) {
+            false
+        }
+        if (!tied) return false
+
+        val hpRemaining = mutableMapOf<UUID, Int>()
+        val faintedCounts = mutableMapOf<UUID, Int>()
+        for (actor in battle.actors) {
+            val uuid = actor.getPlayerUUIDs().firstOrNull() ?: continue
+            hpRemaining[uuid] = actor.pokemonList.sumOf { it.health }
+            // MatchResult.faintedCounts = opponent Pokemon this player defeated.
+            faintedCounts[uuid] = battle.actors.filter { it !== actor }
+                .sumOf { other -> other.pokemonList.count { it.health <= 0 } }
+        }
+        logger.info("[Watchdog] Showdown declared a tie in battle $battleId (match $matchId) — closing as a draw.")
+        clearStall(battleId)
+        ServiceLocator.battleCoordinator.endMatch(
+            matchId,
+            MatchResult(
+                winnerUuids = emptyList(),
+                loserUuids = emptyList(),
+                reason = EndReason.DRAW,
+                faintedCounts = faintedCounts,
+                hpRemaining = hpRemaining,
+                turnCount = battle.turn
+            )
+        )
+        return true
+    }
+
+    /**
+     * [Invalid choice] dead state: Showdown rejected the choice that Cobblemon already flushed, so
+     * Cobblemon set mustChoose=true but left request=null, and every re-choice from the client is
+     * dropped. Showdown is still waiting for an answer to the SAME request (a rejected choice does
+     * not advance it), so we hand that request back to Cobblemon and to the client: the player can
+     * choose again, and the MakeChoice packet re-arms the turn timer through PlayerBattleActorMixin.
+     *
+     * Only without a remembered request do we fall back to a raw write, and even then never a bare
+     * `default` for a switch request (see [SafeAutoChoice]).
+     */
+    private fun recoverDeadState(
+        battle: com.cobblemon.mod.common.api.battles.model.PokemonBattle,
+        actor: BattleActor,
+        battleId: UUID
+    ) {
+        val remembered = lastRequests["$battleId:${actor.uuid}"]
+        try {
+            if (remembered != null) {
+                logger.error(
+                    "[Watchdog] DEAD STATE (mustChoose=true, request=null) for ${actor.uuid} in battle $battleId — " +
+                        "Showdown rejected a choice. Restoring the pending request (forceSwitch=${remembered.forceSwitch}) so it can be answered again."
+                )
+                actor.request = remembered
+                actor.responses.clear()
+                actor.sendUpdate(com.cobblemon.mod.common.net.messages.client.battle.BattleQueueRequestPacket(remembered))
+                actor.sendUpdate(com.cobblemon.mod.common.net.messages.client.battle.BattleMakeChoicePacket())
+                return
+            }
+            val line = SafeAutoChoice.rawLine(actor.showdownId, null)
+            logger.error("[Watchdog] DEAD STATE for ${actor.uuid} in battle $battleId with no remembered request — writing '$line'")
+            battle.writeShowdownAction(line!!)
+        } catch (e: Exception) {
+            logger.error("[Watchdog] Dead-state recovery FAILED for ${actor.uuid} — force-ending match to avoid a permanent freeze", e)
+            forceEndForStall(actor)
         }
     }
 
@@ -487,9 +593,12 @@ object TurnTimerService {
             } catch (e: Exception) {
                 logger.error("[Watchdog] STALL: no se pudo reponer el gate: ${e.message}")
             }
+            // Never a bare `default` towards a side whose last request was a switch: that is the
+            // input that crashes Showdown in the first place (see [SafeAutoChoice]).
             for (actor in battle.actors) {
                 try {
-                    battle.writeShowdownAction(">${actor.showdownId} default")
+                    val line = SafeAutoChoice.rawLine(actor.showdownId, lastRequests["$battleId:${actor.uuid}"])
+                    if (line != null) battle.writeShowdownAction(line)
                 } catch (e: Exception) {
                     logger.error("[Watchdog] STALL nudge failed for ${actor.showdownId} in battle $battleId: ${e.message}")
                 }
@@ -566,9 +675,19 @@ object TurnTimerService {
             // parked on an UntilDispatch. Never call canProceed() here — UntilDispatch.canProceed
             // invokes `afterAction` as a side effect when the condition holds (@21-29), so probing
             // it from a logger would fire real battle logic.
+            // The tail of Cobblemon's own battle log holds the last line WRITTEN to Showdown and the
+            // last message received from it. When Showdown dies, that last write is the input that
+            // killed it — the one fact every earlier stall line was missing.
+            val tail = battle.battleLog.asReversed().asSequence()
+                .filter { it.isNotBlank() }
+                .take(4)
+                .map { it.replace('\n', ' ').take(160) }
+                .toList()
+                .asReversed()
+                .joinToString(" || ")
             "turn=${battle.turn} dispatches=${battle.dispatches.size} " +
                 "gate=${battle.dispatchResult?.let { it::class.java.simpleName } ?: "null"} " +
-                "started=${battle.started} ended=${battle.ended} | $actors"
+                "started=${battle.started} ended=${battle.ended} | $actors | log: $tail"
         } catch (e: Exception) {
             "<no legible: ${e.message}>"
         }
@@ -690,6 +809,12 @@ object TurnTimerService {
         timerGeneration.clear()
         deadStateFirstSeen.clear()
         pendingTimeouts.clear()
+        respondioElReloj.clear()
+        lastRequests.clear()
+        afkStreak.clear()
+        afkTotal.clear()
+        afkSilence.clear()
+        orphanFirstSeen.clear()
         stallSignature.clear()
         stallFirstSeen.clear()
         stallNudges.clear()
@@ -752,13 +877,13 @@ object TurnTimerService {
         // Force switch must always be responded to, even when wait is set (double KO scenario)
         if (request.wait && !request.forceSwitch.any { it }) return false
 
-        // Submit Showdown "default" for every slot. `default` is ALWAYS legal (Showdown's autoChoose
-        // resolves a valid move+target or switch server-side), unlike our previous hand-built picks:
-        // the getPNX target heuristic could produce choices that passed Cobblemon's isValid but were
-        // REJECTED by Showdown post-flush ([Invalid choice]) — pushing the battle into the
-        // unrecoverable dead state (mustChoose=true, request=null) this very timeout system was
-        // supposed to prevent. Deliberately boring and bulletproof.
-        if (!submitDefaults(actor)) {
+        // Move request: Showdown "default" for every slot (its autoChoose always finds a legal
+        // move+target, unlike the old hand-built picks that Showdown could reject post-flush).
+        // Switch request: an explicit "switch <Pokemon>" per forced slot. `default` on a switch
+        // request crashes Cobblemon's Showdown fork and silently kills the battle — that was the
+        // "take too long to switch after a K.O. and the ranked ends in a draw" bug. See
+        // [SafeAutoChoice].
+        if (!submitAutoChoice(actor, request)) {
             logger.error("Default auto-select failed for actor ${actor.uuid} — force-ending match to avoid a frozen battle")
             forceEndForStall(actor)
             return false
@@ -770,17 +895,33 @@ object TurnTimerService {
     }
 
     /**
-     * Submit a Showdown "default" response for every active slot. Showdown's `default` is always a
-     * legal action (it auto-resolves move/switch), so this is the safe universal fallback that
-     * guarantees the turn is answered. Returns true on success.
+     * Answer the pending request for [actor] through Cobblemon (so its own state stays coherent):
+     * `default` for a move request, explicit switches for a switch request. Returns true when the
+     * choice was accepted.
      */
-    private fun submitDefaults(actor: BattleActor): Boolean {
+    private fun submitAutoChoice(actor: BattleActor, request: ShowdownActionRequest): Boolean {
         return try {
-            val defaults: List<ShowdownActionResponse> = actor.activePokemon.indices.map { DefaultActionResponse() }
-            actor.setActionResponses(defaults)
-            true
+            val responses = SafeAutoChoice.build(actor, request) ?: run {
+                logger.warn("[TurnTimer] No valid auto-choice for actor ${actor.uuid} (forceSwitch=${request.forceSwitch})")
+                return false
+            }
+            autoSubmitting.set(true)
+            try {
+                actor.setActionResponses(responses)
+            } finally {
+                autoSubmitting.set(false)
+            }
+            if (SafeAutoChoice.isForcedSwitch(request)) {
+                logger.info(
+                    "[TurnTimer] Forced switch timed out for ${actor.uuid} in battle ${actor.battle.battleId}: " +
+                        "sent ${responses.joinToString { it.javaClass.simpleName }}"
+                )
+            }
+            // setActionResponses returns silently (nothing taken) on request==null or an oversized
+            // list; only a lowered mustChoose proves the answer was accepted.
+            !actor.mustChoose
         } catch (e: Exception) {
-            logger.warn("submitDefaults failed for actor ${actor.uuid}: ${e.message}")
+            logger.warn("[TurnTimer] Auto-choice failed for actor ${actor.uuid}: ${e.message}")
             false
         }
     }

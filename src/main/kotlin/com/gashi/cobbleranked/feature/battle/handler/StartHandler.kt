@@ -24,7 +24,16 @@ class StartHandler(
     private val config get() = ServiceLocator.config.battle
     private val musicConfig get() = ServiceLocator.config.music
 
-    suspend fun handle(match: Match, teams: Map<UUID, List<Pokemon>>): UUID? {
+    /**
+     * @param onBattleCreated called on the server thread in the same tick the Cobblemon battle is
+     *        created; returns false when the match is no longer registered, in which case the
+     *        battle is ended immediately and this returns null.
+     */
+    suspend fun handle(
+        match: Match,
+        teams: Map<UUID, List<Pokemon>>,
+        onBattleCreated: (UUID) -> Boolean = { true }
+    ): UUID? {
         val players = match.players.mapNotNull { getPlayer(it.uuid) }
         if (players.size < 2) return null
 
@@ -99,8 +108,46 @@ class StartHandler(
         // Verify both players are still online before starting battle
         val allOnline = players.all { getPlayer(it.uuid) != null }
         if (!allOnline) return null
+        // An admin forceend or a disconnect may have closed the match during the ceremony above.
+        if (ServiceLocator.battleStateManager.getMatch(match.id) == null) return null
 
         val levelCap = formatConfig?.levelCap
+
+        // Clocks are armed inside the creation callback, on the server thread, BEFORE the battle
+        // becomes tracked (InProgress): the first turn request can only be dispatched on a later
+        // tick, so the chess clock is guaranteed to exist when turn 1 arms its timer.
+        val startClocks: (UUID) -> Unit = { battleId ->
+            // Overall match duration limit
+            BattleTimerService.startTimer(
+                battleId = battleId,
+                matchId = match.id,
+                playerUuids = match.players.map { it.uuid },
+                totalSeconds = timerMinutes * 60
+            )
+            // Per-player chess clock (anti-stall): a player who exhausts their own thinking budget
+            // loses decisively. effectivePlayerTimer() clamps the budget to something the match can
+            // actually burn through (the configured 900s needed ~1170s against a 900s match cap, so
+            // the lose-on-time rule never fired). Disabled when playerTimer <= 0.
+            if (formatConfig != null && formatConfig.playerTimer > 0) {
+                val budget = formatConfig.effectivePlayerTimer()
+                if (budget != formatConfig.playerTimer) {
+                    CobbleRankedMod.logger.warn(
+                        "[PlayerTimer] playerTimer=${formatConfig.playerTimer}s es inalcanzable con " +
+                            "turnTimer=${formatConfig.turnTimer}s, incremento=${formatConfig.playerTimerIncrement}s y " +
+                            "matchDuration=${formatConfig.matchDuration}min — recortado a ${budget}s para que la " +
+                            "derrota por tiempo pueda ocurrir de verdad."
+                    )
+                }
+                PlayerTimerService.startTimer(
+                    battleId = battleId,
+                    matchId = match.id,
+                    playerUuids = match.players.map { it.uuid },
+                    totalSeconds = budget,
+                    incrementSeconds = formatConfig.playerTimerIncrement,
+                    tieBreakSystem = formatConfig.playerTimerTieBreak
+                )
+            }
+        }
 
         // Track battle start timing for debugging slow starts
         val startTime = System.currentTimeMillis()
@@ -112,7 +159,16 @@ class StartHandler(
             format = match.format,
             levelCap = levelCap,
             // Necesario para aplicar los baneos de formas (Mega/Z/Dynamax/Gmax/Tera) de ESTE formato.
-            formatConfig = formatConfig
+            formatConfig = formatConfig,
+            onCreated = { id ->
+                startClocks(id)
+                val tracked = onBattleCreated(id)
+                if (!tracked) {
+                    BattleTimerService.cleanupBattle(id)
+                    PlayerTimerService.stopTimer(id)
+                }
+                tracked
+            }
         )
         val duration = System.currentTimeMillis() - startTime
         if (duration > 5000) {
@@ -139,45 +195,6 @@ class StartHandler(
                     onlinePlayer.sendMessage(broadcastMessage, false)
                 }
             }
-        }
-
-        // Start battle timer (overall match duration limit)
-        BattleTimerService.startTimer(
-            battleId = battleId,
-            matchId = match.id,
-            playerUuids = match.players.map { it.uuid },
-            totalSeconds = timerMinutes * 60
-        )
-
-        // Arm the per-player chess-clock (anti-stall). A player who exhausts their own thinking
-        // budget loses DECISIVELY (TieBreakSystem.TIME) before the shared match clock can be dragged
-        // to a favorable HP-snapshot tie — so stalling on the move screen OR the forced-switch screen
-        // is strictly self-harming. Disabled when playerTimer <= 0.
-        // Safe to arm here: the match state is still MatchState.Starting throughout this handler, so
-        // no turn timer / onTurnStart can have fired yet (BattleCoordinator flips InProgress only
-        // AFTER handle() returns). The clock is therefore guaranteed active before the first turn.
-        if (formatConfig != null && formatConfig.playerTimer > 0) {
-            // effectivePlayerTimer() clamps the budget to something the match can actually burn
-            // through. The configured 900s needed ~1170s of wall time against a 900s match cap, so
-            // the clock could never reach zero and the "you lose on time" rule never fired once in
-            // production. See FormatConfig.effectivePlayerTimer.
-            val budget = formatConfig.effectivePlayerTimer()
-            if (budget != formatConfig.playerTimer) {
-                CobbleRankedMod.logger.warn(
-                    "[PlayerTimer] playerTimer=${formatConfig.playerTimer}s es inalcanzable con " +
-                        "turnTimer=${formatConfig.turnTimer}s, incremento=${formatConfig.playerTimerIncrement}s y " +
-                        "matchDuration=${formatConfig.matchDuration}min — recortado a ${budget}s para que la " +
-                        "derrota por tiempo pueda ocurrir de verdad."
-                )
-            }
-            PlayerTimerService.startTimer(
-                battleId = battleId,
-                matchId = match.id,
-                playerUuids = match.players.map { it.uuid },
-                totalSeconds = budget,
-                incrementSeconds = formatConfig.playerTimerIncrement,
-                tieBreakSystem = formatConfig.playerTimerTieBreak
-            )
         }
 
         // Play battle music AFTER battle starts

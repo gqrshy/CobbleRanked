@@ -1,5 +1,6 @@
 package com.gashi.cobbleranked.integration.fabric
 
+import com.gashi.cobbleranked.util.AsyncExecutor
 import com.gashi.cobbleranked.CobbleRankedMod
 import com.gashi.cobbleranked.ServiceLocator
 import com.gashi.cobbleranked.core.model.match.EndReason
@@ -54,8 +55,11 @@ object PlayerConnectionListener {
         // Remove from queue
         ServiceLocator.queueManager.removeFromQueue(uuid)
 
-        // Handle active match forfeit
-        handleMatchForfeit(uuid)
+        // Handle active match forfeit. On Arclight this event can arrive on a Netty IO thread
+        // (production logs: "[Netty Epoll Server IO #23/INFO] ... Ending match ... DISCONNECT"),
+        // while the server thread may be ending the same battle; the result is decided on the
+        // server thread so both paths are serialised and endMatch's guard sees them in order.
+        AsyncExecutor.runOnMainThread { handleMatchForfeit(uuid) }
     }
 
     private fun handleMatchForfeit(uuid: UUID) {
@@ -94,6 +98,16 @@ object PlayerConnectionListener {
 
         // Clear stale restrictions - if player is not in queue/match, remove any leftover restrictions
         cleanupStaleRestrictions(uuid)
+
+        // A player who disconnected mid-match was saved by the game inside the arena. Their
+        // pre-match position is still remembered (for up to an hour): send them back there.
+        if (!ServiceLocator.battleCoordinator.isInMatch(uuid) &&
+            com.gashi.cobbleranked.feature.arena.PositionService.get(uuid) != null
+        ) {
+            CobbleRankedMod.logger.info("[Join] ${player.name.string} left a match while offline; restoring pre-match position")
+            // Keep it if the restore could not even be scheduled (e.g. that world is not loaded).
+            com.gashi.cobbleranked.feature.arena.PositionService.restore(player, clearOnSuccess = true)
+        }
 
         // Cross-server: Check for pending battle result
         checkAndDisplayBattleResult(player)

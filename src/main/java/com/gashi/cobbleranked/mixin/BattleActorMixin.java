@@ -66,6 +66,12 @@ public abstract class BattleActorMixin {
      * <p>Lanzar {@code IllegalActionChoiceException} es la via limpia: Cobblemon la recoge y vuelve
      * a pedir la eleccion, igual que hace la validacion de caracteres de arriba. La marca se borra
      * al armar el turno siguiente, asi que esto nunca puede bloquear una eleccion legitima.
+     *
+     * <p>2.0.93: this guard did NOT fix the draws. In Cobblemon 1.8.1 BattleSelectActionsHandler
+     * already drops any choice that arrives with mustChoose=false, so the late choice never reaches
+     * this method. The real cause was the timer itself answering a forced switch with Showdown's
+     * {@code default}, which crashes Cobblemon's Showdown fork (see SafeAutoChoice). Kept only as a
+     * harmless defensive check for other callers of setActionResponses.
      */
     private static void cobbleranked$rechazaEleccionTardia(BattleActor actor) {
         try {
@@ -123,6 +129,13 @@ public abstract class BattleActorMixin {
             // still owed. @At("RETURN") fires on those too. Only cancel the timer when the choice
             // was actually ACCEPTED, which is exactly when mustChoose flipped to false.
             if (actor.getMustChoose()) {
+                return;
+            }
+
+            // The turn timer is answering for an AFK player: TurnTimerService does its own
+            // bookkeeping (AFK counters, clock) right after; treating this as "the player acted"
+            // would reset the AFK streak every single time.
+            if (TurnTimerService.isAutoSubmitting()) {
                 return;
             }
 

@@ -206,18 +206,9 @@ class MatchReadyGui(
                                 CobbleRankedMod.logger.warn("[MatchReadyGui] Cannot re-queue: no active season")
                                 return@launch
                             }
-                        val stats = ServiceLocator.formatStatsRepository.find(player.uuid, matchFormat, seasonName)
-                        ServiceLocator.queueManager?.addToQueue(
-                            playerUuid = player.uuid,
-                            format = matchFormat,
-                            stats = stats,
-                            isRanked = isRanked
-                        )
-                        ServiceLocator.server?.execute {
-                            player.sendMessage(LangService.getText("match_ready_requeued", "{format}" to matchFormat.displayName))
-                        }
+                        requeueAfterCancel(seasonName)
                     } catch (e: Exception) {
-                        // Log error but don't block
+                        CobbleRankedMod.logger.warn("[MatchReadyGui] Re-queue after opponent timeout failed: ${e.message}", e)
                     }
                 }
             }
@@ -254,7 +245,7 @@ class MatchReadyGui(
                             }
                         }
                     } catch (e: Exception) {
-                        // Log error but don't block timeout handling
+                        CobbleRankedMod.logger.warn("[MatchReadyGui] Flee count/penalty update failed: ${e.message}", e)
                     }
                 }
             }
@@ -327,6 +318,38 @@ class MatchReadyGui(
     }
 
     /**
+     * Put the player back in the queue once the cancelled match has really let go of them.
+     *
+     * The opponent-timeout notification races the match's own cancelMatch: re-queueing while the
+     * player is still registered in the match was rejected, and re-queueing between cancelMatch's
+     * unregister and its removeFromQueue was undone a moment later. Either way the player was told
+     * "you are back in the queue" and was not. Wait for the match to release them, then report
+     * only what actually happened.
+     */
+    private suspend fun requeueAfterCancel(seasonName: String) {
+        var waitedMs = 0L
+        while (ServiceLocator.battleCoordinator.isInMatch(player.uuid) && waitedMs < 10_000L) {
+            kotlinx.coroutines.delay(250)
+            waitedMs += 250
+        }
+        kotlinx.coroutines.delay(500)
+        val stats = ServiceLocator.formatStatsRepository.find(player.uuid, matchFormat, seasonName)
+        val result = ServiceLocator.queueManager.addToQueue(
+            playerUuid = player.uuid,
+            format = matchFormat,
+            stats = stats,
+            isRanked = isRanked
+        )
+        if (result is com.gashi.cobbleranked.feature.queue.QueueResult.Success) {
+            ServiceLocator.server?.execute {
+                player.sendMessage(LangService.getText("match_ready_requeued", "{format}" to matchFormat.displayName))
+            }
+        } else {
+            CobbleRankedMod.logger.info("[MatchReadyGui] Re-queue of ${player.name.string} not done: $result")
+        }
+    }
+
+    /**
      * Called when opponent timed out. If this player was ready, re-queue them.
      */
     fun onMatchCanceledByOpponentTimeout(wasReady: Boolean) {
@@ -356,18 +379,9 @@ class MatchReadyGui(
                                     CobbleRankedMod.logger.warn("[MatchReadyGui] Cannot re-queue: no active season")
                                     return@launch
                                 }
-                            val stats = ServiceLocator.formatStatsRepository.find(player.uuid, matchFormat, seasonName)
-                            ServiceLocator.queueManager?.addToQueue(
-                                playerUuid = player.uuid,
-                                format = matchFormat,
-                                stats = stats,
-                                isRanked = isRanked
-                            )
-                            ServiceLocator.server?.execute {
-                                player.sendMessage(LangService.getText("match_ready_requeued", "{format}" to matchFormat.displayName))
-                            }
+                            requeueAfterCancel(seasonName)
                         } catch (e: Exception) {
-                            // Log error but don't block
+                            CobbleRankedMod.logger.warn("[MatchReadyGui] Re-queue failed: ${e.message}", e)
                         }
                     }
                 }

@@ -232,6 +232,16 @@ object PlayerTimerService {
         otherPlayer: UUID
     ) {
         ServiceLocator.server?.execute {
+            // Stale-closure guard: this closure was queued when the clock hit zero, but the
+            // player's move may have been processed first in the same tick, crediting the
+            // increment. Only a clock that is STILL at zero (and a battle still timed) loses.
+            val remainingMs = remainingTime[battleId]?.get(timedOutPlayer)
+            if (remainingMs == null || remainingMs > 0) {
+                logger.debug("[PlayerTimer] Timeout for $timedOutPlayer in battle $battleId no longer applies (remaining=${remainingMs}ms)")
+                return@execute
+            }
+            if (ServiceLocator.battleCoordinator.isEnding(config.matchId)) return@execute
+
             // Check battle still exists
             val battle = BattleRegistry.getBattle(battleId)
             if (battle == null) {

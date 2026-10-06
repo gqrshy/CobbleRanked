@@ -42,8 +42,34 @@ class EndHandler(
     private val config get() = ServiceLocator.config.battle
 
     suspend fun handle(match: Match, result: MatchResult, teams: Map<UUID, List<Pokemon>> = emptyMap()) {
-        val seasonName = ServiceLocator.getCurrentSeasonName()
-        val isRanked = match.type == MatchType.RANKED
+        // A match is rated in the season it STARTED in, and only while that season is still the
+        // active one. A match still running when the season closed used to be rated against
+        // "Unknown" (no active season -> getCurrentSeasonName's fallback), creating ghost rows with
+        // a default 1000 ELO — 8 such rows exist from the Season 2 -> 3 rollover.
+        val activeSeason = ServiceLocator.seasonManager?.currentSeason?.name
+        val seasonName = match.seasonName ?: ServiceLocator.getCurrentSeasonName()
+        val seasonEndedMidMatch = match.type == MatchType.RANKED &&
+            match.seasonName != null && match.seasonName != activeSeason
+        if (seasonEndedMidMatch) {
+            CobbleRankedMod.logger.warn(
+                "[EndHandler] Match ${match.id} started in '${match.seasonName}' but the active season is now " +
+                    "'${activeSeason ?: "none"}' — result recorded without ELO."
+            )
+        }
+        // The in-memory season can lag behind the shared DB: another region may already have closed
+        // the season (CAS on `seasons`) and be reading the final standings for rewards. Ask the DB
+        // itself right before writing, so no ELO lands in a season that is already closed.
+        val closedInDb = match.type == MatchType.RANKED && !seasonEndedMidMatch && try {
+            ServiceLocator.seasonRepository.findCurrent()?.name != seasonName
+        } catch (e: Exception) {
+            // Fail closed: if the shared DB cannot confirm the season is open, do not rate.
+            CobbleRankedMod.logger.warn("[EndHandler] Could not confirm season '$seasonName' is still open: ${e.message}")
+            true
+        }
+        if (closedInDb) {
+            CobbleRankedMod.logger.warn("[EndHandler] Match ${match.id}: season '$seasonName' is no longer active in the database — result recorded without ELO.")
+        }
+        val isRanked = match.type == MatchType.RANKED && !seasonEndedMidMatch && !closedInDb && seasonName != "Unknown"
 
         // FIX (audit A1): record the pair as "recent opponents" only when the match has
         // actually finished — recording at startMatch was making 2-player queues stall.

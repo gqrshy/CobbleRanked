@@ -57,7 +57,11 @@ object PlaceholderService {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val refreshing = ConcurrentHashMap<String, Boolean>()
 
-    private data class CachedValue(val value: String, val timestamp: Long)
+    // seasonTag: active season when the value was COMPUTED. A value from another season is never
+    // served, even if a slow refresh wrote it back after a season change cleared the cache.
+    private data class CachedValue(val value: String, val timestamp: Long, val seasonTag: String? = null)
+
+    private fun currentSeasonTag(): String? = ServiceLocator.seasonManager?.currentSeason?.name
 
     fun setPlayerContext(player: ServerPlayerEntity?) {
         if (player != null) {
@@ -87,7 +91,7 @@ object PlaceholderService {
             return result
         }
 
-        val cached = cache[cacheKey]
+        val cached = cache[cacheKey]?.takeIf { it.seasonTag == currentSeasonTag() }
         val now = System.currentTimeMillis()
 
         if (cached != null) {
@@ -119,10 +123,16 @@ object PlaceholderService {
      */
     private fun scheduleRefresh(cacheKey: String, key: String, player: ServerPlayerEntity?) {
         if (refreshing.putIfAbsent(cacheKey, true) != null) return
+        val startedEpoch = epoch
+        val startedTag = currentSeasonTag()
         scope.launch {
             try {
                 val result = computeDatabaseValue(key, player)
-                cache[cacheKey] = CachedValue(result, System.currentTimeMillis())
+                // A season change cleared the cache while this query ran: its value belongs to the
+                // old season and must not be put back.
+                if (epoch == startedEpoch) {
+                    cache[cacheKey] = CachedValue(result, System.currentTimeMillis(), startedTag)
+                }
             } finally {
                 refreshing.remove(cacheKey)
             }
@@ -161,8 +171,19 @@ object PlaceholderService {
         else -> key
     }
 
+    // "top_singles_1_name" also contains "singles_": without the top_ exclusion every global top
+    // placeholder was cached and queried once PER PLAYER instead of once.
     private fun isPlayerSpecific(key: String): Boolean =
-        listOf("singles_", "doubles_", "triples_").any { key.contains(it) }
+        !key.contains("top_") && listOf("singles_", "doubles_", "triples_").any { key.contains(it) }
+
+    /**
+     * Season whose numbers the stat/top placeholders show: the active one, or — off-season — the
+     * one that just ended, so holograms and scoreboards show the final standings instead of "N/A"
+     * (or the ghost rows written under "Unknown"). Same source as the off-season GUI top.
+     */
+    private suspend fun statsSeasonName(): String? =
+        ServiceLocator.seasonManager?.currentSeason?.name
+            ?: ServiceLocator.seasonRepository.findLastEnded()?.name
 
     /** Fallback value for a player format stat. Returns null when [stat] is unrecognized. */
     private fun formatStatFallback(stat: String, @Suppress("UNUSED_PARAMETER") noPlayer: Boolean): String? = when (stat) {
@@ -184,7 +205,7 @@ object PlaceholderService {
         if (player == null) return formatStatFallback(stat, noPlayer = true) ?: key
 
         return try {
-            val seasonName = ServiceLocator.seasonManager?.currentSeason?.name ?: "Unknown"
+            val seasonName = statsSeasonName() ?: return formatStatFallback(stat, noPlayer = false) ?: key
             val stats = ServiceLocator.formatStatsRepository.find(player.uuid, format, seasonName)
             val elo = stats?.elo ?: RatingService.getStartingElo()
             val wins = stats?.wins ?: 0
@@ -258,7 +279,7 @@ object PlaceholderService {
         if (rank < 1 || rank > 100) return "-"
 
         return try {
-            val seasonName = ServiceLocator.seasonManager?.currentSeason?.name ?: "Unknown"
+            val seasonName = statsSeasonName() ?: return getTopPlayerFallback(field)
             val topPlayers = ServiceLocator.formatStatsRepository.findTopByFormat(format, seasonName, rank)
 
             if (topPlayers.size < rank) return getTopPlayerFallback(field)
@@ -290,7 +311,7 @@ object PlaceholderService {
     private fun getTierName(elo: Int): String = RankTier.fromElo(elo).displayName
 
     private suspend fun getPlayerRank(uuid: UUID, format: BattleFormat): String {
-        val seasonName = ServiceLocator.seasonManager?.currentSeason?.name ?: "Unknown"
+        val seasonName = statsSeasonName() ?: return "-"
         val topPlayers = ServiceLocator.formatStatsRepository.findTopByFormat(format, seasonName, 100)
         val index = topPlayers.indexOfFirst { it.uuid == uuid }
         return if (index >= 0) (index + 1).toString() else "-"
@@ -343,7 +364,13 @@ object PlaceholderService {
         }
     }
 
+    /** Bumped by [clearCache]; refreshes started before a clear do not write back. */
+    @Volatile
+    private var epoch = 0L
+
+    /** Drop every cached value. Called by SeasonManager whenever a season starts or ends. */
     fun clearCache() {
+        epoch++
         cache.clear()
         refreshing.clear()
     }

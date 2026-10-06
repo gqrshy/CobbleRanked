@@ -15,6 +15,7 @@ import com.gashi.cobbleranked.infrastructure.lang.LangService
 import com.gashi.cobbleranked.integration.crossserver.CrossServerManager
 import com.gashi.cobbleranked.integration.crossserver.VelocityTransfer
 import com.gashi.cobbleranked.presentation.notification.AdminNotification
+import com.gashi.cobbleranked.util.AsyncExecutor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -49,6 +50,10 @@ class BattleCoordinator(
     // Track matches being ended to prevent duplicate processing (race condition guard)
     private val endingMatches = ConcurrentHashMap.newKeySet<UUID>()
 
+    // Battle created for each match, independent of the match state (which endMatch replaces with
+    // Ended): the source endMatch uses to tear the battle down.
+    private val matchBattles = ConcurrentHashMap<UUID, UUID>()
+
     // Cooldown for arena availability notifications (5 minutes)
     private val NOTIFICATION_COOLDOWN = 300000L
     private var lastNoArenaNotification = 0L
@@ -77,13 +82,20 @@ class BattleCoordinator(
                 MatchPlayer(pair.player2.uuid, team = 1, elo = pair.player2.elo)
             ),
             state = MatchState.Preparing,
-            startedAt = Instant.now()
+            startedAt = Instant.now(),
+            seasonName = ServiceLocator.seasonManager?.currentSeason?.name
         )
 
         stateManager.register(match)
 
         // Fire MATCH_FOUND event for external integrations
-        CobbleRankedEvents.MATCH_FOUND.invoker().onMatchFound(match)
+        // A throwing external listener must not abort us between register() and the lifecycle
+        // launch: that left a zombie match holding the arena and both players at ARENA level.
+        try {
+            CobbleRankedEvents.MATCH_FOUND.invoker().onMatchFound(match)
+        } catch (e: Exception) {
+            CobbleRankedMod.logger.error("[BattleCoordinator] MATCH_FOUND listener failed for match ${match.id}: ${e.message}", e)
+        }
 
         // NOTE (audit A1/A3): `recordBattle` is now called from EndHandler when the match
         // actually completes — recording at startMatch caused two-player queues to stall for
@@ -147,13 +159,20 @@ class BattleCoordinator(
                 MatchPlayer(pair.player2.uuid, team = 1, elo = pair.player2.elo)
             ),
             state = MatchState.Preparing,
-            startedAt = Instant.now()
+            startedAt = Instant.now(),
+            seasonName = ServiceLocator.seasonManager?.currentSeason?.name
         )
 
         stateManager.register(match)
 
         // Fire MATCH_FOUND event for external integrations
-        CobbleRankedEvents.MATCH_FOUND.invoker().onMatchFound(match)
+        // A throwing external listener must not abort us between register() and the lifecycle
+        // launch: that left a zombie match holding the arena and both players at ARENA level.
+        try {
+            CobbleRankedEvents.MATCH_FOUND.invoker().onMatchFound(match)
+        } catch (e: Exception) {
+            CobbleRankedMod.logger.error("[BattleCoordinator] MATCH_FOUND listener failed for match ${match.id}: ${e.message}", e)
+        }
 
         // NOTE (audit A1/A3): `recordBattle` is now called from EndHandler when the match
         // actually completes — recording at startMatch caused two-player queues to stall for
@@ -205,6 +224,7 @@ class BattleCoordinator(
             return
         }
 
+        if (!isStillRegistered(match)) return
         stateManager.updateState(match.id, MatchState.TeamSelection)
         val teams = teamSelectionHandler.handle(match)
         if (teams == null) {
@@ -213,6 +233,7 @@ class BattleCoordinator(
         }
 
         // Lead selection phase
+        if (!isStillRegistered(match)) return
         stateManager.updateState(match.id, MatchState.LeadSelection)
         val leadOrderedTeams = leadSelectionHandler.handle(match, teams)
         if (leadOrderedTeams == null) {
@@ -223,17 +244,18 @@ class BattleCoordinator(
         // Store teams for mission recording
         matchTeams[match.id] = leadOrderedTeams
 
+        if (!isStillRegistered(match)) return
         stateManager.updateState(match.id, MatchState.Starting)
 
         // Delay before battle start for cross-server mode
         delay(timing.battleStartDelaySeconds.toLong() * 1000)
 
-        val battleId = startHandler.handle(match, leadOrderedTeams)
+        if (!isStillRegistered(match)) return
+        val battleId = startHandler.handle(match, leadOrderedTeams, trackBattle(match))
         if (battleId == null) {
             cancelMatch(match, "Failed to start battle")
             return
         }
-        stateManager.updateState(match.id, MatchState.InProgress(battleId))
     }
 
     private suspend fun runMatchLifecycle(match: Match) {
@@ -258,6 +280,7 @@ class BattleCoordinator(
             return
         }
 
+        if (!isStillRegistered(match)) return
         stateManager.updateState(match.id, MatchState.TeamSelection)
         val teams = teamSelectionHandler.handle(match)
         if (teams == null) {
@@ -266,6 +289,7 @@ class BattleCoordinator(
         }
 
         // Lead selection phase - players choose which Pokemon to send out first
+        if (!isStillRegistered(match)) return
         stateManager.updateState(match.id, MatchState.LeadSelection)
         val leadOrderedTeams = leadSelectionHandler.handle(match, teams)
         if (leadOrderedTeams == null) {
@@ -276,13 +300,14 @@ class BattleCoordinator(
         // Store teams for mission recording when match ends
         matchTeams[match.id] = leadOrderedTeams
 
+        if (!isStillRegistered(match)) return
         stateManager.updateState(match.id, MatchState.Starting)
-        val battleId = startHandler.handle(match, leadOrderedTeams)
+        if (!isStillRegistered(match)) return
+        val battleId = startHandler.handle(match, leadOrderedTeams, trackBattle(match))
         if (battleId == null) {
             cancelMatch(match, "Failed to start battle")
             return
         }
-        stateManager.updateState(match.id, MatchState.InProgress(battleId))
     }
 
     fun endMatch(matchId: UUID, result: MatchResult) {
@@ -313,6 +338,17 @@ class BattleCoordinator(
                 "state=${currentState::class.simpleName}"
         )
         val teams = matchTeams[matchId] ?: emptyMap()
+
+        // Stop every clock NOW, not after EndHandler's 5+ seconds of delays: until then the battle
+        // may still be live, and a turn timer, the chess clock or the match clock firing into a
+        // match that already has its result only produces noise (auto-selected moves, a second
+        // TIMEOUT attempt). The battle itself is torn down in `finally`, after the result is
+        // applied, so Cobblemon's own victory chain (>forcelose -> |win|) still gets to play.
+        if (currentState is MatchState.InProgress) {
+            TurnTimerService.cleanupBattle(currentState.battleId)
+            BattleTimerService.cleanupBattle(currentState.battleId)
+        }
+
         scope.launch {
             try {
                 // Timeout prevents hanging indefinitely if endHandler blocks (30s should be enough)
@@ -342,6 +378,13 @@ class BattleCoordinator(
             } catch (e: Exception) {
                 CobbleRankedMod.logger.error("Exception in endMatch: ${e.message}", e)
             } finally {
+                // The state captured at the start can be stale: a disconnect handled while the
+                // match was still Starting may have been followed by the battle being created.
+                val finalState = stateManager.getMatch(matchId)?.state
+                val trackedBattle = matchBattles.remove(matchId)
+                val battleToClean = trackedBattle ?: (finalState as? MatchState.InProgress)?.battleId
+                    ?: (currentState as? MatchState.InProgress)?.battleId
+
                 // Always clean up resources even if handler fails
                 stateManager.unregister(matchId)
                 arenaManager.setInUse(match.arena.name, false)
@@ -353,11 +396,29 @@ class BattleCoordinator(
                     RestrictionService.clear(player.uuid)
                 }
 
+                // If EndHandler threw or timed out before teleporting players out (it clears the
+                // saved position once it has), they would be left standing in the arena. Same-server
+                // mode only: on a cross-server battle server the transfer takes them home.
+                val crossServerBattle = ServiceLocator.crossServerManager?.let { it.isEnabled && it.isBattleServer() } == true
+                if (!crossServerBattle) {
+                    match.players.forEach { player ->
+                        if (PositionService.get(player.uuid) != null) {
+                            // Offline players keep their saved position: PlayerConnectionListener
+                            // restores it when they log back in (they were saved inside the arena).
+                            val online = ServiceLocator.server?.playerManager?.getPlayer(player.uuid)
+                            if (online != null) {
+                                CobbleRankedMod.logger.warn("[BattleCoordinator] Match $matchId closed without returning ${online.name.string}; restoring position")
+                                PositionService.restore(online, clearOnSuccess = true)
+                            }
+                        }
+                    }
+                }
+
                 // Clean up turn timers, battle timer, and battle entities
-                if (currentState is MatchState.InProgress) {
-                    TurnTimerService.cleanupBattle(currentState.battleId)
-                    BattleTimerService.cleanupBattle(currentState.battleId)
-                    cleanupBattleEntities(currentState.battleId, match)
+                if (battleToClean != null) {
+                    TurnTimerService.cleanupBattle(battleToClean)
+                    BattleTimerService.cleanupBattle(battleToClean)
+                    cleanupBattleEntities(battleToClean, match)
                 }
             }
         }
@@ -370,31 +431,39 @@ class BattleCoordinator(
      * Entity cleanup is delayed 5s to allow Cobblemon's return-to-ball animation to play.
      */
     private fun cleanupBattleEntities(battleId: UUID, match: Match) {
-        try {
-            val battle = BattleRegistry.getBattle(battleId)
-            if (battle != null) {
-                CobbleRankedMod.logger.info("[BattleCoordinator] Force-stopping battle $battleId")
-                // NOT battle.stop(): that writes ">forcetie" first, and Showdown's |tie| has no
-                // parser in ShowdownInterpreter (only faint/turn/win), so it is dead weight at best
-                // and a Graal TypeError at worst when the stream is already closed. end() is the
-                // half that actually cleans up. A decisive result must be declared with
-                // BattleTerminator.forceLoss BEFORE reaching this point.
-                BattleTerminator.endWithoutResult(battle)
-            } else {
-                CobbleRankedMod.logger.debug("[BattleCoordinator] Battle $battleId already ended naturally")
+        // THREADING: endMatch's coroutine runs on Dispatchers.Default, but ending a Cobblemon battle
+        // (Graal write, packets, closeBattle) and touching world entities must happen on the server
+        // thread — BattleTerminator documents it, and an off-thread entity.discard() can corrupt the
+        // world's entity list mid-tick. Both steps are therefore posted to the server thread.
+        AsyncExecutor.runOnMainThread {
+            try {
+                val battle = BattleRegistry.getBattle(battleId)
+                if (battle != null) {
+                    CobbleRankedMod.logger.info("[BattleCoordinator] Force-stopping battle $battleId")
+                    // NOT battle.stop(): that writes ">forcetie" first, and Showdown's |tie| has no
+                    // parser in ShowdownInterpreter (only faint/turn/win), so it is dead weight at best
+                    // and a Graal TypeError at worst when the stream is already closed. end() is the
+                    // half that actually cleans up. A decisive result must be declared with
+                    // BattleTerminator.forceLoss BEFORE reaching this point.
+                    BattleTerminator.endWithoutResult(battle)
+                } else {
+                    CobbleRankedMod.logger.debug("[BattleCoordinator] Battle $battleId already ended naturally")
+                }
+            } catch (e: Exception) {
+                CobbleRankedMod.logger.error("[BattleCoordinator] Failed to stop battle: ${e.message}", e)
             }
-        } catch (e: Exception) {
-            CobbleRankedMod.logger.error("[BattleCoordinator] Failed to stop battle: ${e.message}")
         }
 
         // Delayed entity cleanup: allow Cobblemon's recall animation to play (5 seconds)
         // Cobblemon's postBattleEntityOperation handles the return-to-ball animation
         scope.launch {
             delay(5000)
-            cleanupRemainingEntities(match)
-            // ANTI-DUPE: release the clone registry only AFTER the lingering entities are gone —
-            // interaction with them stays blocked for the entire recall/cleanup window.
-            BattleCloneRegistry.clearBattle(battleId)
+            AsyncExecutor.runOnMainThread {
+                cleanupRemainingEntities(match)
+                // ANTI-DUPE: release the clone registry only AFTER the lingering entities are gone —
+                // interaction with them stays blocked for the entire recall/cleanup window.
+                BattleCloneRegistry.clearBattle(battleId)
+            }
         }
     }
 
@@ -441,7 +510,39 @@ class BattleCoordinator(
         }
     }
 
+    /**
+     * The match lifecycle coroutine is not cancelled when the match is closed from outside (admin
+     * forceend, a disconnect handled by endMatch, the reaper). Every phase re-checks this, so a
+     * closed match never goes on to teleport, open GUIs or start an untracked Cobblemon battle.
+     */
+    private fun isStillRegistered(match: Match): Boolean {
+        val registered = stateManager.getMatch(match.id) != null
+        if (!registered) {
+            CobbleRankedMod.logger.info("[BattleCoordinator] Match ${match.id} was closed during its lifecycle; stopping it here")
+        }
+        return registered
+    }
+
+    /** Registers the battle on the server thread in the tick it is created (see StartHandler). */
+    private fun trackBattle(match: Match): (UUID) -> Boolean = { battleId ->
+        // Also refuse while endMatch is applying a result: its finally would otherwise never
+        // learn about this battle (the state is replaced by Ended) and leave it running.
+        if (stateManager.getMatch(match.id) == null || endingMatches.contains(match.id)) {
+            false
+        } else {
+            matchBattles[match.id] = battleId
+            stateManager.updateState(match.id, MatchState.InProgress(battleId))
+            true
+        }
+    }
+
     private fun cancelMatch(match: Match, reason: String) {
+        // Already closed by endMatch (disconnect, forceend, reaper): its own cleanup ran, and a
+        // second pass would restore positions twice and message the winner "match cancelled".
+        if (stateManager.getMatch(match.id) == null) {
+            CobbleRankedMod.logger.debug("cancelMatch: match ${match.id} is no longer registered, skipping")
+            return
+        }
         // Guard: if match is already being ended via endMatch (e.g., disconnect forfeit), skip
         if (!endingMatches.add(match.id)) {
             CobbleRankedMod.logger.debug("cancelMatch: match ${match.id} is already ending, skipping")
@@ -504,6 +605,7 @@ class BattleCoordinator(
             }
 
             matchTeams.remove(match.id)
+            matchBattles.remove(match.id)
 
             // CRITICAL FIX (audit A4): also remove players from the queue list so they aren't
             // "ghost-queued" forever after a cancelled/timed-out match. Without this, the only
@@ -536,6 +638,40 @@ class BattleCoordinator(
     fun getMatchByPlayer(playerUuid: UUID): Match? = stateManager.getMatchByPlayer(playerUuid)
 
     fun isInMatch(playerUuid: UUID): Boolean = stateManager.isInMatch(playerUuid)
+
+    /**
+     * SERVER_STOPPING, on the server thread, before scopes are cancelled. A stop is nobody's fault,
+     * so no result is applied: players in a match are put back where they queued from (otherwise
+     * the restart logs them in inside the arena, because saved positions live only in memory), and
+     * the matches are dropped so the disconnects that follow cannot hand out DISCONNECT losses.
+     */
+    fun onServerStopping() {
+        val matches = stateManager.getAllMatches()
+        if (matches.isEmpty()) return
+        CobbleRankedMod.logger.info("[BattleCoordinator] Server stopping with ${matches.size} match(es) open — returning players, no result applied")
+        for (match in matches) {
+            try {
+                (match.state as? MatchState.InProgress)?.let {
+                    TurnTimerService.cleanupBattle(it.battleId)
+                    BattleTimerService.cleanupBattle(it.battleId)
+                }
+                match.players.forEach { player ->
+                    ServiceLocator.server?.playerManager?.getPlayer(player.uuid)?.let { PositionService.restoreNow(it) }
+                    RestrictionService.clear(player.uuid)
+                    PositionService.clear(player.uuid)
+                }
+                stateManager.unregister(match.id)
+                arenaManager.setInUse(match.arena.name, false)
+                matchTeams.remove(match.id)
+                matchBattles.remove(match.id)
+            } catch (e: Exception) {
+                CobbleRankedMod.logger.error("[BattleCoordinator] Shutdown cleanup failed for match ${match.id}: ${e.message}", e)
+            }
+        }
+    }
+
+    /** True while endMatch is applying this match's result (it is still registered meanwhile). */
+    fun isEnding(matchId: UUID): Boolean = endingMatches.contains(matchId)
 
     /**
      * Teleport players to arena and run 5-second countdown.

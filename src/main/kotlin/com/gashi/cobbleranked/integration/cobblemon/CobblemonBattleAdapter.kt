@@ -1,5 +1,6 @@
 package com.gashi.cobbleranked.integration.cobblemon
 
+import kotlinx.coroutines.launch
 import com.cobblemon.mod.common.api.battles.model.PokemonBattle
 import com.cobblemon.mod.common.api.storage.party.PartyStore
 import com.cobblemon.mod.common.api.storage.party.PlayerPartyStore
@@ -35,7 +36,8 @@ class CobblemonBattleAdapter {
         team2: List<Pokemon>,
         format: CRBattleFormat,
         levelCap: Int? = null,
-        formatConfig: com.gashi.cobbleranked.infrastructure.config.model.FormatConfig? = null
+        formatConfig: com.gashi.cobbleranked.infrastructure.config.model.FormatConfig? = null,
+        onCreated: (UUID) -> Boolean = { true }
     ): UUID? {
         return AsyncExecutor.awaitOnMainThread {
             // Pre-check: ensure neither player is already in battle
@@ -47,7 +49,23 @@ class CobblemonBattleAdapter {
                 logger.warn("[BattleAdapter] Player ${player2.name.string} is already in battle, cannot start new battle")
                 return@awaitOnMainThread null
             }
-            startBattle(player1, player2, team1, team2, format, levelCap, formatConfig)
+            val battleId = startBattle(player1, player2, team1, team2, format, levelCap, formatConfig)
+                ?: return@awaitOnMainThread null
+            // Same server tick as the battle's creation, before Showdown's first request is
+            // dispatched: the caller registers the battle here so turn 1, an early forfeit or a
+            // disconnect are never seen as "an untracked battle". If the match was closed while we
+            // were starting, the fresh battle is torn down instead of left running untracked.
+            if (!onCreated(battleId)) {
+                logger.warn("[BattleAdapter] Match was closed while battle $battleId was starting — ending it")
+                BattleRegistry.getBattle(battleId)?.let { com.gashi.cobbleranked.feature.battle.BattleTerminator.endWithoutResult(it) }
+                // Release the anti-dupe clone registry after the same 5s recall window endMatch uses.
+                com.gashi.cobbleranked.ServiceLocator.modScope.launch {
+                    kotlinx.coroutines.delay(5000)
+                    com.gashi.cobbleranked.feature.battle.BattleCloneRegistry.clearBattle(battleId)
+                }
+                return@awaitOnMainThread null
+            }
+            battleId
         }
     }
 

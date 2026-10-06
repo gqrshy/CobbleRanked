@@ -13,7 +13,9 @@ data class Match(
     val players: List<MatchPlayer>,
     val state: MatchState,
     val startedAt: Instant,
-    val endedAt: Instant? = null
+    val endedAt: Instant? = null,
+    /** Season active when the match was created; a match that outlives it is not rated. */
+    val seasonName: String? = null
 )
 
 data class MatchPlayer(

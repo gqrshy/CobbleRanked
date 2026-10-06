@@ -34,14 +34,19 @@ class SqlFormatStatsRepository(private val db: SqlDatabase) : FormatStatsReposit
 
     override suspend fun findTopByFormat(format: BattleFormat, seasonName: String, limit: Int): List<FormatStats> =
         db.queryList(
-            "SELECT * FROM format_stats WHERE format = ? AND season_name = ? ORDER BY elo DESC, uuid ASC LIMIT ?",
+            // matches > 0: the season soft-reset carries every past player into the new season with
+            // matches=0 and up to ~1250 ELO. Without this filter they sat in the top and collected
+            // season rewards without playing (Season 2: 110 of 200 rewards, Season 3: 35).
+            "SELECT * FROM format_stats WHERE format = ? AND season_name = ? AND matches > 0 ORDER BY elo DESC, uuid ASC LIMIT ?",
             format.name, seasonName, limit
         ) { it.toFormatStats() }
 
     override suspend fun getRank(uuid: UUID, format: BattleFormat, seasonName: String): Int {
-        val elo = find(uuid, format, seasonName)?.elo ?: return 0
+        // Not ranked without a match this season (same rule as findTopByFormat).
+        val own = find(uuid, format, seasonName)?.takeIf { it.matches > 0 } ?: return 0
+        val elo = own.elo
         return db.queryOne(
-            "SELECT COUNT(*) + 1 as rank FROM format_stats WHERE format = ? AND season_name = ? AND elo > ?",
+            "SELECT COUNT(*) + 1 as rank FROM format_stats WHERE format = ? AND season_name = ? AND matches > 0 AND elo > ?",
             format.name, seasonName, elo
         ) { it.getInt("rank") } ?: 0
     }

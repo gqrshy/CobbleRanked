@@ -32,6 +32,7 @@ object LeaderboardCache {
     )
 
     private data class CacheEntry(
+        val seasonName: String,
         val data: List<FormatStats>,
         val limit: Int,
         val timestamp: Long
@@ -44,7 +45,9 @@ object LeaderboardCache {
             return emptyList()
         }
 
-        val entry = cache[format]
+        // An entry built for another season (a refresh that was in flight when the season changed
+        // and wrote back after clear()) is treated as missing, so the top never shows the old season.
+        val entry = cache[format]?.takeIf { it.seasonName == seasonManager?.currentSeason?.name }
         val now = System.currentTimeMillis()
 
         if (entry == null) {
@@ -118,7 +121,7 @@ object LeaderboardCache {
         return try {
             val seasonName = ServiceLocator.seasonManager?.currentSeason?.name ?: return emptyList()
             val data = ServiceLocator.formatStatsRepository.findTopByFormat(format, seasonName, limit)
-            cache[format] = CacheEntry(data, limit, System.currentTimeMillis())
+            cache[format] = CacheEntry(seasonName, data, limit, System.currentTimeMillis())
             data
         } catch (e: Exception) {
             logger.error("Failed to load leaderboard for $format", e)
@@ -130,7 +133,7 @@ object LeaderboardCache {
         try {
             val seasonName = ServiceLocator.seasonManager?.currentSeason?.name ?: return
             val data = ServiceLocator.formatStatsRepository.findTopByFormat(format, seasonName, limit)
-            cache[format] = CacheEntry(data, limit, System.currentTimeMillis())
+            cache[format] = CacheEntry(seasonName, data, limit, System.currentTimeMillis())
             logger.debug("Refreshed leaderboard cache for $format")
         } catch (e: Exception) {
             logger.error("Failed to refresh leaderboard for $format", e)
@@ -146,7 +149,7 @@ object LeaderboardCache {
         try {
             val seasonName = ServiceLocator.seasonManager?.currentSeason?.name ?: return
             val data = ServiceLocator.formatStatsRepository.findTopByFormat(format, seasonName, limit)
-            cache[format] = CacheEntry(data, limit, System.currentTimeMillis())
+            cache[format] = CacheEntry(seasonName, data, limit, System.currentTimeMillis())
             logger.info("Preloaded leaderboard for $format: ${data.size} entries")
         } catch (e: Exception) {
             logger.error("Failed to preload leaderboard for $format", e)
@@ -187,5 +190,8 @@ object LeaderboardCache {
         cache.clear()
         archiveCache.clear()
         archiveLoading.clear()
+        // Every season start/end goes through here: the hologram/scoreboard placeholders cache
+        // the top too and must switch season at the same moment as the GUI.
+        com.gashi.cobbleranked.integration.placeholder.PlaceholderService.clearCache()
     }
 }
