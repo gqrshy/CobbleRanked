@@ -175,6 +175,7 @@ object ServiceLocator {
             config = config.season,
             crossServerConfig = config.main.crossServer,
             rewardManager = rewardManager,
+            seasonAuthority = config.main.seasonAuthority,
             scope = modScope,
             basePath = configPath
         ).also { it.initialize() }
@@ -241,8 +242,8 @@ object ServiceLocator {
         // season authority (single-server, or the designated battle server) runs it.
         modScope.launch {
             try {
-                val isSeasonAuthority = !config.main.crossServer.enabled ||
-                    crossServerManager?.isBattleServer() == true
+                val isSeasonAuthority = config.main.seasonAuthority && (!config.main.crossServer.enabled ||
+                    crossServerManager?.isBattleServer() == true)
                 if (isSeasonAuthority) {
                     seasonManager?.reconcileLastEndedSeasonRewards()
                 }
@@ -311,7 +312,8 @@ object ServiceLocator {
             }
             if (++seasonTick >= seasonInterval) {
                 seasonTick = 0
-                val shouldRunSeason = !isCrossServer || crossServerManager?.isBattleServer() == true
+                // Every server runs it: non-authorities only follow the DB inside checkSeasonRotation.
+                val shouldRunSeason = true
                 if (shouldRunSeason) {
                     modScope.launch {
                         try {
@@ -369,6 +371,7 @@ object ServiceLocator {
             config = newSeasonConfig,
             crossServerConfig = config.main.crossServer,
             rewardManager = rewardManager,
+            seasonAuthority = config.main.seasonAuthority,
             scope = modScope,
             basePath = configPath
         ).also { it.initialize() }

@@ -43,6 +43,7 @@ class SeasonManager(
     private val config: SeasonConfig,
     private val crossServerConfig: CrossServerConfig,
     private val rewardManager: RewardManager?,
+    private val seasonAuthority: Boolean = true,
     private val scope: CoroutineScope,
     basePath: Path
 ) {
@@ -50,9 +51,10 @@ class SeasonManager(
     private val archive = SeasonArchive(basePath.resolve("archives"))
     private val seasonTransitionLock = Mutex()
 
-    // In cross-server mode, only battle server manages season rotation
+    // Only the season authority manages rotation: in cross-server mode the battle server, and never
+    // a server with seasonAuthority=false (test servers on the shared DB just follow the DB).
     private val isBattleServer: Boolean
-        get() = !crossServerConfig.enabled || crossServerConfig.isBattleServer()
+        get() = seasonAuthority && (!crossServerConfig.enabled || crossServerConfig.isBattleServer())
 
     var currentSeason: Season? = null
         private set
@@ -70,6 +72,7 @@ class SeasonManager(
     private var eloDecayJob: Job? = null
 
     suspend fun initialize() {
+        logger.info("[Season] Season authority on this server: $isBattleServer (seasonAuthority=$seasonAuthority)")
         // Check for overlapping seasons and warn operators
         val overlaps = config.findOverlappingSeasons()
         if (overlaps.isNotEmpty()) {
@@ -261,6 +264,30 @@ class SeasonManager(
      * Sync season state from database (for lobby servers in cross-server mode)
      */
     private suspend fun syncSeasonStateFromDb() {
+        // Followers take the season from the shared DB, not from their own calendar: the authority
+        // decides when a season starts or ends. A different active season in the DB (back-to-back
+        // seasons) is adopted at once; no active season in the DB means off-season.
+        if (!seasonAuthority) {
+            val dbSeason = seasonRepo.findCurrent()
+            if (dbSeason != null && dbSeason.name != currentSeason?.name) {
+                val scheduled = config.schedule.find { it.name == dbSeason.name }
+                LeaderboardCache.clear()
+                currentSeason = dbSeason
+                currentScheduledSeason = scheduled
+                if (scheduled != null) currentPreset = PresetLoader.load(scheduled.preset)
+                state = SeasonState.ACTIVE
+                logger.info("Synced active season from DB (follower): ${dbSeason.name}")
+            } else if (dbSeason == null && state == SeasonState.ACTIVE) {
+                LeaderboardCache.clear()
+                state = SeasonState.OFF_SEASON
+                currentSeason = null
+                currentScheduledSeason = null
+                logger.info("Synced off-season state from DB (follower)")
+                LeaderboardCache.preloadArchives()
+            }
+            return
+        }
+
         val now = config.now()
         val zoneId = config.getZoneId()
         val activeSeason = config.schedule.find { it.isActiveAt(now, zoneId) }
@@ -913,6 +940,10 @@ class SeasonManager(
      */
     fun startEloDecayTask() {
         eloDecayJob?.cancel()
+        if (!isBattleServer) {
+            logger.info("[Season] ELO decay not started: this server is not the season authority")
+            return
+        }
         val decayConfig = ServiceLocator.config.elo.eloDecay
         if (!decayConfig.enabled) return
 

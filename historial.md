@@ -1,8 +1,26 @@
 # historial · CobbleRanked
 
 ## Estado actual
-- 2.0.93 en Pruebas (cargada y probada en arranque/parada). En `mods/` de Kanto y Kalos para el reinicio de las 07:30
-  del 06-10 (sustituye a la 2.0.92 que estaba preparada; en marcha seguía la 2.0.90 hasta ese reinicio).
+- 2.0.94 en Pruebas (en marcha, sin autoridad de temporada). En `mods/` de Kanto y Kalos para el reinicio de las
+  07:30 del 06-10 (md5 6a412578…; la 2.0.93 y la 2.0.92 en `replaced-jars/`).
+- `showdown/sim/side.js` parcheado en Kanto, Kalos y Pruebas (copias `.bak-ranked-20261006`).
+- Regla: solo Kanto y Kalos abren/cierran/pagan temporadas. Pruebas lleva `seasonAuthority: false` en
+  `config/cobbleranked/config.yaml` y sigue la temporada desde la BD.
+
+## 2026-10-06 · 2.0.94 · seguimientos aprobados por Felix
+- **Premios borrados:** 100 premios de temporada SIN reclamar de jugadores con 0 partidas esa temporada (T2: 69 filas,
+  T3: 31; 63 jugadores). Copia en `E:/PROYECTOS-MC/Ranked/backups/pending_rewards_zero_match_20261006.{sql,tsv}` y
+  en `~/backups-ranked/` de OVH-A. Los reclamados no se tocaron (416 filas `season` reclamadas siguen igual).
+  Criterio: `max(matches)` de esa temporada en todos los formatos = 0.
+- **Showdown:** `side.js:625` `slotText.length` → `(slotText !== void 0 && slotText.length > 2)` con
+  `/home/ubuntu/side_fix.js` (idempotente, conserva `Version: 1.2.5`, así GenesisForms lo salta). Antes: el arnés
+  congela; después: `default` en cambio forzado elige y sigue. md5 nuevo 27d93694…. El `side.js` que trae
+  GenesisForms (jar `GenesisForms-1.2.6-1.8.0-sc1`, y la fuente en GenesisForms-master) TIENE el mismo fallo: si algún
+  día se borra la marca o el fichero, volvería. No se ha recompilado el jar.
+- **Autoridad de temporada:** nueva clave `seasonAuthority` (config.yaml, por defecto true). Con false no crea, cierra
+  ni reparte temporadas, no reconcilia premios al arrancar ni aplica decay de ELO, y toma la temporada de la BD.
+  Verificado en Pruebas: "Season authority on this server: false", carga Season 4 de la BD, decay no arranca.
+  Codex: sin BLOCKERs.
 - Compila contra Cobblemon 1.8.1 (la versión que corre), no contra 1.7.3.
 - Pendiente de decisión de Felix: ver la entrada de 2026-10-06, apartado "Pendiente".
 

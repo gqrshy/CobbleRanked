@@ -11,7 +11,13 @@ data class MainConfig(
     val database: DatabaseConfig = DatabaseConfig(),
     val debug: DebugConfig = DebugConfig(),
     val music: MusicSystemConfig = MusicSystemConfig(),
-    val stadiumCamera: StadiumCameraConfig = StadiumCameraConfig()
+    val stadiumCamera: StadiumCameraConfig = StadiumCameraConfig(),
+    /**
+     * Whether THIS server may open, close and pay out ranked seasons (and run the startup reward
+     * reconcile and ELO decay) on the shared database. Set it to false on test servers that share
+     * the production DB (Pruebas): they then follow the season state from the DB like a lobby.
+     */
+    val seasonAuthority: Boolean = true
 )
 
 @Serializable
