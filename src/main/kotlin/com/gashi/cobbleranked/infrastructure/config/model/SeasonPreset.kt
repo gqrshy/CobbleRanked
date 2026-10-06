@@ -107,6 +107,12 @@ data class FormatConfig(
     // Shorter timeout on the forced-switch / post-faint replacement screen (no move decision there),
     // so a KO can't be abused to burn the full turn timer on every faint. 0 = fall back to turnTimer.
     val forcedSwitchTimer: Int = 25,
+    // MATCH-timer stall rule (2.0.95): when the overall match timer runs out, a player who used at
+    // least this many seconds more of their own clock than the opponent AND at least
+    // [matchTimerStallRatio] times as much loses, even if ahead on the board. 0 disables the rule
+    // (then: Pokemon left -> % HP -> draw).
+    val matchTimerStallMarginSeconds: Int = 60,
+    val matchTimerStallRatio: Double = 1.5,
     val megaEvolution: Boolean = true,
     val zMoves: Boolean = true,
     val dynamax: Boolean = false,

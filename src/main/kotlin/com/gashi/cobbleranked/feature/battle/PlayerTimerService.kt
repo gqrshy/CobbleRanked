@@ -1,12 +1,9 @@
 package com.gashi.cobbleranked.feature.battle
 
 import com.cobblemon.mod.common.battles.BattleRegistry
-import com.gashi.cobbleranked.CobbleRankedMod
 import com.gashi.cobbleranked.ServiceLocator
-import com.gashi.cobbleranked.core.model.BattleFormat
 import com.gashi.cobbleranked.core.model.match.EndReason
 import com.gashi.cobbleranked.core.model.match.MatchResult
-import com.gashi.cobbleranked.infrastructure.lang.LangService
 import com.gashi.cobbleranked.presentation.util.SoundUtil
 import kotlinx.coroutines.*
 import net.minecraft.server.network.ServerPlayerEntity
@@ -16,20 +13,19 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Per-player cumulative timer (Showdown/Chess-style).
- * Each player has a total time budget that counts down during their turn.
- * After each move, increment seconds are added back.
- * When a player's time runs out, they lose.
+ * Per-player cumulative clock (Showdown/chess style): each player has a thinking budget that only
+ * runs while THEY owe a choice. A real move adds the increment back (capped at the budget); a turn
+ * the server had to auto-pick adds nothing. Whoever reaches zero LOSES the match.
+ *
+ * 2.0.95: time is charged in real elapsed milliseconds ([PlayerClock]) instead of one whole second
+ * per loop pass, warnings at 60 s and 15 s left, and explicit Spanish result messages.
  */
 object PlayerTimerService {
     private val logger = LoggerFactory.getLogger("CobbleRanked-PlayerTimer")
     private val timerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    // Per-battle, per-player remaining time in milliseconds
-    private val remainingTime = ConcurrentHashMap<UUID, MutableMap<UUID, Long>>()
-    // Per-battle config
+    private val clocks = ConcurrentHashMap<UUID, MutableMap<UUID, PlayerClock>>()
     private val battleConfig = ConcurrentHashMap<UUID, PlayerTimerConfig>()
-    // Per-battle, per-player countdown jobs
     private val activeCountdowns = ConcurrentHashMap<UUID, MutableMap<UUID, Job>>()
 
     data class PlayerTimerConfig(
@@ -37,19 +33,18 @@ object PlayerTimerService {
         val incrementSeconds: Int,
         val playerUuids: List<UUID>,
         val tieBreakSystem: com.gashi.cobbleranked.infrastructure.config.model.TieBreakSystem,
-        // Presupuesto inicial por jugador: tope para que los incrementos no inflen el reloj (audit #9).
         val totalSeconds: Int = 0
     )
 
-    /**
-     * Initialize player timers for a battle.
-     * @param battleId Cobblemon battle UUID
-     * @param matchId CobbleRanked match UUID
-     * @param playerUuids Both player UUIDs
-     * @param totalSeconds Per-player total time in seconds
-     * @param incrementSeconds Time added after each move
-     * @param tieBreakSystem How to determine winner on timeout
-     */
+    // Monotonic: a wall-clock adjustment must never make anyone lose on time.
+    private fun now() = System.nanoTime() / 1_000_000L
+
+    // Warnings already given, per "battleId:player" (kept across turns: a warning repeats only after
+    // the clock climbed back above its threshold).
+    private val warnings = ConcurrentHashMap<String, MutableSet<Int>>()
+
+    private fun clock(battleId: UUID, playerUuid: UUID): PlayerClock? = clocks[battleId]?.get(playerUuid)
+
     fun startTimer(
         battleId: UUID,
         matchId: UUID,
@@ -59,240 +54,187 @@ object PlayerTimerService {
         tieBreakSystem: com.gashi.cobbleranked.infrastructure.config.model.TieBreakSystem
     ) {
         stopTimer(battleId)
-
-        val config = PlayerTimerConfig(matchId, incrementSeconds, playerUuids, tieBreakSystem, totalSeconds)
-        battleConfig[battleId] = config
-
-        val timeMap = ConcurrentHashMap<UUID, Long>()
-        playerUuids.forEach { uuid ->
-            timeMap[uuid] = totalSeconds * 1000L
-        }
-        remainingTime[battleId] = timeMap
-
+        battleConfig[battleId] = PlayerTimerConfig(matchId, incrementSeconds, playerUuids, tieBreakSystem, totalSeconds)
+        val map = ConcurrentHashMap<UUID, PlayerClock>()
+        playerUuids.forEach { map[it] = PlayerClock(totalSeconds * 1000L, incrementSeconds * 1000L) }
+        clocks[battleId] = map
         logger.info("[PlayerTimer] Started player timers for battle $battleId: ${totalSeconds}s per player, +${incrementSeconds}s increment")
     }
 
-    /**
-     * Called when a player's turn starts. Begins countdown for that player.
-     */
+    /** The player now owes a choice: their clock runs. Re-arming keeps the original start. */
     fun onTurnStart(battleId: UUID, playerUuid: UUID) {
         val config = battleConfig[battleId] ?: return
+        val c = clock(battleId, playerUuid) ?: return
+        synchronized(c) { c.start(now()) }
+        val jobs = activeCountdowns.computeIfAbsent(battleId) { ConcurrentHashMap() }
+        if (jobs[playerUuid]?.isActive == true) return
+        jobs[playerUuid] = timerScope.launch { runPlayerCountdown(battleId, config, playerUuid) }
+    }
 
-        // Cancel existing countdown for this player
+    /**
+     * The player's window closed. [creditIncrement] is true for a real choice, false when the server
+     * auto-picked for an expired turn (no refill for not playing).
+     */
+    @JvmOverloads
+    fun onTurnEnd(battleId: UUID, playerUuid: UUID, creditIncrement: Boolean = true) {
         activeCountdowns[battleId]?.remove(playerUuid)?.cancel()
-
-        val job = timerScope.launch {
-            runPlayerCountdown(battleId, config, playerUuid)
-        }
-        activeCountdowns.computeIfAbsent(battleId) { ConcurrentHashMap() }[playerUuid] = job
-    }
-
-    /**
-     * Called when a player makes their move. Stops countdown and adds increment.
-     */
-    fun onTurnEnd(battleId: UUID, playerUuid: UUID) {
-        // FIX (audit #9): IDEMPOTENTE. El incremento solo se cobra si este jugador tenia realmente un
-        // countdown vivo (lo pone onTurnStart, una vez por turno). Antes se sumaba en cada llamada, y
-        // TurnTimerService.cancelTimer invoca esto SIEMPRE — incluido desde startTimer:54, que llama a
-        // cancelTimer como primera linea. Resultado: 2-3 incrementos por turno en vez de 1, el reloj de
-        // jugador se auto-inflaba (~+35s netos por turno con los defaults) y NUNCA llegaba a 0, asi que
-        // el anti-stall no disparaba jamas y las partidas se estiraban hasta el limite de 15 min.
-        val hadLiveCountdown = activeCountdowns[battleId]?.remove(playerUuid)?.also { it.cancel() } != null
-        if (!hadLiveCountdown) return
-
-        // Add increment time (capado al presupuesto inicial: el reloj nunca debe crecer por encima
-        // de lo que se reparte al empezar).
-        val config = battleConfig[battleId] ?: return
-        if (config.incrementSeconds > 0) {
-            val timeMap = remainingTime[battleId] ?: return
-            val capMs = config.totalSeconds * 1000L
-            timeMap.compute(playerUuid) { _, current ->
-                ((current ?: 0) + config.incrementSeconds * 1000L).coerceAtMost(capMs)
-            }
+        val c = clock(battleId, playerUuid) ?: return
+        val exhausted = synchronized(c) { c.stop(now(), creditIncrement); c.exhausted }
+        // The clock hit zero inside this window but the countdown had not fired yet (or was just
+        // cancelled): the player still loses on time, whatever choice was made in the meantime.
+        if (exhausted) {
+            val config = battleConfig[battleId] ?: return
+            val other = config.playerUuids.firstOrNull { it != playerUuid } ?: return
+            onPlayerTimeout(battleId, config, playerUuid, other)
         }
     }
 
     /**
-     * Stop all timers for a battle.
+     * If this player's clock is already at zero, stop it, schedule the time loss and return true.
+     * Called BEFORE a choice (the player's or the server's auto-pick) reaches Showdown: Cobblemon
+     * writes the choice to the simulator inside setActionResponses, so a winning move sent after
+     * zero would otherwise produce a |win| that the loss could no longer override.
      */
+    @JvmStatic
+    fun claimTimeoutIfOut(battleId: UUID, playerUuid: UUID): Boolean {
+        val c = clock(battleId, playerUuid) ?: return false
+        val out = synchronized(c) {
+            if (!c.isOut(now())) return false
+            c.stop(now(), creditIncrement = false)
+            true
+        }
+        if (!out) return false
+        activeCountdowns[battleId]?.remove(playerUuid)?.cancel()
+        val config = battleConfig[battleId] ?: return true
+        val other = config.playerUuids.firstOrNull { it != playerUuid } ?: return true
+        onPlayerTimeout(battleId, config, playerUuid, other)
+        return true
+    }
+
     fun stopTimer(battleId: UUID) {
         activeCountdowns.remove(battleId)?.values?.forEach { it.cancel() }
-        remainingTime.remove(battleId)
+        clocks.remove(battleId)
+        warnings.keys.removeIf { it.startsWith("$battleId:") }
         battleConfig.remove(battleId)
     }
 
     fun shutdown() {
         timerScope.cancel()
         activeCountdowns.clear()
-        remainingTime.clear()
+        clocks.clear()
+        warnings.clear()
         battleConfig.clear()
     }
 
-    /**
-     * Get remaining time for a player in seconds.
-     */
     fun getRemainingSeconds(battleId: UUID, playerUuid: UUID): Int {
-        val ms = remainingTime[battleId]?.get(playerUuid) ?: return 0
+        val c = clock(battleId, playerUuid) ?: return 0
+        val ms = synchronized(c) { c.remainingMs(now()) }
         return (ms / 1000).toInt().coerceAtLeast(0)
     }
 
-    /**
-     * Get the other player's UUID in a battle (for combined display).
-     */
-    fun getOtherPlayerUuid(battleId: UUID, playerUuid: UUID): UUID? {
-        val config = battleConfig[battleId] ?: return null
-        return config.playerUuids.firstOrNull { it != playerUuid }
+    /** Thinking time consumed so far by this player, or null if no clock runs for this battle. */
+    fun getUsedMillis(battleId: UUID, playerUuid: UUID): Long? {
+        val c = clock(battleId, playerUuid) ?: return null
+        return synchronized(c) { c.usedMs(now()) }
     }
 
-    private suspend fun runPlayerCountdown(
-        battleId: UUID,
-        config: PlayerTimerConfig,
-        playerUuid: UUID
-    ) {
-        val otherUuid = config.playerUuids.first { it != playerUuid }
-        // Thresholds already announced. Without this the `when` below re-fired EVERY second for the
-        // whole last minute of the budget — up to 60 world.playSound broadcasts per player per
-        // battle instead of 3, each one walking the world's player list. BattleTimerService already
-        // gated its warnings this way; this countdown never did.
-        val playedWarnings = mutableSetOf<Int>()
+    fun getOtherPlayerUuid(battleId: UUID, playerUuid: UUID): UUID? =
+        battleConfig[battleId]?.playerUuids?.firstOrNull { it != playerUuid }
 
+    fun isActive(battleId: UUID): Boolean = battleConfig.containsKey(battleId)
+
+    private suspend fun runPlayerCountdown(battleId: UUID, config: PlayerTimerConfig, playerUuid: UUID) {
+        val otherUuid = config.playerUuids.firstOrNull { it != playerUuid } ?: return
+        val warned = warnings.computeIfAbsent("$battleId:$playerUuid") { ConcurrentHashMap.newKeySet() }
         while (true) {
-            val timeMap = remainingTime[battleId] ?: break
-            val currentMs = timeMap[playerUuid] ?: break
-
-            if (currentMs <= 0) {
-                // Time's up
+            val c = clock(battleId, playerUuid) ?: return
+            val remainingMs = synchronized(c) { if (!c.isRunning) null else c.remainingMs(now()) } ?: return
+            if (remainingMs <= 0) {
                 onPlayerTimeout(battleId, config, playerUuid, otherUuid)
-                break
+                return
             }
-
-            // Display actionbar
-            val secondsLeft = (currentMs / 1000).toInt()
-            val otherSecondsLeft = ((timeMap[otherUuid] ?: 0) / 1000).toInt()
-
+            val secondsLeft = ((remainingMs + 999) / 1000).toInt()
             val player = getOnlinePlayer(playerUuid)
             if (player != null) {
-                val text = formatTimerDisplay(playerUuid, secondsLeft, otherSecondsLeft)
-
-                // Suppress action bar when turn timer is showing (turn timer includes player time in combined display)
                 if (!TurnTimerService.isSendingActionBar(battleId, playerUuid)) {
-                    player.sendMessage(text, true)
+                    player.sendMessage(formatTimerDisplay(secondsLeft, getRemainingSeconds(battleId, otherUuid)), true)
                 }
-
-                // Warning sounds at thresholds — edge-triggered, once per crossing.
-                val threshold = when {
-                    secondsLeft <= 10 -> 10
-                    secondsLeft <= 30 -> 30
-                    secondsLeft <= 60 -> 60
-                    else -> null
-                }
-                // Re-arm any threshold the clock climbed back above: the per-turn increment can
-                // refund time, and crossing 60 again should warn again — just not every second.
-                playedWarnings.removeAll { secondsLeft > it }
-                if (threshold != null && playedWarnings.add(threshold)) {
-                    val soundConfig = ServiceLocator.config.sounds.battle
-                    SoundUtil.playSound(
-                        player,
-                        when (threshold) {
-                            10 -> soundConfig.battleTime10s
-                            30 -> soundConfig.battleTime30s
-                            else -> soundConfig.battleTime60s
-                        }
-                    )
+                // Re-arm a warning once the clock climbs back above it (increment refund).
+                warned.removeAll { secondsLeft > it }
+                for (threshold in listOf(60, 15)) {
+                    if (secondsLeft <= threshold && warned.add(threshold)) {
+                        player.sendMessage(
+                            Text.literal("§c⏱ Te quedan §l$secondsLeft s§c de tiempo total en este combate. Si llega a 0, pierdes."),
+                            false
+                        )
+                        val sounds = ServiceLocator.config.sounds.battle
+                        SoundUtil.playSound(player, if (threshold <= 15) sounds.battleTime10s else sounds.battleTime60s)
+                    }
                 }
             }
-
-            delay(1000L)
-
-            // Decrement
-            timeMap.computeIfPresent(playerUuid) { _, v -> v - 1000L }
+            delay(minOf(1000L, remainingMs.coerceAtLeast(50)))
         }
     }
 
-    private fun formatTimerDisplay(currentPlayer: UUID, myTime: Int, opponentTime: Int): Text {
-        val myFormatted = formatTime(myTime)
-        val opponentFormatted = formatTime(opponentTime)
-        return Text.literal("§f⏱ §a$myFormatted §7| §c$opponentFormatted")
-    }
+    private fun formatTimerDisplay(myTime: Int, opponentTime: Int): Text =
+        Text.literal("§f⏱ §a${formatTime(myTime)} §7| §c${formatTime(opponentTime)}")
 
     private fun formatTime(seconds: Int): String {
         val m = seconds / 60
         val s = seconds % 60
-        return when {
-            seconds <= 10 -> "§c${m}:${s.toString().padStart(2, '0')}"
-            seconds <= 30 -> "§6${m}:${s.toString().padStart(2, '0')}"
-            else -> "§a${m}:${s.toString().padStart(2, '0')}"
+        val color = when {
+            seconds <= 15 -> "§c"
+            seconds <= 60 -> "§6"
+            else -> "§a"
         }
+        return "$color$m:${s.toString().padStart(2, '0')}"
     }
 
-    private fun onPlayerTimeout(
-        battleId: UUID,
-        config: PlayerTimerConfig,
-        timedOutPlayer: UUID,
-        otherPlayer: UUID
-    ) {
+    private fun onPlayerTimeout(battleId: UUID, config: PlayerTimerConfig, timedOutPlayer: UUID, otherPlayer: UUID) {
         ServiceLocator.server?.execute {
-            // Stale-closure guard: this closure was queued when the clock hit zero, but the
-            // player's move may have been processed first in the same tick, crediting the
-            // increment. Only a clock that is STILL at zero (and a battle still timed) loses.
-            val remainingMs = remainingTime[battleId]?.get(timedOutPlayer)
-            if (remainingMs == null || remainingMs > 0) {
-                logger.debug("[PlayerTimer] Timeout for $timedOutPlayer in battle $battleId no longer applies (remaining=${remainingMs}ms)")
+            // Stale-closure guard: the player's move may have been processed in the meantime.
+            val c = clock(battleId, timedOutPlayer) ?: return@execute
+            val stillOut = synchronized(c) { c.isOut(now()) }
+            if (!stillOut) {
+                logger.debug("[PlayerTimer] Timeout for $timedOutPlayer in battle $battleId no longer applies")
                 return@execute
             }
             if (ServiceLocator.battleCoordinator.isEnding(config.matchId)) return@execute
-
-            // Check battle still exists
             val battle = BattleRegistry.getBattle(battleId)
             if (battle == null) {
                 logger.warn("[PlayerTimer] Battle $battleId no longer exists on timeout")
                 return@execute
             }
+            if (BattleTerminator.hasPendingResult(battle)) {
+                logger.info("[PlayerTimer] Clock ran out in battle $battleId after Showdown decided it; keeping the real result")
+                return@execute
+            }
+            synchronized(c) { c.stop(now(), creditIncrement = false) }
 
             val timedOutName = getPlayerName(timedOutPlayer)
             logger.info("[PlayerTimer] Player $timedOutName ran out of time in battle $battleId")
+            // Showdown rule: running out of your own clock LOSES, always (no tie-break).
+            getOnlinePlayer(timedOutPlayer)?.sendMessage(
+                Text.literal("§c§l⏱ Has perdido por tiempo: §cse te acabó el tiempo total del combate."), false
+            )
+            getOnlinePlayer(otherPlayer)?.sendMessage(
+                Text.literal("§a§l⏱ $timedOutName se quedó sin tiempo. §a¡Ganas el combate!"), false
+            )
 
-            // Notify players
-            config.playerUuids.forEach { uuid ->
-                getOnlinePlayer(uuid)?.sendMessage(
-                    LangService.getText("battle_player_timeout", "{player}" to timedOutName),
-                    false
-                )
-            }
-
-            // SHOWDOWN RULE: running out of your own clock LOSES. Always. No tie-break.
-            //
-            // The old HEALTH branch ranked by alive Pokémon and HP% and could even declare the
-            // player who had just burned their clock the WINNER. That inverts the whole point of a
-            // chess clock: it turned the anti-stall timer into a "cash in my lead now" button,
-            // faster than playing the game out. alive/HP is exactly the metric a staller maximises
-            // before he stops playing, so it must never decide a clock expiry.
-            //
-            // TieBreakSystem is kept in the config for compatibility but no longer changes who
-            // loses here.
-            val winnerUuid: UUID? = otherPlayer
-            val loserUuid: UUID? = timedOutPlayer
-
-            // Capture actual HP and fainted counts from battle actors
             val hpRemaining = mutableMapOf<UUID, Int>()
             val faintedCounts = mutableMapOf<UUID, Int>()
             for (actor in battle.actors) {
                 val uuid = actor.uuid
                 hpRemaining[uuid] = actor.pokemonList.sumOf { it.health }
-                faintedCounts[uuid] = actor.pokemonList.count { it.health <= 0 }
+                faintedCounts[uuid] = battle.actors.filter { it !== actor }
+                    .sumOf { other -> other.pokemonList.count { it.health <= 0 } }
             }
-
-            // Declare the loss INSIDE the simulator first, so Cobblemon runs its own victory
-            // teardown for the opponent instead of us tearing the battle down behind its back.
-            // The HP snapshot above is taken beforehand on purpose: >forcelose faints nobody, but
-            // the battle may already be closing by the time we look again.
             BattleTerminator.forceLoss(battleId, timedOutPlayer)
-
             ServiceLocator.battleCoordinator.endMatch(
                 config.matchId,
                 MatchResult(
-                    winnerUuids = winnerUuid?.let { listOf(it) } ?: emptyList(),
-                    loserUuids = loserUuid?.let { listOf(it) } ?: emptyList(),
+                    winnerUuids = listOf(otherPlayer),
+                    loserUuids = listOf(timedOutPlayer),
                     reason = EndReason.TIMEOUT,
                     faintedCounts = faintedCounts,
                     hpRemaining = hpRemaining
@@ -301,16 +243,7 @@ object PlayerTimerService {
         }
     }
 
-    private fun getOnlinePlayer(uuid: UUID): ServerPlayerEntity? {
-        return ServiceLocator.server?.playerManager?.getPlayer(uuid)
-    }
+    private fun getOnlinePlayer(uuid: UUID): ServerPlayerEntity? = ServiceLocator.server?.playerManager?.getPlayer(uuid)
 
-    private fun getPlayerName(uuid: UUID): String {
-        return getOnlinePlayer(uuid)?.name?.string ?: "Player_${uuid.toString().take(8)}"
-    }
-
-    /**
-     * Check if player timers are active for a battle.
-     */
-    fun isActive(battleId: UUID): Boolean = battleConfig.containsKey(battleId)
+    private fun getPlayerName(uuid: UUID): String = getOnlinePlayer(uuid)?.name?.string ?: "Player_${uuid.toString().take(8)}"
 }

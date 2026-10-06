@@ -844,6 +844,15 @@ object TurnTimerService {
             // NEWER timer's map entries, double-fire the chess clock, or auto-select a fresh turn.
             if (timerGeneration[battleId]?.get(actor.uuid) != generation) return@execute
 
+            // Out of total time already: that is a loss, not an auto-picked move (2.0.95).
+            if (PlayerTimerService.claimTimeoutIfOut(battleId, actor.uuid)) {
+                activeTimers[battleId]?.remove(actor.uuid)
+                turnStartTimes[battleId]?.remove(actor.uuid)
+                sendingActionBar[battleId]?.remove(actor.uuid)
+                timerGeneration[battleId]?.remove(actor.uuid)
+                return@execute
+            }
+
             if (actor is PlayerBattleActor) {
                 actor.entity?.sendMessage(LangService.getText("turn_timeout_message"), false)
             }
@@ -854,9 +863,10 @@ object TurnTimerService {
                 respondioElReloj["$battleId:${actor.uuid}"] = System.currentTimeMillis()
             }
             noteTurnExpired(battleId, actor, timeoutSeconds)
-            // Stop player timer countdown and add increment (same as cancelTimer path)
+            // Stop the player clock WITHOUT the increment: the server played this turn, the player did
+            // not, and not playing must not refill the clock (2.0.95).
             if (PlayerTimerService.isActive(battleId)) {
-                PlayerTimerService.onTurnEnd(battleId, actor.uuid)
+                PlayerTimerService.onTurnEnd(battleId, actor.uuid, creditIncrement = false)
             }
             activeTimers[battleId]?.remove(actor.uuid)
             turnStartTimes[battleId]?.remove(actor.uuid)

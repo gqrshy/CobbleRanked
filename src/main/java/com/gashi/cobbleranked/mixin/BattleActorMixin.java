@@ -38,6 +38,7 @@ public abstract class BattleActorMixin {
     private void cobbleranked$validateActionResponses(List<ShowdownActionResponse> responses, CallbackInfo ci) {
         BattleActor actor = (BattleActor) (Object) this;
         cobbleranked$rechazaEleccionTardia(actor);
+        cobbleranked$rechazaSinTiempo(actor);
         for (ShowdownActionResponse response : responses) {
             if (!(response instanceof MoveActionResponse)) {
                 continue;
@@ -99,6 +100,31 @@ public abstract class BattleActorMixin {
         }
         throw new IllegalActionChoiceException(actor,
                 "El tiempo del turno ya se agoto y se jugo la accion por defecto");
+    }
+
+    /**
+     * 2.0.95 · A choice that arrives after the player's total clock reached zero must never reach
+     * Showdown: Cobblemon writes it to the simulator inside setActionResponses, and a winning move
+     * would produce a |win| that the time loss could no longer override. The loss is scheduled and
+     * the choice rejected (IllegalActionChoiceException is the rejection Cobblemon recovers from).
+     */
+    private static void cobbleranked$rechazaSinTiempo(BattleActor actor) {
+        boolean out;
+        try {
+            if (!(actor instanceof PlayerBattleActor)) {
+                return;
+            }
+            UUID battleId = actor.getBattle().getBattleId();
+            if (!ServiceLocator.INSTANCE.getBattleStateManager().isTrackedBattle(battleId)) {
+                return;
+            }
+            out = com.gashi.cobbleranked.feature.battle.PlayerTimerService.claimTimeoutIfOut(battleId, actor.getUuid());
+        } catch (Exception ignored) {
+            return;
+        }
+        if (out) {
+            throw new IllegalActionChoiceException(actor, "Se te ha acabado el tiempo total del combate");
+        }
     }
 
     private static boolean cobbleranked$hasIllegalChars(String s) {

@@ -6,7 +6,7 @@ plugins {
 }
 
 group = "com.gashi"
-version = "2.0.94"
+version = "2.0.95"
 
 repositories {
     mavenCentral()
@@ -55,6 +55,10 @@ dependencies {
     // GashiStudios dependencies - provided at runtime
     modCompileOnly(files("gashilibs-1.0.7.jar"))
     modCompileOnly(files("maillib-1.0.5.jar"))
+
+    testImplementation(kotlin("test"))
+    testImplementation("org.junit.jupiter:junit-jupiter:5.10.2")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
 loom {
@@ -84,4 +88,8 @@ tasks.processResources {
     filesMatching("fabric.mod.json") {
         expand("version" to project.version)
     }
+}
+
+tasks.test {
+    useJUnitPlatform()
 }

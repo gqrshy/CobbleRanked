@@ -111,6 +111,22 @@ object BattleTerminator {
     }
 
     /**
+     * True when Showdown has already decided this battle (`|win|` or `|tie`) but Cobblemon has not
+     * finished it yet: WinInstruction announces the result and waits ~2 s before battle.end() and
+     * BATTLE_VICTORY. A timer firing in that window must not overwrite the real result.
+     */
+    fun hasPendingResult(battle: PokemonBattle): Boolean {
+        if (battle.ended) return true
+        return try {
+            battle.showdownMessages.takeLast(3).any { message ->
+                message.lineSequence().any { it.startsWith("|win|") || it == "|tie" || it.startsWith("|tie|") }
+            }
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /**
      * Tear a battle down without claiming any result — for draws and cancellations.
      *
      * Uses [PokemonBattle.end] directly instead of [PokemonBattle.stop]: `end()` is the half that

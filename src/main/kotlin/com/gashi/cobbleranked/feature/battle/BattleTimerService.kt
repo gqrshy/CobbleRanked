@@ -9,6 +9,7 @@ import com.gashi.cobbleranked.infrastructure.lang.LangService
 import com.gashi.cobbleranked.presentation.util.SoundUtil
 import kotlinx.coroutines.*
 import net.minecraft.server.network.ServerPlayerEntity
+import net.minecraft.text.Text
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -80,10 +81,12 @@ object BattleTimerService {
             remainingSeconds[battleId] = secondsRemaining
 
             val players = getOnlinePlayers(playerUuids)
-            if (players.isEmpty()) return
-
-            // Check if battle still exists
-            if (BattleRegistry.getBattle(battleId) == null) return
+            // Never stop silently (2.0.95): a match left with nobody online, or whose battle is gone,
+            // used to stay registered until something else noticed. Close it here instead.
+            if (players.isEmpty() || BattleRegistry.getBattle(battleId) == null) {
+                closeAbandoned(battleId, matchId, noPlayers = players.isEmpty())
+                return
+            }
 
             // Play warning sounds and show announcements at configured thresholds
             for (threshold in warningThresholds) {
@@ -147,11 +150,21 @@ object BattleTimerService {
         onTimeout(battleId, matchId, playerUuids)
     }
 
+    /**
+     * The match timer expired. Decided by [MatchTimerTiebreak]: first the stall rule (whoever used
+     * clearly more of their own clock loses), then Pokemon remaining, then % HP, then a draw.
+     */
     private fun onTimeout(battleId: UUID, matchId: UUID, playerUuids: List<UUID>) {
         ServiceLocator.server?.execute {
+            if (ServiceLocator.battleCoordinator.isEnding(matchId)) return@execute
             val battle = BattleRegistry.getBattle(battleId)
             if (battle == null) {
                 CobbleRankedMod.logger.warn("[BattleTimer] Battle $battleId no longer exists on timeout")
+                closeAbandoned(battleId, matchId, noPlayers = false)
+                return@execute
+            }
+            if (BattleTerminator.hasPendingResult(battle)) {
+                CobbleRankedMod.logger.info("[BattleTimer] Match timer expired in battle $battleId but Showdown already decided it; keeping the real result")
                 return@execute
             }
 
@@ -160,82 +173,102 @@ object BattleTimerService {
                 it.sendMessage(LangService.getText("battle_timeout_message"), false)
             }
 
-            // Determine winner by (1) Pokémon still ALIVE, then (2) total remaining HP%.
-            // Ranking alive-count FIRST is what the tie-break is meant to do: a player who is ahead on
-            // Pokémon remaining must NOT lose to a raw HP% snapshot (e.g. 3 full mons should beat 6
-            // mons at 45%). Uses BattlePokemon.health for both the alive test and the HP numerator so
-            // alive-status and the ratio stay consistent. Triple = (uuid, aliveCount, hpPercent).
             val standings = playerUuids.mapNotNull { uuid ->
                 val actor = battle.actors.find { it.uuid == uuid } ?: return@mapNotNull null
                 val alive = actor.pokemonList.count { it.health > 0 }
                 val totalMaxHp = actor.pokemonList.sumOf { it.effectedPokemon.maxHealth }
                 val totalCurrentHp = actor.pokemonList.sumOf { it.health }
-                Triple(uuid, alive, if (totalMaxHp > 0) totalCurrentHp.toDouble() / totalMaxHp else 0.0)
-            }
-
-            if (standings.size < 2) {
-                // Can't determine winner - treat as draw/admin cancel
-                CobbleRankedMod.logger.warn("[BattleTimer] Cannot determine winner for battle $battleId, cancelling")
-                ServiceLocator.battleCoordinator.endMatch(
-                    matchId,
-                    MatchResult(
-                        winnerUuids = emptyList(),
-                        loserUuids = emptyList(),
-                        reason = EndReason.TIMEOUT
-                    )
+                MatchTimerTiebreak.Standing(
+                    uuid = uuid,
+                    alive = alive,
+                    hpFraction = if (totalMaxHp > 0) totalCurrentHp.toDouble() / totalMaxHp else 0.0,
+                    usedMs = PlayerTimerService.getUsedMillis(battleId, uuid)
                 )
-                return@execute
             }
 
-            val sorted = standings.sortedWith(
-                compareByDescending<Triple<UUID, Int, Double>> { it.second }.thenByDescending { it.third }
-            )
-            val top = sorted[0]
-            val second = sorted[1]
-
-            // Genuine draw: identical alive-count AND HP% within epsilon (e.g. a mutual full-HP stall).
-            // Without this, Kotlin's stable sort silently handed the "win" to whoever was first in
-            // playerUuids order (= match-creation order), applying ELO on a true tie. Empty winner/loser
-            // lists route through EndHandler.handleDraw (no ELO change).
-            if (top.second == second.second && kotlin.math.abs(top.third - second.third) < 1e-6) {
-                CobbleRankedMod.logger.info("[BattleTimer] Battle $battleId timed out TIED (alive=${top.second}, hp%=${top.third}) — declaring draw (no ELO)")
-                ServiceLocator.battleCoordinator.endMatch(
-                    matchId,
-                    MatchResult(
-                        winnerUuids = emptyList(),
-                        loserUuids = emptyList(),
-                        reason = EndReason.TIMEOUT
-                    )
-                )
-                return@execute
-            }
-
-            val winnerUuid = top.first
-            val loserUuid = second.first
-
-            CobbleRankedMod.logger.info("[BattleTimer] Battle $battleId timed out. Winner=$winnerUuid (alive=${top.second} hp%=${top.third}) over loser=$loserUuid (alive=${second.second} hp%=${second.third})")
-
-            // Capture actual HP and fainted counts from battle actors
             val hpRemaining = mutableMapOf<UUID, Int>()
             val faintedCounts = mutableMapOf<UUID, Int>()
             for (actor in battle.actors) {
-                val uuid = actor.uuid
-                hpRemaining[uuid] = actor.pokemonList.sumOf { it.health }
-                faintedCounts[uuid] = actor.pokemonList.count { it.health <= 0 }
+                hpRemaining[actor.uuid] = actor.pokemonList.sumOf { it.health }
+                faintedCounts[actor.uuid] = battle.actors.filter { it !== actor }
+                    .sumOf { other -> other.pokemonList.count { it.health <= 0 } }
             }
 
-            ServiceLocator.battleCoordinator.endMatch(
-                matchId,
-                MatchResult(
-                    winnerUuids = listOf(winnerUuid),
-                    loserUuids = listOf(loserUuid),
-                    reason = EndReason.TIMEOUT,
-                    faintedCounts = faintedCounts,
-                    hpRemaining = hpRemaining
-                )
-            )
+            if (standings.size < 2) {
+                CobbleRankedMod.logger.warn("[BattleTimer] Cannot determine winner for battle $battleId, closing as a draw")
+                ServiceLocator.battleCoordinator.endMatch(matchId, MatchResult(emptyList(), emptyList(), EndReason.TIMEOUT))
+                return@execute
+            }
+
+            val format = ServiceLocator.battleStateManager.getMatch(matchId)?.format
+            val fmt = format?.let { ServiceLocator.seasonManager?.currentPreset?.getFormat(it) }
+            val marginMs = (fmt?.matchTimerStallMarginSeconds ?: 60) * 1000L
+            val ratio = fmt?.matchTimerStallRatio ?: 1.5
+            val (a, b) = standings
+            when (val outcome = MatchTimerTiebreak.decide(a, b, marginMs, ratio)) {
+                is MatchTimerTiebreak.Outcome.Draw -> {
+                    CobbleRankedMod.logger.info("[BattleTimer] Battle $battleId timed out TIED ($a vs $b) — declaring draw (no ELO)")
+                    ServiceLocator.battleCoordinator.endMatch(
+                        matchId,
+                        MatchResult(emptyList(), emptyList(), EndReason.TIMEOUT, faintedCounts = faintedCounts, hpRemaining = hpRemaining)
+                    )
+                }
+                is MatchTimerTiebreak.Outcome.Win -> {
+                    CobbleRankedMod.logger.info(
+                        "[BattleTimer] Battle $battleId timed out. Winner=${outcome.winner} loser=${outcome.loser} " +
+                            "byStall=${outcome.byStall} ($a vs $b, margin=${marginMs / 1000}s ratio=$ratio)"
+                    )
+                    if (outcome.byStall) {
+                        getPlayer(outcome.loser)?.sendMessage(
+                            Text.literal("§c§l⏱ Se acabó el tiempo del combate y has gastado mucho más tiempo que tu rival: §cpierdes por alargar la partida."),
+                            false
+                        )
+                        getPlayer(outcome.winner)?.sendMessage(
+                            Text.literal("§a§l⏱ Se acabó el tiempo del combate: §atu rival alargó la partida, ganas tú."),
+                            false
+                        )
+                    }
+                    ServiceLocator.battleCoordinator.endMatch(
+                        matchId,
+                        MatchResult(
+                            winnerUuids = listOf(outcome.winner),
+                            loserUuids = listOf(outcome.loser),
+                            reason = EndReason.TIMEOUT,
+                            faintedCounts = faintedCounts,
+                            hpRemaining = hpRemaining
+                        )
+                    )
+                }
+            }
         }
     }
+
+    /**
+     * Close a match the timer can no longer watch: nobody online, or the Cobblemon battle is gone.
+     * No result can be attributed, so it is a no-ELO close (a player who left alone already lost
+     * through the disconnect handler; this only catches what slipped past it).
+     */
+    private fun closeAbandoned(battleId: UUID, matchId: UUID, noPlayers: Boolean) {
+        val server = ServiceLocator.server
+        val work = {
+            val coordinator = ServiceLocator.battleCoordinator
+            if (coordinator.getMatch(matchId) != null && !coordinator.isEnding(matchId)) {
+                CobbleRankedMod.logger.warn(
+                    "[BattleTimer] Match $matchId: " + (if (noPlayers) "no player online" else "battle $battleId is gone") +
+                        " — closing it (no ELO) instead of leaving it open"
+                )
+                coordinator.endMatch(
+                    matchId,
+                    MatchResult(emptyList(), emptyList(), if (noPlayers) EndReason.DISCONNECT else EndReason.ADMIN_CANCEL)
+                )
+            } else {
+                stopTimer(battleId)
+            }
+        }
+        if (server == null) work() else server.execute(work)
+    }
+
+    private fun getPlayer(uuid: UUID): ServerPlayerEntity? = ServiceLocator.server?.playerManager?.getPlayer(uuid)
 
     private fun getOnlinePlayers(uuids: List<UUID>): List<ServerPlayerEntity> {
         val server = ServiceLocator.server ?: return emptyList()

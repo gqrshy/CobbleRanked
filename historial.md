@@ -1,11 +1,27 @@
 # historial · CobbleRanked
 
 ## Estado actual
-- 2.0.94 en Pruebas (en marcha, sin autoridad de temporada). En `mods/` de Kanto y Kalos para el reinicio de las
-  07:30 del 06-10 (md5 6a412578…; la 2.0.93 y la 2.0.92 en `replaced-jars/`).
+- 2.0.95 en Pruebas (en marcha, sin autoridad de temporada). En `mods/` de Kanto y Kalos para el reinicio de las
+  07:30 del 06-10 (md5 cb78e1b8…; 2.0.94, 2.0.93 y 2.0.92 en `replaced-jars/`). Presets de tiempo nuevos ya en disco.
 - `showdown/sim/side.js` parcheado en Kanto, Kalos y Pruebas (copias `.bak-ranked-20261006`).
 - Regla: solo Kanto y Kalos abren/cierran/pagan temporadas. Pruebas lleva `seasonAuthority: false` en
   `config/cobbleranked/config.yaml` y sigue la temporada desde la BD.
+
+## 2026-10-06 · 2.0.95 · reglas de tiempo (aprobadas por Felix "tal cual")
+- **Abuso reportado:** (a) agotar el tiempo daba EMPATE (era el cuelgue del cambio forzado, ya arreglado en 2.0.93);
+  (b) hacer daño y luego jugar lento hasta el tiempo de partida ganaba por vida: el reloj por jugador (450 s, +20 s)
+  casi nunca llegaba a 0 antes de los 15 min (0 derrotas por reloj desde el 20-09).
+- **Config** (`season_presets/default.yml` en Kanto, Kalos y Pruebas, copia `.bak-tiempos-20261006`):
+  individuales playerTimer 300, incremento 10, turno 60, cambio forzado 25, partida 25 min; dobles 420, +10, turno 90,
+  partida 30 min. AFK sin cambios (3/5/120). El mod lee los presets solo al arrancar (o con el reload de admin).
+- **Código:** reloj por jugador en milisegundos reales y monotónicos (`ClockMath.PlayerClock`); sin incremento cuando
+  el servidor elige por ti; llegar a 0 es definitivo (una jugada tardía no salva ni llega a Showdown); avisos en
+  español a 60 s y 15 s; "Has perdido por tiempo" / "<rival> se quedó sin tiempo". Al acabar el tiempo de partida:
+  pierde quien gastó ≥60 s más Y ≥1,5× el reloj del rival (`matchTimerStallMarginSeconds`/`matchTimerStallRatio`);
+  si no, Pokémon vivos → % de vida → empate; nunca pisa un resultado que Showdown ya decidió. El temporizador de
+  partida ya no se para en silencio sin jugadores o sin combate: cierra el match sin ELO.
+- **Verificado:** 13 tests JUnit (`./gradlew test`); Pruebas arranca con 2.0.95, "Loaded preset: default" sin
+  errores. Codex: 3 rondas, sin BLOCKERs. md5 cb78e1b8….
 
 ## 2026-10-06 · 2.0.94 · seguimientos aprobados por Felix
 - **Premios borrados:** 100 premios de temporada SIN reclamar de jugadores con 0 partidas esa temporada (T2: 69 filas,
