@@ -1,8 +1,8 @@
 # historial · CobbleRanked
 
 ## Estado actual
-- 2.0.97 **corriendo en Pruebas** (reiniciado 15-10 22:45, log limpio) y **preparada en Kanto y Kalos** para el
-  reinicio de las 07:30 del 16-10 (en prod sigue corriendo 2.0.95 hasta entonces; 2.0.95 y 2.0.96 en
+- 2.0.98 **corriendo en Pruebas** (reiniciado 15-10 22:55, log limpio) y **preparada en Kanto y Kalos** para el
+  reinicio de las 07:30 del 16-10 (en prod sigue corriendo 2.0.95 hasta entonces; 2.0.95–2.0.97 en
   `replaced-jars/`). Rama `fix/gimmick-bans` (worktree `CobbleRanked-gimmick`), aún sin fusionar con
   `feat/menu-fancymenu` (2.1.0).
 - `showdown/sim/side.js` parcheado en Kanto, Kalos y Pruebas (copias `.bak-ranked-20261006`).
@@ -30,8 +30,13 @@ no cambia (sigue con su propia lista).
 
 **Verificado:** build + tests (3 nuevos en `BannedInventoryTest`); ids comprobados contra el jar de Cobblemon
 (etiquetas y registro de objetos); 2.0.97 carga en Pruebas sin errores; un solo jar en Kanto y Kalos.
-**Pendiente:** la etiqueta nueva del menú (`blacklist_blocked_battle_item`) sale en inglés hasta añadir la línea en
-español al `language/en-Us.json5` de cada servidor (necesita OK de Felix).
+
+**2.0.98 (mismo día, pedido de Felix: "la casual también, obvio"):** `CasualGui`, el re-encolado de casual y la
+puerta de `StartHandler` usan también `BannedInventory` (solo RANDOM queda fuera; no se usa). Con OK de Felix se
+añadió `"blacklist_blocked_battle_item": "&6Objeto de combate bloqueado"` al `config/cobbleranked/language/en-Us.json5`
+de Kanto, Kalos y Pruebas (copia `.bak-20261015-battleitem`; la carpeta anidada `language/language/` no se carga).
+Pruebas: 2.0.98 arranca, idioma cargado sin errores. Revisión de Codex (gpt-6.1-sol xhigh) sobre 82acd70..HEAD: sin
+fallos (el límite de uso del primer intento ya se había levantado).
 
 ## 2026-10-15 · 2.0.96 · Mega + Tera en el mismo Pokémon y Dynamax Band en ranked
 **Pedido:** reportan un Garchomp usando Mega y Tera a la vez en ranked, y que se puede entrar con la Dynamax Band en

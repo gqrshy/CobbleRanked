@@ -62,15 +62,15 @@ class StartHandler(
 
             // Banned items (potions, revives, X items, Dynamax Band, Z-Ring...). Checked HERE as the last gate
             // because the queue check is not the only way in: a player could queue clean and pick one up
-            // while waiting. Ranked only.
-            if (match.type == com.gashi.cobbleranked.core.model.match.MatchType.RANKED) {
+            // while waiting. Ranked and casual (random battles keep their own rules).
+            if (match.type != com.gashi.cobbleranked.core.model.match.MatchType.RANDOM) {
                 val devices = com.gashi.cobbleranked.feature.queue.BannedInventory.carried(player, match.format)
                 if (devices.isNotEmpty()) {
                     val list = devices.joinToString(", ")
                     CobbleRankedMod.logger.warn("[StartHandler] Player ${player.name.string} carries banned items: $list — match cancelled")
                     player.sendMessage(LangService.getText(
                         "queue_error_validation_detail",
-                        "{reason}" to "Llevas objetos prohibidos en ranked: $list. Guárdalos para poder jugar."
+                        "{reason}" to "Llevas objetos prohibidos en este combate: $list. Guárdalos para poder jugar."
                     ))
                     return null
                 }
