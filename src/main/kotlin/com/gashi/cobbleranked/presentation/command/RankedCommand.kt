@@ -36,6 +36,22 @@ object RankedCommand {
                     RankedGui(player).open()
                     Command.SINGLE_SUCCESS
                 }
+                // FancyMenu screens of the network menu (RankedMenu); plain /ranked keeps the chest menu.
+                .then(
+                    literal("menu")
+                        .executes { ctx ->
+                            com.gashi.cobbleranked.presentation.fancymenu.RankedMenu.comando(ctx.source.playerOrThrow, emptyList())
+                            Command.SINGLE_SUCCESS
+                        }
+                        .then(
+                            argument("args", StringArgumentType.greedyString())
+                                .executes { ctx ->
+                                    val args = StringArgumentType.getString(ctx, "args").trim().split(' ').filter { it.isNotEmpty() }.take(6)
+                                    com.gashi.cobbleranked.presentation.fancymenu.RankedMenu.comando(ctx.source.playerOrThrow, args)
+                                    Command.SINGLE_SUCCESS
+                                }
+                        )
+                )
                 .then(
                     literal("history")
                         .executes { ctx ->

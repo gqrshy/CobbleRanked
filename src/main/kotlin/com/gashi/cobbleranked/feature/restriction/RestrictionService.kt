@@ -90,7 +90,14 @@ object RestrictionService {
     // System restrictions
     fun shouldBlockPcAccess(uuid: UUID) = getProfile(uuid)?.blockPcAccess ?: false
     fun shouldBlockMoveSwap(uuid: UUID) = getProfile(uuid)?.blockMoveSwap ?: false
-    fun isCommandBlocked(uuid: UUID, command: String) = getProfile(uuid)?.isCommandBlocked(command) ?: false
+    fun isCommandBlocked(uuid: UUID, command: String): Boolean {
+        // The FancyMenu match screens (ready check, team and lead selection) answer with these commands while the
+        // player is restricted; they only act on the player's own active match step (RankedMenu re-checks it).
+        if (PASO_MENU.matches(command.trim().removePrefix("/").lowercase())) return false
+        return getProfile(uuid)?.isCommandBlocked(command) ?: false
+    }
+
+    private val PASO_MENU = Regex("(cobbleranked:)?ranked menu (listo|equipo|lider)( [a-z0-9-]{1,40}){0,2}")
 
     /**
      * Check if action is blocked and send message to player if so.

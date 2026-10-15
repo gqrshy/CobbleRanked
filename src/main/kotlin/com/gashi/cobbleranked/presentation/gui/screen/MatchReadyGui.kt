@@ -65,6 +65,23 @@ class MatchReadyGui(
 
     override fun canPlayerClose(player: ServerPlayerEntity): Boolean = isClosed()
 
+    // ---- FancyMenu view (RankedMenu): same state machine, drawn by the client's FancyMenu screen ----
+    /** True when this player sees the FancyMenu ready screen instead of the chest. */
+    @Volatile internal var enMenu = false
+    internal val formatoMenu: BattleFormat get() = matchFormat
+    internal val segundosMenu: Int get() = secondsRemaining
+    internal val totalMenu: Int get() = timeoutSeconds.coerceAtLeast(5)
+
+    /** The FancyMenu «¡Confirmar!» button: the same transition as clicking the chest's ready item. */
+    internal fun listoDesdeMenu() {
+        if (!isPlayerReady() && !isClosed()) handleReadyClick()
+    }
+
+    private fun cerrarPantalla() {
+        player.closeHandledScreen()
+        if (enMenu) com.gashi.cobbleranked.presentation.fancymenu.Fm(player).cerrar()
+    }
+
     private fun loadItems() {
         clearItems()
         updateTimerDisplay()
@@ -87,6 +104,8 @@ class MatchReadyGui(
                 handleReadyClick()
             }
         }
+        // FancyMenu view: refresh its countdown and ready state (variables only, the screen stays open).
+        if (enMenu && !isClosed()) com.gashi.cobbleranked.presentation.fancymenu.RankedMenu.listo(player, this, false)
     }
 
     private fun updateTimerDisplay() {
@@ -187,7 +206,7 @@ class MatchReadyGui(
             ServiceLocator.server?.execute {
                 player.sendMessage(LangService.getText("match_ready_opponent_timed_out"))
                 player.playSound(SoundEvents.BLOCK_ANVIL_LAND, 1.0f, 1.0f)
-                player.closeHandledScreen()
+                cerrarPantalla()
 
                 // Re-queue the player since they were ready
                 ServiceLocator.modScope.launch {
@@ -262,7 +281,7 @@ class MatchReadyGui(
             ServiceLocator.server?.execute {
                 player.sendMessage(LangService.getText("match_ready_timed_out"))
                 player.playSound(SoundEvents.BLOCK_ANVIL_LAND, 1.0f, 1.0f)
-                player.closeHandledScreen()
+                cerrarPantalla()
 
                 // Notify opponent - if they were ready, they should be re-queued
                 val opponentGui = activeGuis[opponentUuid]
@@ -292,7 +311,7 @@ class MatchReadyGui(
             cleanup()
             ServiceLocator.server?.execute {
                 player.sendMessage(LangService.getText("match_ready_both_ready"))
-                player.closeHandledScreen()
+                cerrarPantalla()
             }
             // Clear ready status from Redis
             clearReadyStatusInRedis()
@@ -308,7 +327,7 @@ class MatchReadyGui(
             ServiceLocator.server?.execute {
                 player.sendMessage(LangService.getText("match_ready_canceled_with_reason", "{reason}" to reason))
                 player.playSound(SoundEvents.BLOCK_ANVIL_LAND, 1.0f, 1.0f)
-                player.closeHandledScreen()
+                cerrarPantalla()
             }
             // Clear ready status from Redis
             clearReadyStatusInRedis()
@@ -359,7 +378,7 @@ class MatchReadyGui(
             ServiceLocator.server?.execute {
                 player.sendMessage(LangService.getText("match_ready_opponent_timed_out"))
                 player.playSound(SoundEvents.BLOCK_ANVIL_LAND, 1.0f, 1.0f)
-                player.closeHandledScreen()
+                cerrarPantalla()
 
                 // If this player was ready, put them back in queue
                 if (wasReady) {
@@ -446,6 +465,11 @@ class MatchReadyGui(
         val job = timerJob
         if ((job == null || !job.isActive) && !isClosed() && secondsRemaining > 0) {
             startTimer()
+        }
+        if (com.gashi.cobbleranked.presentation.fancymenu.RankedMenu.usarPantallas(player)) {
+            enMenu = true
+            com.gashi.cobbleranked.presentation.fancymenu.RankedMenu.listo(player, this, true)
+            return
         }
         open(player)
     }

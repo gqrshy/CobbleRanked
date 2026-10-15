@@ -51,19 +51,19 @@ class RewardManager(
     suspend fun getPendingRewards(uuid: UUID): List<PendingReward> =
         rewardRepo.findPendingRewards(uuid)
 
-    suspend fun claimReward(player: ServerPlayerEntity, rewardId: String): Boolean {
+    suspend fun claimReward(player: ServerPlayerEntity, rewardId: String, avisar: Boolean = true, alEntregar: ((Boolean) -> Unit)? = null): Boolean {
         // Atomic claim: returns commands only if we successfully claimed (prevents double claims)
         val commands = rewardRepo.tryClaimAndGetCommands(rewardId)
         if (commands == null) {
             CobbleRankedMod.logger.info("[Rewards] tryClaimAndGetCommands returned null for $rewardId — already claimed or row missing")
-            if (!player.isRemoved) {
+            if (avisar && !player.isRemoved) {
                 player.sendMessage(LangService.getText("reward_claim_fail_already"))
             }
             return false
         }
         if (commands.isEmpty()) {
             CobbleRankedMod.logger.warn("[Rewards] Reward $rewardId has empty command list — nothing to execute")
-            if (!player.isRemoved) {
+            if (avisar && !player.isRemoved) {
                 player.sendMessage(LangService.getText("reward_claim_fail_empty"))
             }
             return false
@@ -105,13 +105,14 @@ class RewardManager(
             }
 
             // Message the player based on ACTUAL delivery, not just that the row was claimed.
-            if (!player.isRemoved) {
+            if (avisar && !player.isRemoved) {
                 if (failed == 0) {
                     player.sendMessage(LangService.getText("reward_claimed"))
                 } else {
                     player.sendMessage(LangService.getText("reward_claim_delivery_failed"))
                 }
             }
+            alEntregar?.invoke(failed == 0)
             if (failed > 0) {
                 CobbleRankedMod.logger.error("[Rewards] DELIVERY INCOMPLETE for reward '$rewardId' (${player.name.string}): $failed/${toRun.size} command(s) did not run. Row is marked claimed — an admin must grant the missing items manually.")
             }
@@ -247,12 +248,12 @@ class RewardManager(
         }
     }
 
-    suspend fun claimMilestone(player: ServerPlayerEntity, format: BattleFormat, milestoneId: String): Boolean {
+    suspend fun claimMilestone(player: ServerPlayerEntity, format: BattleFormat, milestoneId: String, avisar: Boolean = true, alEntregar: ((Boolean) -> Unit)? = null): Boolean {
         val milestone = ServiceLocator.config.rewards.getMilestonesForFormat(format)
             .find { it.id == milestoneId }
         if (milestone == null) {
             CobbleRankedMod.logger.warn("[Rewards] Milestone $milestoneId not found in config for format=$format")
-            if (!player.isRemoved) {
+            if (avisar && !player.isRemoved) {
                 player.sendMessage(LangService.getText("reward_claim_fail_not_found"))
             }
             return false
@@ -262,7 +263,7 @@ class RewardManager(
         val seasonName = ServiceLocator.seasonManager?.currentSeason?.name
             ?: run {
                 CobbleRankedMod.logger.warn("[Rewards] Cannot claim milestone $milestoneId — no active season")
-                if (!player.isRemoved) {
+                if (avisar && !player.isRemoved) {
                     player.sendMessage(LangService.getText("reward_claim_fail_no_season"))
                 }
                 return false
@@ -286,7 +287,7 @@ class RewardManager(
                     "type=${milestone.type} current=$currentValue required=${milestone.requirement} " +
                     "format=$format season=$seasonName statsFound=${stats != null}"
             )
-            if (!player.isRemoved) {
+            if (avisar && !player.isRemoved) {
                 player.sendMessage(LangService.getText("reward_claim_fail_insufficient",
                     "{current}" to currentValue.toString(),
                     "{required}" to milestone.requirement.toString(),
@@ -298,19 +299,20 @@ class RewardManager(
         // Try to claim (atomic operation prevents double claims)
         if (!ServiceLocator.missionRepository.claimMilestone(player.uuid, milestoneId)) {
             CobbleRankedMod.logger.info("[Rewards] Milestone $milestoneId already claimed by ${player.uuid}")
-            if (!player.isRemoved) {
+            if (avisar && !player.isRemoved) {
                 player.sendMessage(LangService.getText("reward_claim_fail_already"))
             }
             return false
         }
 
-        // Claim already committed — return true even if player disconnected
-        if (player.isRemoved) return true
+        // Claim already committed: deliver even if the player disconnected meanwhile (console commands work by
+        // name, exactly like claimReward). Skipping them here used to burn the milestone with nothing delivered.
 
         val safeName = player.name.string.replace(Regex("[;|&$()<>`\\\\]"), "")
         val uuid = player.uuid.toString()
 
         ServiceLocator.server?.execute {
+            var fallos = 0
             milestone.commands.filter { it.isNotBlank() }.forEach { cmd ->
                 // FIX (audit B3): isolate each command from the others.
                 try {
@@ -319,11 +321,13 @@ class RewardManager(
                         .removePrefix("/")
                         .replace("{player}", safeName)
                         .replace("{uuid}", uuid)
-                    com.gashi.cobbleranked.integration.arclight.CommandExecutor.execute(command)
+                    if (!com.gashi.cobbleranked.integration.arclight.CommandExecutor.execute(command)) fallos++
                 } catch (e: Exception) {
+                    fallos++
                     CobbleRankedMod.logger.error("[Rewards] Failed to execute milestone command: $cmd", e)
                 }
             }
+            alEntregar?.invoke(fallos == 0)
         }
         return true
     }

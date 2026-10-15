@@ -27,10 +27,13 @@ object PlayerConnectionListener {
     fun register() {
         ServerPlayConnectionEvents.DISCONNECT.register { handler, _ ->
             handleDisconnect(handler.player)
+            com.gashi.cobbleranked.presentation.fancymenu.RankedMenu.olvidar(handler.player.uuid)
+            com.gashi.cobbleranked.presentation.fancymenu.Fm.olvidar(handler.player.uuid)
         }
 
         ServerPlayConnectionEvents.JOIN.register { handler, _, _ ->
             handleJoin(handler.player)
+            com.gashi.cobbleranked.presentation.fancymenu.Fm.olvidar(handler.player.uuid)
         }
     }
 

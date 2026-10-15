@@ -7,6 +7,34 @@
 - `showdown/sim/side.js` parcheado en Kanto, Kalos y Pruebas (copias `.bak-ranked-20261006`).
 - Regla: solo Kanto y Kalos abren/cierran/pagan temporadas. Pruebas lleva `seasonAuthority: false` en
   `config/cobbleranked/config.yaml` y sigue la temporada desde la BD.
+- 2.1.0 (menús FancyMenu, rama `feat/menu-fancymenu`) **construido, sin desplegar en ningún sitio**. Necesita
+  reinicio (mod Fabric) y que el launcher lleve las pantallas `sc_ranked*` antes de ir a producción.
+
+## 2026-10-16 · 2.1.0 · pantallas FancyMenu del menú del servidor (lote 3)
+**Pedido:** cada función del menú principal con su pantalla FancyMenu propia (diseño Codex lote 3 v2, aprobado por
+Felix). Pantallas en `E:/RESOURCE-MC/menus-fancymenu/familias/ranked.js`.
+- **Nuevo:** `/ranked menu ...` (`presentation/fancymenu/RankedMenu.kt` + `Fm.kt`): hub, cola competitiva/casual,
+  partida lista, selección de equipo (con el equipo del rival), líder, top 16, historial (últimos 10, BattleRecord),
+  catálogo de premios (rango/temporada/hitos), buzón con «Reclamar todo» y lista negra. Variables `sc_rk_*` por el
+  dispatcher vanilla (`execute as <uuid> run fmvariable ...`, silencioso); solo se reenvía lo que cambia (caché por
+  jugador, se borra al entrar y salir). `/ranked` y `/casual` siguen abriendo los cofres.
+- **Pantallas de partida:** MatchReadyGui/TeamSelectionGui/LeadSelectionGui abren la pantalla FancyMenu en vez del
+  cofre si el cliente hizo el handshake de FancyMenu (`PacketHandler.isFancyMenuClient`, por reflexión) y
+  `config/cobbleranked/fancymenu.properties` tiene `inMatchScreens=true` (se crea solo; `false` = todos con cofre).
+  Misma máquina de estados y temporizadores; `/ranked menu` devuelve al paso activo si cierran la pantalla.
+- `RestrictionService.isCommandBlocked` deja pasar solo `ranked menu listo|equipo|lider` durante el ready check y la
+  arena (si no, los botones no llegaban y caducaba el ready check).
+- `RewardManager.claimReward/claimMilestone`: parámetros `avisar` (sin chat, el resultado va a `sc_aviso`) y
+  `alEntregar` (resultado real de la entrega). **Arreglo:** un hito reclamado justo cuando el jugador se
+  desconectaba se marcaba como reclamado sin ejecutar sus comandos; ahora se entrega igual (como claimReward).
+- `feature/queue/QueueChecks.kt`: reglas de entrada a cola (objetos prohibidos en inventario, trinkets,
+  accesorios, anuncio, música) para el menú; RankedGui/CasualGui sin tocar.
+- **Revisión Codex ultra:** 1 BLOCKER (comandos bloqueados en ready check) + 7 bugs (Redis en el hilo del servidor,
+  objeto prohibido en el cursor, respuestas tardías que tapaban la pantalla de partida, permisos casual, entrega
+  fallida dada por buena, carrera con trySyncIfOffSeason, inundación de consultas): todos arreglados.
+- **Verificado:** `./gradlew build` (tests incluidos) OK; SOLO=ranked sin errores ni solapes; compara 79–96 %.
+  **Pendiente (solo en el juego, tras reinicio):** abrir cada pantalla, cola real con dos jugadores (ready, equipo,
+  líder), reclamar en el buzón.
 
 ## 2026-10-14 · premios x2: NO reproducido con 2.0.95 (investigación cerrada por Felix)
 **Pedido:** "las recompensas de rango no son lo único que se está dando x2, también las diarias; hay un error en la

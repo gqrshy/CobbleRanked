@@ -69,6 +69,7 @@ object CobbleRankedMod : ModInitializer {
         CommandRegistrationCallback.EVENT.register { dispatcher, _, _ ->
             RankedCommand.register(dispatcher)
             CasualCommand.register(dispatcher)
+            com.gashi.cobbleranked.presentation.fancymenu.RankedMenu.init()
             AdminCommand.register(dispatcher)
         }
 

@@ -47,6 +47,10 @@ class TeamSelectionGui(
     private var remainingSeconds = ServiceLocator.config.battle.timers.teamSelectionSeconds
 
     companion object {
+        /** Live team selections, for the FancyMenu screen (RankedMenu) and /ranked menu. */
+        private val activas = ConcurrentHashMap<UUID, TeamSelectionGui>()
+        fun activa(uuid: UUID): TeamSelectionGui? = activas[uuid]
+
         private val readyStates = ConcurrentHashMap<UUID, Boolean>()
         private val selections = ConcurrentHashMap<UUID, List<Pokemon>>()
 
@@ -70,8 +74,30 @@ class TeamSelectionGui(
     private val opponentSlots get() = guiConfig.opponentSlots.toIntArray()
 
     init {
+        activas[player.uuid] = this
         loadItems()
         startTimeout()
+    }
+
+    // ---- FancyMenu view (RankedMenu): same selection state, drawn by the client's FancyMenu screen ----
+    @Volatile internal var enMenu = false
+    internal val formatoMenu get() = match.format
+    internal val segundosMenu get() = remainingSeconds
+    internal val totalMenu get() = timeoutSeconds
+    internal val elegidosMenu: List<UUID> get() = selectedPokemon.toList()
+    internal val requeridosMenu get() = requiredCount
+    internal val listoMenu get() = isReady
+    internal val rivalMenu get() = opponent
+
+    /** Toggle one of the player's own party Pokémon, found by UUID (same rules as the chest click). */
+    internal fun elegirDesdeMenu(uuid: UUID) {
+        val pokemon = getPartyPokemon(player).firstOrNull { it.uuid == uuid } ?: return
+        toggleSelection(pokemon)
+        loadItems()
+    }
+
+    internal fun confirmarDesdeMenu() {
+        if (!isReady && selectedPokemon.size == requiredCount) confirmSelection()
     }
 
     override fun canPlayerClose(player: ServerPlayerEntity): Boolean = isReady
@@ -118,6 +144,7 @@ class TeamSelectionGui(
                 confirmSelection()
             }
         }
+        if (enMenu && !player.isRemoved) com.gashi.cobbleranked.presentation.fancymenu.RankedMenu.equipo(player, this, false)
     }
 
     private fun createPokemonItem(pokemon: Pokemon, isSelected: Boolean, isOwn: Boolean): ItemStack {
@@ -395,11 +422,15 @@ class TeamSelectionGui(
         isReady = true
         cancelTimeout()
         clearState(player.uuid)
+        activas.remove(player.uuid, this)
         // Dismiss the screen so a cancel or a slow next-phase open never leaves the player stuck on
         // a stale team-selection screen (allowClose() stops onClosed from re-opening it).
         allowClose()
         ServiceLocator.server?.execute {
-            if (!player.isRemoved) player.closeHandledScreen()
+            if (!player.isRemoved) {
+                player.closeHandledScreen()
+                if (enMenu) com.gashi.cobbleranked.presentation.fancymenu.Fm(player).cerrar()
+            }
         }
     }
 
@@ -408,6 +439,11 @@ class TeamSelectionGui(
     }
 
     fun open() {
+        if (com.gashi.cobbleranked.presentation.fancymenu.RankedMenu.usarPantallas(player)) {
+            enMenu = true
+            com.gashi.cobbleranked.presentation.fancymenu.RankedMenu.equipo(player, this, true)
+            return
+        }
         open(player)
     }
 }

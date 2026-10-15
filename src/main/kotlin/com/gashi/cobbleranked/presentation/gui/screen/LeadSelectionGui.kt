@@ -61,6 +61,26 @@ class LeadSelectionGui(
         startTimeout()
     }
 
+    // ---- FancyMenu view (RankedMenu): same lead state, drawn by the client's FancyMenu screen ----
+    @Volatile internal var enMenu = false
+    internal val formatoMenu get() = format
+    internal val segundosMenu get() = remainingSeconds
+    internal val totalMenu get() = timeoutSeconds
+    internal val maxMenu get() = maxLeads
+    internal val equipoMenu: List<Pokemon> get() = selectedPokemon
+
+    /** Toggle one Pokémon of the selected team as lead, found by UUID (same rules as the chest click). */
+    internal fun elegirDesdeMenu(uuid: UUID) {
+        if (isReady) return
+        val pokemon = selectedPokemon.firstOrNull { it.uuid == uuid } ?: return
+        toggleSelection(pokemon)
+        loadItems()
+    }
+
+    internal fun confirmarDesdeMenu() {
+        if (!isReady && leadPokemons.size >= maxLeads) confirmSelection()
+    }
+
     override fun canPlayerClose(player: ServerPlayerEntity): Boolean = isReady
 
     private fun loadItems() {
@@ -158,6 +178,7 @@ class LeadSelectionGui(
             set(DataComponentTypes.CUSTOM_NAME, LangService.getText("lead_selection_info_title"))
             set(DataComponentTypes.LORE, LoreComponent(infoLore))
         })
+        if (enMenu && !player.isRemoved) com.gashi.cobbleranked.presentation.fancymenu.RankedMenu.lider(player, this, false)
     }
 
     private fun updateTimerDisplay() {
@@ -264,6 +285,7 @@ class LeadSelectionGui(
         ServiceLocator.server?.execute {
             player.sendMessage(LangService.getText("lead_selection_both_ready"))
             player.closeHandledScreen()
+            if (enMenu) com.gashi.cobbleranked.presentation.fancymenu.Fm(player).cerrar()
         }
     }
 
@@ -282,11 +304,19 @@ class LeadSelectionGui(
         // a stale lead-selection screen (allowClose() stops onClosed from re-opening it).
         allowClose()
         ServiceLocator.server?.execute {
-            if (!player.isRemoved) player.closeHandledScreen()
+            if (!player.isRemoved) {
+                player.closeHandledScreen()
+                if (enMenu) com.gashi.cobbleranked.presentation.fancymenu.Fm(player).cerrar()
+            }
         }
     }
 
     fun open() {
+        if (com.gashi.cobbleranked.presentation.fancymenu.RankedMenu.usarPantallas(player)) {
+            enMenu = true
+            com.gashi.cobbleranked.presentation.fancymenu.RankedMenu.lider(player, this, true)
+            return
+        }
         open(player)
     }
 
