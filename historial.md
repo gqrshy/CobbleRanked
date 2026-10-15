@@ -1,12 +1,44 @@
 # historial · CobbleRanked
 
 ## Estado actual
-- 2.0.95 **corriendo** en Kanto, Kalos y Pruebas (verificado 14-10: jar abierto por el proceso; Kanto desde 07:36,
-  Kalos 07:44, Pruebas 23:30). md5 cb78e1b8…; 2.0.94, 2.0.93 y 2.0.92 en `replaced-jars/`. Pruebas sin autoridad de
-  temporada. Presets de tiempo nuevos en disco.
+- 2.0.96 **corriendo en Pruebas** (reiniciado 15-10 22:25, log limpio) y **preparada en Kanto y Kalos** para el
+  reinicio de las 07:30 del 16-10 (2.0.95 en `replaced-jars/`). Rama `fix/gimmick-bans` (worktree
+  `CobbleRanked-gimmick`), aún sin fusionar con `feat/menu-fancymenu` (2.1.0).
 - `showdown/sim/side.js` parcheado en Kanto, Kalos y Pruebas (copias `.bak-ranked-20261006`).
 - Regla: solo Kanto y Kalos abren/cierran/pagan temporadas. Pruebas lleva `seasonAuthority: false` en
   `config/cobbleranked/config.yaml` y sigue la temporada desde la BD.
+
+## 2026-10-15 · 2.0.96 · Mega + Tera en el mismo Pokémon y Dynamax Band en ranked
+**Pedido:** reportan un Garchomp usando Mega y Tera a la vez en ranked, y que se puede entrar con la Dynamax Band en
+el inventario (Dynamax prohibido). Después: "comprueba también otros baneos que no funcionen".
+
+**Causa 1 (Mega + Tera):** GenesisForms corre con `allow_mega_outside_battles: true`. Megaevolucionar fuera de
+combate guarda la feature `mega_evolution`; el Pokémon entra al combate ya como especie Mega, Showdown pone
+`canMegaEvo = null`, y `canTerastallize` solo bloquea la Tera cuando `canMegaEvo` está puesto: queda libre para
+teracristalizar. **Arreglo:** `GimmickSanitizer.sanitizeClone` quita `mega_evolution` del CLON (`updateAspects` +
+`updateForm`, como `revertMega` de GenesisForms) y lo registra como `Saneado …: mega-fuera-de-combate`. La party real
+no se toca.
+
+**Causa 2 (Dynamax Band):** el baneo de inventario dependía de `blacklist.inventoryItems` escrito a mano en
+`season_presets/default.yml`: singles tenía `genesisforms:dynamax_band`, dobles no, y nadie listaba el Z-Ring aunque
+`zMoves: false`. Además, volver a la cola desde `MatchReadyGui.requeueAfterCancel` no comprobaba objetos.
+**Arreglo:** nuevo `GimmickDevices` deriva los dispositivos prohibidos (Mega Ring/Key Stone…, Z-Ring/Z-Power
+Ring/Sparkling Stone, Dynamax Band, Tera Orb) de los interruptores `megaEvolution/zMoves/dynamax/terastallize` del
+formato. Se usa en las 3 comprobaciones de cola de `RankedGui`, en el re-encolado de `MatchReadyGui` y como última
+puerta en `StartHandler` (solo ranked): si alguien lleva uno, la partida se cancela sin ELO ni penalización y se le
+dice qué guardar.
+
+**Auditoría de otros baneos:** objetos equipados (megapiedras `*ite`, cristales `*ium-z`, Tera Orb/shards) en
+`TeamValidator`: los patrones coinciden con los ids reales de GenesisForms, funcionan. Dynamax y Tera en combate
+siguen bloqueados por las clauses de Showdown; `gmaxFactor` se quita del clon.
+
+**Verificado:** build + tests OK; 2.0.96 carga en Pruebas sin errores; un solo jar por servidor en Kanto y Kalos.
+**No verificado desde aquí:** un combate real (hacen falta dos jugadores). Tras las 07:30, buscar en los logs
+`mega-fuera-de-combate` y `carries banned gimmick devices`. Revisión de Codex no hecha: sin créditos hasta el 22-10.
+
+**Pendiente:** el re-encolado sigue sin comprobar pociones/consumibles (solo dispositivos); la cabecera de
+`season_presets/default.yml` en los servidores menciona un `GimmickItemsConfig` que no existe (editarla necesita OK);
+portar `GimmickDevices` a `QueueChecks.bannedEntries` al fusionar con 2.1.0.
 
 ## 2026-10-14 · premios x2: NO reproducido con 2.0.95 (investigación cerrada por Felix)
 **Pedido:** "las recompensas de rango no son lo único que se está dando x2, también las diarias; hay un error en la
