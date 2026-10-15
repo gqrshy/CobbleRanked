@@ -239,7 +239,10 @@ data class ConsumablesConfig(
     val blockStatusHealingItems: Boolean = true,
     val blockedStatusItems: List<String> = emptyList(),
     val blockRevivalItems: Boolean = true,
-    val blockedRevivalItems: List<String> = emptyList()
+    val blockedRevivalItems: List<String> = emptyList(),
+    // X items, Dire Hit, Guard Spec, Ethers and Elixirs (2.0.97). Each block* switch also bans every Cobblemon
+    // item of its kind, not just the ids listed next to it: see BannedInventory.
+    val blockBattleItems: Boolean = true
 )
 
 @Serializable

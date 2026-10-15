@@ -338,9 +338,10 @@ class MatchReadyGui(
             playerUuid = player.uuid,
             format = matchFormat,
             stats = stats,
-            // This path used to pass no items at all, so it skipped the banned-item check entirely.
+            // This path used to pass no items at all, so a player could get back into the queue carrying
+            // potions or a Dynamax Band. Same check as joining from RankedGui.
             bannedItems = if (isRanked) {
-                com.gashi.cobbleranked.integration.cobblemon.GimmickDevices.carried(player, matchFormat)
+                com.gashi.cobbleranked.feature.queue.BannedInventory.carried(player, matchFormat)
             } else emptyList(),
             isRanked = isRanked
         )

@@ -375,6 +375,7 @@
   "blacklist_blocked_healing_item": "&cBlocked Healing Item",
   "blacklist_blocked_status_item": "&eBlocked Status Item",
   "blacklist_blocked_revival_item": "&dBlocked Revival Item",
+  "blacklist_blocked_battle_item": "&6Blocked Battle Item",
   "blacklist_tag_lore_1": "&7All items in this tag",
   "blacklist_tag_lore_2": "&7are blocked",
   "blacklist_tag_banned_lore": "&7are banned in {format_name}",

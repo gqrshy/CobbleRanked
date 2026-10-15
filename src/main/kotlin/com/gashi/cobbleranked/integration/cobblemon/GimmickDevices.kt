@@ -3,8 +3,6 @@ package com.gashi.cobbleranked.integration.cobblemon
 import com.gashi.cobbleranked.ServiceLocator
 import com.gashi.cobbleranked.core.model.BattleFormat
 import com.gashi.cobbleranked.infrastructure.config.model.FormatConfig
-import net.minecraft.registry.Registries
-import net.minecraft.server.network.ServerPlayerEntity
 
 /**
  * Trainer devices (Dynamax Band, Z-Ring, Tera Orb, Mega Ring...) of every gimmick a format disables.
@@ -41,20 +39,4 @@ object GimmickDevices {
 
     fun bannedDeviceIds(format: BattleFormat): Set<String> =
         bannedDeviceIds(ServiceLocator.seasonManager?.currentPreset?.getFormat(format))
-
-    /**
-     * Display names of the banned devices [player] carries. `PlayerInventory` covers the main inventory,
-     * armour and off-hand. No Trinkets/Accessories mod runs on the regions, so devices cannot sit elsewhere.
-     */
-    fun carried(player: ServerPlayerEntity, format: BattleFormat): List<String> {
-        val banned = bannedDeviceIds(format)
-        if (banned.isEmpty()) return emptyList()
-        val out = mutableListOf<String>()
-        for (slot in 0 until player.inventory.size()) {
-            val stack = player.inventory.getStack(slot)
-            if (stack.isEmpty) continue
-            if (Registries.ITEM.getId(stack.item).toString().lowercase() in banned) out.add(stack.name.string)
-        }
-        return out.distinct()
-    }
 }

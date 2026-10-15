@@ -9,6 +9,7 @@ import com.gashi.cobbleranked.feature.music.MusicService
 import com.gashi.cobbleranked.feature.restriction.RestrictionService
 import com.gashi.cobbleranked.feature.validation.TeamValidator
 import com.gashi.cobbleranked.feature.queue.QueueResult
+import com.gashi.cobbleranked.feature.queue.BannedInventory
 import com.gashi.cobbleranked.infrastructure.config.gui.GuiConfigLoader
 import com.gashi.cobbleranked.infrastructure.lang.LangService
 import com.gashi.cobbleranked.presentation.gui.SimpleGui
@@ -467,14 +468,7 @@ class RankedGui(private val player: ServerPlayerEntity) : SimpleGui(LangService.
 
         val cursorItem = player.currentScreenHandler.cursorStack
         if (cursorItem != null && !cursorItem.isEmpty) {
-            val blacklist = TeamValidator.getBlacklist(format)
-            val allBannedEntries = mutableSetOf<String>()
-            allBannedEntries.addAll(blacklist.inventoryItems)
-            val consumables = blacklist.consumables
-            if (consumables.blockAllHealingItems) allBannedEntries.addAll(consumables.blockedHealingItems)
-            if (consumables.blockStatusHealingItems) allBannedEntries.addAll(consumables.blockedStatusItems)
-            if (consumables.blockRevivalItems) allBannedEntries.addAll(consumables.blockedRevivalItems)
-            if (allBannedEntries.isNotEmpty() && isItemBanned(cursorItem, allBannedEntries)) {
+            if (BannedInventory.isBanned(cursorItem, BannedInventory.bannedEntries(format))) {
                 playErrorSound()
                 player.sendMessage(LangService.getText("queue_banned_cursor_item",
                     "{item_name}" to cursorItem.name.string))
@@ -513,14 +507,8 @@ class RankedGui(private val player: ServerPlayerEntity) : SimpleGui(LangService.
                 return@launch
             }
 
-            // Check for banned inventory items
-            val bannedItems = checkBannedInventoryItems(format)
-
-            // Check for banned trinket items (if Trinkets mod is present)
-            val bannedTrinketItems = checkBannedTrinketItems(format)
-            // Check for banned accessories items (if Accessories mod is present)
-            val bannedAccessoriesItems = checkBannedAccessoriesItems(format)
-            val allBannedItems = (bannedItems + bannedTrinketItems + bannedAccessoriesItems).distinct()
+            // Banned items in the inventory, Trinkets and Accessories slots
+            val allBannedItems = BannedInventory.carried(player, format)
 
             // Quick sync check for lobby servers if in off-season state
             ServiceLocator.seasonManager?.trySyncIfOffSeason()
@@ -623,171 +611,6 @@ class RankedGui(private val player: ServerPlayerEntity) : SimpleGui(LangService.
         ServiceLocator.server?.playerManager?.playerList?.forEach { p ->
             p.sendMessage(message, false)
         }
-    }
-
-    private fun checkBannedInventoryItems(format: BattleFormat): List<String> {
-        val blacklist = TeamValidator.getBlacklist(format)
-        val bannedItems = mutableListOf<String>()
-
-        // Collect all banned entries (item IDs and tags)
-        val allBannedEntries = mutableSetOf<String>()
-        allBannedEntries.addAll(blacklist.inventoryItems)
-        // Devices of the gimmicks this format disables (Dynamax Band, Z-Ring...), derived from the format
-        // switches so the hand-written list can never drift from them again.
-        allBannedEntries.addAll(com.gashi.cobbleranked.integration.cobblemon.GimmickDevices.bannedDeviceIds(format))
-
-        val consumables = blacklist.consumables
-        if (consumables.blockAllHealingItems) {
-            allBannedEntries.addAll(consumables.blockedHealingItems)
-        }
-        if (consumables.blockStatusHealingItems) {
-            allBannedEntries.addAll(consumables.blockedStatusItems)
-        }
-        if (consumables.blockRevivalItems) {
-            allBannedEntries.addAll(consumables.blockedRevivalItems)
-        }
-
-        if (allBannedEntries.isEmpty()) return emptyList()
-
-        // Check player's inventory
-        for (slot in 0 until player.inventory.size()) {
-            val stack = player.inventory.getStack(slot)
-            if (stack.isEmpty) continue
-
-            if (isItemBanned(stack, allBannedEntries)) {
-                bannedItems.add(stack.name.string)
-            }
-        }
-
-        return bannedItems.distinct()
-    }
-
-    /**
-     * Check if an item matches any banned entry.
-     * Supports both direct item IDs (e.g., "cobblemon:potion") and item tags (e.g., "#cobblemon:berries").
-     */
-    private fun isItemBanned(stack: ItemStack, bannedEntries: Set<String>): Boolean {
-        val itemId = Registries.ITEM.getId(stack.item).toString()
-
-        for (entry in bannedEntries) {
-            if (entry.startsWith("#")) {
-                // Tag entry (e.g., "#cobblemon:berries")
-                val tagId = entry.substring(1)
-                val identifier = Identifier.tryParse(tagId) ?: continue
-                val tagKey = TagKey.of(RegistryKeys.ITEM, identifier)
-                if (stack.isIn(tagKey)) {
-                    return true
-                }
-            } else {
-                // Direct item ID match
-                if (entry.equals(itemId, ignoreCase = true)) {
-                    return true
-                }
-            }
-        }
-        return false
-    }
-
-    /**
-     * Check for banned items in trinket slots (if Trinkets mod is present).
-     * Uses reflection to avoid hard dependency on Trinkets.
-     */
-    private fun checkBannedTrinketItems(format: BattleFormat): List<String> {
-        val blacklist = TeamValidator.getBlacklist(format)
-        val bannedItems = mutableListOf<String>()
-
-        // Collect all banned entries (item IDs and tags)
-        val allBannedEntries = mutableSetOf<String>()
-        allBannedEntries.addAll(blacklist.inventoryItems)
-        // Devices of the gimmicks this format disables (Dynamax Band, Z-Ring...), derived from the format
-        // switches so the hand-written list can never drift from them again.
-        allBannedEntries.addAll(com.gashi.cobbleranked.integration.cobblemon.GimmickDevices.bannedDeviceIds(format))
-
-        val consumables = blacklist.consumables
-        if (consumables.blockAllHealingItems) {
-            allBannedEntries.addAll(consumables.blockedHealingItems)
-        }
-        if (consumables.blockStatusHealingItems) {
-            allBannedEntries.addAll(consumables.blockedStatusItems)
-        }
-        if (consumables.blockRevivalItems) {
-            allBannedEntries.addAll(consumables.blockedRevivalItems)
-        }
-
-        if (allBannedEntries.isEmpty()) return emptyList()
-
-        // Try to check trinket slots using Trinkets API via reflection
-        try {
-            val trinketsApiClass = Class.forName("dev.emi.trinkets.api.TrinketsApi")
-            val getTrinketComponentMethod = trinketsApiClass.getMethod("getTrinketComponent", net.minecraft.entity.LivingEntity::class.java)
-            val optionalComponent = getTrinketComponentMethod.invoke(null, player) as? java.util.Optional<*>
-
-            optionalComponent?.ifPresent { component ->
-                // Call forEach on the TrinketComponent
-                val forEachMethod = component.javaClass.getMethod("forEach", java.util.function.BiConsumer::class.java)
-                forEachMethod.invoke(component, java.util.function.BiConsumer<Any, ItemStack> { _, stack ->
-                    if (!stack.isEmpty && isItemBanned(stack, allBannedEntries)) {
-                        bannedItems.add(stack.name.string)
-                    }
-                })
-            }
-        } catch (e: ClassNotFoundException) {
-            // Trinkets mod not installed - skip trinket check
-        } catch (e: Exception) {
-            // Log error but don't crash
-            org.slf4j.LoggerFactory.getLogger("CobbleRanked").debug("Failed to check trinket items", e)
-        }
-
-        return bannedItems.distinct()
-    }
-
-    /**
-     * Check for banned items in accessories slots (if Accessories mod is present).
-     * Uses reflection to avoid hard dependency on Accessories.
-     */
-    private fun checkBannedAccessoriesItems(format: BattleFormat): List<String> {
-        val blacklist = TeamValidator.getBlacklist(format)
-        val bannedItems = mutableListOf<String>()
-
-        val allBannedEntries = mutableSetOf<String>()
-        allBannedEntries.addAll(blacklist.inventoryItems)
-        // Devices of the gimmicks this format disables (Dynamax Band, Z-Ring...), derived from the format
-        // switches so the hand-written list can never drift from them again.
-        allBannedEntries.addAll(com.gashi.cobbleranked.integration.cobblemon.GimmickDevices.bannedDeviceIds(format))
-
-        val consumables = blacklist.consumables
-        if (consumables.blockAllHealingItems) {
-            allBannedEntries.addAll(consumables.blockedHealingItems)
-        }
-        if (consumables.blockStatusHealingItems) {
-            allBannedEntries.addAll(consumables.blockedStatusItems)
-        }
-        if (consumables.blockRevivalItems) {
-            allBannedEntries.addAll(consumables.blockedRevivalItems)
-        }
-
-        if (allBannedEntries.isEmpty()) return emptyList()
-
-        try {
-            val accessoriesCapabilityClass = Class.forName("io.wispforest.accessories.api.AccessoriesCapability")
-            val getOptionallyMethod = accessoriesCapabilityClass.getMethod("getOptionally", net.minecraft.entity.LivingEntity::class.java)
-            val optionalCapability = getOptionallyMethod.invoke(null, player) as? java.util.Optional<*>
-
-            optionalCapability?.ifPresent { capability ->
-                val forEachMethod = capability.javaClass.getMethod("forEach", java.util.function.BiConsumer::class.java)
-                forEachMethod.invoke(capability, java.util.function.BiConsumer<Any, ItemStack> { _, stack ->
-                    if (!stack.isEmpty && isItemBanned(stack, allBannedEntries)) {
-                        bannedItems.add(stack.name.string)
-                    }
-                })
-            }
-        } catch (e: ClassNotFoundException) {
-            // Accessories mod not installed - skip check
-        } catch (e: Exception) {
-            org.slf4j.LoggerFactory.getLogger("CobbleRanked").debug("Failed to check accessories items", e)
-        }
-
-        return bannedItems.distinct()
     }
 
     private fun playQueueMusic() {

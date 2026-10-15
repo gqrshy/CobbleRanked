@@ -1,12 +1,37 @@
 # historial · CobbleRanked
 
 ## Estado actual
-- 2.0.96 **corriendo en Pruebas** (reiniciado 15-10 22:25, log limpio) y **preparada en Kanto y Kalos** para el
-  reinicio de las 07:30 del 16-10 (2.0.95 en `replaced-jars/`). Rama `fix/gimmick-bans` (worktree
-  `CobbleRanked-gimmick`), aún sin fusionar con `feat/menu-fancymenu` (2.1.0).
+- 2.0.97 **corriendo en Pruebas** (reiniciado 15-10 22:45, log limpio) y **preparada en Kanto y Kalos** para el
+  reinicio de las 07:30 del 16-10 (en prod sigue corriendo 2.0.95 hasta entonces; 2.0.95 y 2.0.96 en
+  `replaced-jars/`). Rama `fix/gimmick-bans` (worktree `CobbleRanked-gimmick`), aún sin fusionar con
+  `feat/menu-fancymenu` (2.1.0).
 - `showdown/sim/side.js` parcheado en Kanto, Kalos y Pruebas (copias `.bak-ranked-20261006`).
 - Regla: solo Kanto y Kalos abren/cierran/pagan temporadas. Pruebas lleva `seasonAuthority: false` en
   `config/cobbleranked/config.yaml` y sigue la temporada desde la BD.
+
+## 2026-10-15 · 2.0.97 · pociones al volver a la cola y Revivir Máximo permitido
+**Pedido:** que volver a la cola también compruebe pociones; reportan que el Revivir Máximo se puede usar en ranked.
+
+**Causa:** (1) `MatchReadyGui.requeueAfterCancel` solo comprobaba dispositivos de mecánicas (2.0.96). (2) Cada
+interruptor de consumibles (`blockRevivalItems`…) solo bloqueaba los ids escritos a mano al lado: los servidores
+listan `cobblemon:revive` pero no `cobblemon:max_revive`, ni Cura Total, Despertar, Antiquemar, objetos X, Éter,
+Elixir… (3) Además Cobblemon deja usar objetos de la mochila en combates PvP: solo los frena la regla "Bag Clause",
+que ranked no activa. Así que lo que se lleva encima se puede usar.
+
+**Decisión de Felix:** prohibir la lista completa al entrar (no activar Bag Clause).
+**Arreglo:** nuevo `feature/queue/BannedInventory` = única comprobación de inventario (inventario + Trinkets +
+Accessories). Cada interruptor añade toda su familia desde las etiquetas del propio Cobblemon: curación
+`#cobblemon:potions` + zumo de baya, leche Mu-mu, remedios, raíz energía, puerro medicinal; estado
+`#cobblemon:restores` + polvo curación; revivir `#cobblemon:revives` (Revivir y Revivir Máximo) + hierba revivir; y
+el nuevo `blockBattleItems` (por defecto true) `#cobblemon:battle_items` (objetos X, Directo, Protección X) + Éter,
+Éter Máx., Elixir, Elixir Máx. Lo usan: unirse a la cola en `RankedGui` (y el objeto en el cursor), el re-encolado de
+`MatchReadyGui` y la última puerta de `StartHandler`. El menú de lista negra muestra cada objeto bloqueado. Casual
+no cambia (sigue con su propia lista).
+
+**Verificado:** build + tests (3 nuevos en `BannedInventoryTest`); ids comprobados contra el jar de Cobblemon
+(etiquetas y registro de objetos); 2.0.97 carga en Pruebas sin errores; un solo jar en Kanto y Kalos.
+**Pendiente:** la etiqueta nueva del menú (`blacklist_blocked_battle_item`) sale en inglés hasta añadir la línea en
+español al `language/en-Us.json5` de cada servidor (necesita OK de Felix).
 
 ## 2026-10-15 · 2.0.96 · Mega + Tera en el mismo Pokémon y Dynamax Band en ranked
 **Pedido:** reportan un Garchomp usando Mega y Tera a la vez en ranked, y que se puede entrar con la Dynamax Band en
