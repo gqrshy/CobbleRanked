@@ -338,6 +338,10 @@ class MatchReadyGui(
             playerUuid = player.uuid,
             format = matchFormat,
             stats = stats,
+            // This path used to pass no items at all, so it skipped the banned-item check entirely.
+            bannedItems = if (isRanked) {
+                com.gashi.cobbleranked.integration.cobblemon.GimmickDevices.carried(player, matchFormat)
+            } else emptyList(),
             isRanked = isRanked
         )
         if (result is com.gashi.cobbleranked.feature.queue.QueueResult.Success) {

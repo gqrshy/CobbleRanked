@@ -632,6 +632,9 @@ class RankedGui(private val player: ServerPlayerEntity) : SimpleGui(LangService.
         // Collect all banned entries (item IDs and tags)
         val allBannedEntries = mutableSetOf<String>()
         allBannedEntries.addAll(blacklist.inventoryItems)
+        // Devices of the gimmicks this format disables (Dynamax Band, Z-Ring...), derived from the format
+        // switches so the hand-written list can never drift from them again.
+        allBannedEntries.addAll(com.gashi.cobbleranked.integration.cobblemon.GimmickDevices.bannedDeviceIds(format))
 
         val consumables = blacklist.consumables
         if (consumables.blockAllHealingItems) {
@@ -696,6 +699,9 @@ class RankedGui(private val player: ServerPlayerEntity) : SimpleGui(LangService.
         // Collect all banned entries (item IDs and tags)
         val allBannedEntries = mutableSetOf<String>()
         allBannedEntries.addAll(blacklist.inventoryItems)
+        // Devices of the gimmicks this format disables (Dynamax Band, Z-Ring...), derived from the format
+        // switches so the hand-written list can never drift from them again.
+        allBannedEntries.addAll(com.gashi.cobbleranked.integration.cobblemon.GimmickDevices.bannedDeviceIds(format))
 
         val consumables = blacklist.consumables
         if (consumables.blockAllHealingItems) {
@@ -745,6 +751,9 @@ class RankedGui(private val player: ServerPlayerEntity) : SimpleGui(LangService.
 
         val allBannedEntries = mutableSetOf<String>()
         allBannedEntries.addAll(blacklist.inventoryItems)
+        // Devices of the gimmicks this format disables (Dynamax Band, Z-Ring...), derived from the format
+        // switches so the hand-written list can never drift from them again.
+        allBannedEntries.addAll(com.gashi.cobbleranked.integration.cobblemon.GimmickDevices.bannedDeviceIds(format))
 
         val consumables = blacklist.consumables
         if (consumables.blockAllHealingItems) {

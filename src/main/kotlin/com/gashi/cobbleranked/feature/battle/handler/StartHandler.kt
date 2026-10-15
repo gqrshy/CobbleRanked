@@ -59,6 +59,22 @@ class StartHandler(
                     return null
                 }
             }
+
+            // Devices of gimmicks this format bans (Dynamax Band, Z-Ring...). Checked HERE as the last gate
+            // because the queue check is not the only way in: a player could queue clean and pick one up
+            // while waiting, and MatchReadyGui's re-queue path never re-checked items. Ranked only.
+            if (match.type == com.gashi.cobbleranked.core.model.match.MatchType.RANKED) {
+                val devices = com.gashi.cobbleranked.integration.cobblemon.GimmickDevices.carried(player, match.format)
+                if (devices.isNotEmpty()) {
+                    val list = devices.joinToString(", ")
+                    CobbleRankedMod.logger.warn("[StartHandler] Player ${player.name.string} carries banned gimmick devices: $list — match cancelled")
+                    player.sendMessage(LangService.getText(
+                        "queue_error_validation_detail",
+                        "{reason}" to "Llevas objetos de mecánicas prohibidas en este formato: $list. Guárdalos para jugar ranked."
+                    ))
+                    return null
+                }
+            }
         }
 
         // Calculate average Elo for music selection
