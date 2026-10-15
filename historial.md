@@ -1,11 +1,36 @@
 # historial · CobbleRanked
 
 ## Estado actual
-- 2.0.95 en Pruebas (en marcha, sin autoridad de temporada). En `mods/` de Kanto y Kalos para el reinicio de las
-  07:30 del 06-10 (md5 cb78e1b8…; 2.0.94, 2.0.93 y 2.0.92 en `replaced-jars/`). Presets de tiempo nuevos ya en disco.
+- 2.0.95 **corriendo** en Kanto, Kalos y Pruebas (verificado 14-10: jar abierto por el proceso; Kanto desde 07:36,
+  Kalos 07:44, Pruebas 23:30). md5 cb78e1b8…; 2.0.94, 2.0.93 y 2.0.92 en `replaced-jars/`. Pruebas sin autoridad de
+  temporada. Presets de tiempo nuevos en disco.
 - `showdown/sim/side.js` parcheado en Kanto, Kalos y Pruebas (copias `.bak-ranked-20261006`).
 - Regla: solo Kanto y Kalos abren/cierran/pagan temporadas. Pruebas lleva `seasonAuthority: false` en
   `config/cobbleranked/config.yaml` y sigue la temporada desde la BD.
+
+## 2026-10-14 · premios x2: NO reproducido con 2.0.95 (investigación cerrada por Felix)
+**Pedido:** "las recompensas de rango no son lo único que se está dando x2, también las diarias; hay un error en la
+entrega de las diarias".
+
+**Resultado: no se encontró ningún doblado atribuible a CobbleRanked después del arreglo del 06-10.** Felix decide
+darlo por restos de antes de esa fecha, cuando sí se doblaba todo (2.0.91, dispatcher doble). Nada que arreglar.
+
+Comprobado (BD `cobbleranked` en 51.79.83.226 y logs de Kanto/Kalos):
+- **Diarias del mod: descartadas.** `player_missions` tiene **0 filas**. El sistema de misiones diarias/semanales
+  del mod no se ha usado nunca, así que no puede ser el origen. Lo que la gente llama "diarias" viene de otro sitio.
+- **Rango: sin duplicados.** `pending_rewards` tipo `rank`: 66 filas, todas reclamadas, ninguna repetida.
+- **Temporada: sin duplicados tampoco.** Parecían 58 parejas duplicadas agrupando por `uuid+season+commands`, pero
+  **es un premio por FORMATO**: el formato va dentro del `id` (`season_SINGLES_…` / `season_DOUBLES_…`) y la tabla no
+  tiene columna de formato. Los comandos coinciden porque el premio de participación es igual en ambos. OJO para
+  futuras consultas: agrupar por `commands` da falsos positivos; hay que mirar el `id`.
+- **Entrega: una sola vez.** Ningún comando de consola repetido hoy en Kanto ni Kalos. Los repetidos que aparecen en
+  los rotados del 06 y 07-10 son **premios de cajas** de otro plugin (ᴄᴀᴊᴀ ᴇᴠᴇɴᴛᴏ): el saldo sube en cada uno, son
+  recompensas distintas, no un comando lanzado dos veces. `CustomRaids` y `CobblemonRoyale` también reparten
+  `essentials:economy give`, así que un doblado visto en el log no es necesariamente nuestro.
+- **Versión:** Kanto, Kalos y Pruebas corren 2.0.95 (Kanto desde el 14-10 07:36, Kalos 07:44, Pruebas 23:30).
+
+**Sin auditar todavía** (si vuelve el reporte, empezar por aquí): los **hitos/milestones** (166 reclamados en
+`claimed_milestones`, único camino de premio del mod sin revisar) y los premios de fin de combate (3.000/9.000 SCC).
 
 ## 2026-10-06 · 2.0.95 · reglas de tiempo (aprobadas por Felix "tal cual")
 - **Abuso reportado:** (a) agotar el tiempo daba EMPATE (era el cuelgue del cambio forzado, ya arreglado en 2.0.93);
