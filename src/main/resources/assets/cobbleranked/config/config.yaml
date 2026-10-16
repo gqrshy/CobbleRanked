@@ -29,6 +29,21 @@ crossServer:
     battleStartDelaySeconds: 10
     playerArrivalTimeoutSeconds: 30
 
+# Global queue shared by several region servers (needs Redis, a shared MySQL database and the SCRankedProxy
+# Velocity plugin). Players from different regions are paired; the match runs in one of the two regions
+# (random) and the other player is moved there and back. Keep crossServer disabled when this is on.
+globalQueue:
+  enabled: false
+  serverId: ""          # this server's name in velocity.toml [servers], e.g. "kanto"
+  displayName: ""       # shown to players, e.g. "Kanto"
+  group: "red"          # servers with the same group share one queue (use another one for test servers)
+  redisHost: "127.0.0.1"
+  redisPort: 6379
+  redisDatabase: 0
+  redisPasswordFile: "/home/ubuntu/.sc-redis-pass"
+  arrivalTimeoutSeconds: 60
+  returnDelaySeconds: 6
+
 # Database: "sqlite", "mysql", or "mongodb"
 database:
   type: "sqlite"

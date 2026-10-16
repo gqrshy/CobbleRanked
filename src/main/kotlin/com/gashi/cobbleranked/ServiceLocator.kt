@@ -145,6 +145,10 @@ object ServiceLocator {
     private var _crossServerManager: CrossServerManager? = null
     val crossServerManager: CrossServerManager? get() = _crossServerManager
 
+    private var _globalQueue: com.gashi.cobbleranked.feature.global.GlobalQueueService? = null
+    /** Shared Kanto+Kalos queue; null when globalQueue.enabled is false. */
+    val globalQueue: com.gashi.cobbleranked.feature.global.GlobalQueueService? get() = _globalQueue
+
     private var _apiSyncService: ApiSyncService? = null
     val apiSyncService: ApiSyncService? get() = _apiSyncService
 
@@ -182,6 +186,18 @@ object ServiceLocator {
 
         if (config.main.crossServer.enabled) {
             _crossServerManager = CrossServerManager(server, config.main.crossServer)
+        }
+
+        if (config.main.globalQueue.enabled) {
+            if (config.main.crossServer.enabled) {
+                CobbleRankedMod.logger.error("[CobbleRanked] globalQueue and crossServer are both enabled; globalQueue stays OFF. Disable crossServer.")
+            } else {
+                try {
+                    _globalQueue = com.gashi.cobbleranked.feature.global.GlobalQueueService(server, config.main.globalQueue)
+                } catch (e: Exception) {
+                    CobbleRankedMod.logger.error("[CobbleRanked] Global queue could not start, local queue only: ${e.message}", e)
+                }
+            }
         }
 
         if (config.api.enabled && config.api.sync.push.enabled) {
@@ -272,7 +288,9 @@ object ServiceLocator {
 
             if (++matchTick >= matchInterval) {
                 matchTick = 0
-                if (hasPlayers && !isCrossServer) {
+                if (hasPlayers && !isCrossServer && _globalQueue?.healthy != true) {
+                    // With the global queue on and Redis healthy, GlobalQueueService pairs the shared queue; if Redis is down, this local pairing takes over.
+
                     modScope.launch {
                         try {
                             queueManager.processMatchmaking()
@@ -437,6 +455,8 @@ object ServiceLocator {
         _queueManager?.shutdown()
         _missionService?.shutdown()
         _crossServerManager?.shutdown()
+        _globalQueue?.shutdown()
+        _globalQueue = null
         _apiSyncService?.shutdown()
         _database?.close()
         _config = null

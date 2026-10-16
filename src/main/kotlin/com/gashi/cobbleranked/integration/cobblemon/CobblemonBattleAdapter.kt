@@ -37,7 +37,9 @@ class CobblemonBattleAdapter {
         format: CRBattleFormat,
         levelCap: Int? = null,
         formatConfig: com.gashi.cobbleranked.infrastructure.config.model.FormatConfig? = null,
-        onCreated: (UUID) -> Boolean = { true }
+        onCreated: (UUID) -> Boolean = { true },
+        // Runs in the same main-thread task that creates the battle, right before it: false = do not start.
+        precheck: () -> Boolean = { true }
     ): UUID? {
         return AsyncExecutor.awaitOnMainThread {
             // Pre-check: ensure neither player is already in battle
@@ -47,6 +49,10 @@ class CobblemonBattleAdapter {
             }
             if (isInBattle(player2)) {
                 logger.warn("[BattleAdapter] Player ${player2.name.string} is already in battle, cannot start new battle")
+                return@awaitOnMainThread null
+            }
+            if (!precheck()) {
+                logger.warn("[BattleAdapter] Pre-start check failed (players not at their arena spots), battle not created")
                 return@awaitOnMainThread null
             }
             val battleId = startBattle(player1, player2, team1, team2, format, levelCap, formatConfig)

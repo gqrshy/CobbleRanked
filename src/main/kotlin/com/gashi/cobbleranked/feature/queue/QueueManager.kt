@@ -87,6 +87,11 @@ class QueueManager(
             return QueueResult.Error(LangService.getText("queue_error_in_ready_check").string)
         }
 
+        // Global queue: already matched and waiting for a rival travelling from another region.
+        if (ServiceLocator.globalQueue?.isBusy(playerUuid) == true) {
+            return QueueResult.Error(LangService.getText("queue_error_in_ready_check").string)
+        }
+
         val crossServer = ServiceLocator.crossServerManager
         if (crossServer?.isEnabled == true && crossServer.isBattleServer()
             && !ServiceLocator.config.main.crossServer.allowQueueOnBattleServer) {
@@ -164,6 +169,11 @@ class QueueManager(
         } else {
             // Single-server mode: Use local queue only
             queues.getOrPut(format) { mutableListOf() }.add(entry)
+            // Global queue (Kanto + Kalos): also publish the entry so any region can pair it.
+            ServiceLocator.globalQueue?.onQueued(
+                entry,
+                ServiceLocator.server?.playerManager?.getPlayer(playerUuid)?.name?.string ?: "?"
+            )
         }
 
         RestrictionService.setLevel(playerUuid, RestrictionLevel.QUEUE)
@@ -247,6 +257,7 @@ class QueueManager(
         }
 
         if (removed) {
+            ServiceLocator.globalQueue?.onDequeued(uuid)
             // Apply queue join cooldown to prevent spam (only when manually leaving, not on match found)
             if (applyQueueJoinCooldown) {
                 val cooldownSeconds = cooldownConfig.queueJoinCooldownSeconds
@@ -304,8 +315,31 @@ class QueueManager(
         if (crossServer?.isEnabled == true) {
             return crossServer.globalQueueManager?.getQueueSizeByFormatAndType(format, isRanked)?.toInt() ?: 0
         }
-        queues[format]?.count { it.isRanked == isRanked } ?: 0
+        val local = queues[format]?.count { it.isRanked == isRanked } ?: 0
+        // Global queue: players waiting in every region (the snapshot can lag ~1 s behind a local join).
+        ServiceLocator.globalQueue?.let { return maxOf(local, it.queueSize(format, isRanked)) }
+        local
     }
+
+    /**
+     * Global queue: takes ALL of [uuids] out of the local queue for a match, or none of them. Runs under the
+     * same lock as [processMatchmaking], so a local pairing can never grab one of them in between. False if
+     * any of them is no longer queued or is already in a match. The QUEUE restriction is kept and no join
+     * cooldown is applied (they were matched, not leaving).
+     */
+    fun takeForMatch(uuids: List<UUID>): Boolean = lock.withLock {
+        val all = queues.values.flatten()
+        if (uuids.any { u -> all.none { it.uuid == u } }) return false
+        if (uuids.any { ServiceLocator.battleCoordinator.isInMatch(it) }) return false
+        uuids.forEach { u ->
+            queues.values.forEach { list -> list.removeIf { it.uuid == u } }
+            ServiceLocator.globalQueue?.onDequeued(u)
+        }
+        true
+    }
+
+    /** UUIDs in this server's local queues (the global queue refreshes their shared entries). */
+    fun localQueuedPlayers(): List<UUID> = lock.withLock { queues.values.flatMap { list -> list.map { it.uuid } } }
 
     fun getQueueSize(format: BattleFormat): Int = lock.withLock {
         // Cross-server: Return global queue size

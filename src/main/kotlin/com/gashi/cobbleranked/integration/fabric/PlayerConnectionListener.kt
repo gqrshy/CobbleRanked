@@ -115,6 +115,9 @@ object PlayerConnectionListener {
         // Cross-server: Check if this is a battle server arrival for pending match
         ServiceLocator.crossServerManager?.onPlayerJoinBattleServer(player)
 
+        // Global queue: a rival arriving from another region, or a player coming back home.
+        ServiceLocator.globalQueue?.onPlayerJoin(player)
+
         // Notify the player about unclaimed rewards waiting in PendingRewardsGui.
         notifyPendingRewards(player)
 

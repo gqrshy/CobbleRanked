@@ -127,6 +127,14 @@ class StartHandler(
         // An admin forceend or a disconnect may have closed the match during the ceremony above.
         if (ServiceLocator.battleStateManager.getMatch(match.id) == null) return null
 
+        // The battle is only created with both players on their own arena spot (re-teleporting anyone who
+        // walked off during the ceremony). Checked here, after the last delay, so nothing can move them before
+        // the battle exists. If it cannot be achieved the match is cancelled without penalty.
+        if (!ServiceLocator.battleCoordinator.ensureAtArenaPositions(match, maxWaitMs = 8_000)) {
+            CobbleRankedMod.logger.warn("[StartHandler] Players not at their arena spots for match ${match.id}; not starting the battle")
+            return null
+        }
+
         val levelCap = formatConfig?.levelCap
 
         // Clocks are armed inside the creation callback, on the server thread, BEFORE the battle
@@ -176,6 +184,8 @@ class StartHandler(
             levelCap = levelCap,
             // Necesario para aplicar los baneos de formas (Mega/Z/Dynamax/Gmax/Tera) de ESTE formato.
             formatConfig = formatConfig,
+            // Final check in the very task that creates the battle: nothing can move them in between.
+            precheck = { ServiceLocator.battleCoordinator.atArenaPositionsNow(match) },
             onCreated = { id ->
                 startClocks(id)
                 val tracked = onBattleCreated(id)
