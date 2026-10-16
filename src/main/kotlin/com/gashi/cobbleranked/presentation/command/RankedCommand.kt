@@ -21,6 +21,19 @@ object RankedCommand {
 
     private val dateFormatter = DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm")
 
+    /**
+     * `/ranked menu ...` (main-menu tile and screen buttons) runs the same check as plain /ranked: a client without
+     * FancyMenu, or with an older screen set, gets the chest menu instead of an openguiscreen it cannot show.
+     */
+    private fun menuOCofre(player: net.minecraft.server.network.ServerPlayerEntity, args: List<String>) {
+        if (!com.gashi.cobbleranked.presentation.fancymenu.Fm.tieneFancyMenu(player)) {
+            if (ServiceLocator.permissionService.hasPermission(player, Permissions.Player.USE)) RankedGui(player).open()
+            else player.sendMessage(LangService.getText("command_no_permission"))
+            return
+        }
+        com.gashi.cobbleranked.presentation.fancymenu.RankedMenu.comando(player, args)
+    }
+
     fun register(dispatcher: CommandDispatcher<ServerCommandSource>) {
         dispatcher.register(
             literal("ranked")
@@ -45,14 +58,14 @@ object RankedCommand {
                 .then(
                     literal("menu")
                         .executes { ctx ->
-                            com.gashi.cobbleranked.presentation.fancymenu.RankedMenu.comando(ctx.source.playerOrThrow, emptyList())
+                            menuOCofre(ctx.source.playerOrThrow, emptyList())
                             Command.SINGLE_SUCCESS
                         }
                         .then(
                             argument("args", StringArgumentType.greedyString())
                                 .executes { ctx ->
                                     val args = StringArgumentType.getString(ctx, "args").trim().split(' ').filter { it.isNotEmpty() }.take(6)
-                                    com.gashi.cobbleranked.presentation.fancymenu.RankedMenu.comando(ctx.source.playerOrThrow, args)
+                                    menuOCofre(ctx.source.playerOrThrow, args)
                                     Command.SINGLE_SUCCESS
                                 }
                         )
