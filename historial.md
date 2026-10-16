@@ -15,8 +15,12 @@
 **Causa:** (1) `MatchReadyGui.requeueAfterCancel` solo comprobaba dispositivos de mecánicas (2.0.96). (2) Cada
 interruptor de consumibles (`blockRevivalItems`…) solo bloqueaba los ids escritos a mano al lado: los servidores
 listan `cobblemon:revive` pero no `cobblemon:max_revive`, ni Cura Total, Despertar, Antiquemar, objetos X, Éter,
-Elixir… (3) Además Cobblemon deja usar objetos de la mochila en combates PvP: solo los frena la regla "Bag Clause",
-que ranked no activa. Así que lo que se lleva encima se puede usar.
+Elixir…
+**Corrección (Felix, mismo día):** el Revivir Máximo NO se podía usar en combate: la restricción de fase `arena`
+(`restrictions.yaml`, `blockItemUse: true`) ya deniega el uso de objetos durante la partida. Mi afirmación de que
+"Cobblemon deja usar objetos en PvP" era falsa para ranked (la "Bag Clause" es otra vía, no hace falta). La Dynamax
+tampoco se podía usar (Dynamax Clause); el problema reportado era solo poder ENTRAR con la banda. Así que 2.0.97/98
+endurecen lo que se puede llevar al entrar, no arreglan un uso real en combate.
 
 **Decisión de Felix:** prohibir la lista completa al entrar (no activar Bag Clause).
 **Arreglo:** nuevo `feature/queue/BannedInventory` = única comprobación de inventario (inventario + Trinkets +
