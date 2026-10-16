@@ -12,6 +12,15 @@
 - 2.1.1 (misma rama) **construido, sin desplegar**: pantallas de efectos de combate y misiones casuales. En el servidor
   local corre la 2.1.0; la 2.1.1 entra en su próximo reinicio (REINICIO-PENDIENTE.md).
 
+## 2026-10-16 · `/ranked menu` mira la versión de pantallas (rama de menús, sin versión nueva)
+- **Pedido:** auditoría `E:/RESOURCE-MC/menus-fancymenu/salida-produccion/AUDITORIA-DATOS-VIVOS.md` §3.1: la orden `… menu` (la que mandan las casillas del menú principal) se saltaba la
+  comprobación de pantallas; un cliente sin FancyMenu o con pantallas viejas recibía `openguiscreen` de una pantalla
+  que no tiene y no veía nada.
+- **Arreglo (6f8149b):** `RankedCommand.menuOCofre`: sin `Fm.tieneFancyMenu` (saludo + versión de pantallas) abre
+  `RankedGui` (con el permiso USE, como `/ranked`).
+- **Versión:** no se sube. La rama de menús solo puede salir como 2.1.3 tras fusionar `fix/gimmick-bans` (PLAN-SALIDA
+  A1); esa 2.1.3 ya llevará este arreglo. Compila (compileKotlin); el jar 2.1.2 de build/libs no se ha tocado.
+
 ## 2026-10-16 · 2.1.1 · Efectos de combate y misiones casuales en FancyMenu
 - **Pedido (auditoría de cofres):** CosmeticsGui + confirmación y CasualMissionsGui solo existían en cofre; `/ranked` y `/casual` abrían siempre cofres.
 - **Cambio:** `presentation/fancymenu/RankedExtra.kt`: `/ranked menu cosmeticos ...` (`sc_ranked_cosmeticos`, compra con vale de un solo uso → `sc_ranked_cosmeticos_confirmar` → `CosmeticService.purchase`, cobro atómico y devolución si falla; compra, equipar y quitar en exclusión mutua por jugador) y `/ranked menu misiones ...` (`sc_ranked_misiones`, reclamo por vale → `MissionService.claimMissionReward`). `/ranked`, `/casual` y `/casual missions` abren las pantallas si el jugador las usó en este servidor (`config/cobbleranked/usan-menus.txt`) y su cliente tiene FancyMenu.
