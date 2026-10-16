@@ -1,13 +1,54 @@
 # historial · CobbleRanked
 
 ## Estado actual
-- 2.0.98 **corriendo en Pruebas** (reiniciado 15-10 22:55, log limpio) y **preparada en Kanto y Kalos** para el
-  reinicio de las 07:30 del 16-10 (en prod sigue corriendo 2.0.95 hasta entonces; 2.0.95–2.0.97 en
-  `replaced-jars/`). Rama `fix/gimmick-bans` (worktree `CobbleRanked-gimmick`), aún sin fusionar con
+- 2.0.98 corriendo en Kanto y Kalos (desde el reinicio del 16-10 07:49, log limpio). **2.0.99 corriendo en Pruebas**
+  (cola global en grupo `pruebas`) y **armada en Kanto y Kalos** con `aplica_al_reiniciar.sh`
+  (`/home/ubuntu/_pendiente-reinicio/ranked-2099-<servidor>/`, `aplica.out` debe decir OK) para el reinicio del 17-10
+  07:30, con `globalQueue` ya añadido a su `config.yaml` (copias `.bak-20261016-globalqueue`).
+- Velocity: plugin **SCRankedProxy 1.0.0** cargado en caliente (ServerUtils, 16-10 17:44), proyecto
+  `E:/PROYECTOS-MC/SCRankedProxy`.
+- ⛔ Mods en producción: preparar SIEMPRE con `aplica_al_reiniciar.sh`, nunca con `mc-deploy.sh --mod` (regla 16-10). Rama `fix/gimmick-bans` (worktree `CobbleRanked-gimmick`), aún sin fusionar con
   `feat/menu-fancymenu` (2.1.0).
 - `showdown/sim/side.js` parcheado en Kanto, Kalos y Pruebas (copias `.bak-ranked-20261006`).
 - Regla: solo Kanto y Kalos abren/cierran/pagan temporadas. Pruebas lleva `seasonAuthority: false` en
   `config/cobbleranked/config.yaml` y sigue la temporada desde la BD.
+
+## 2026-10-16 · 2.0.99 · rankeds globales Kanto + Kalos
+**Pedido:** cola global entre Kanto y Kalos; teletransportar al jugador a la región y arena del combate, y no empezar
+hasta que los dos estén en su posición; usar Velocity correctamente. Decisiones de Felix: región del combate **al azar**
+entre las dos (con arena libre); el que viaja **vuelve a su región y sitio**; **Pruebas con cola aparte**.
+
+**Diseño:** el modo `crossServer` heredado (servidor de combate fijo + lobbies, nunca usado, con dos bucles de
+emparejamiento que compiten y transfer por `Connect`, que no funciona desde Arclight) se deja apagado. Nuevo
+`feature/global/GlobalQueueService` + `GlobalRedis` (`globalQueue` en `config.yaml`):
+- Cada región mantiene su cola local (GUIs, restricciones, objetos prohibidos sin cambios) y publica a Redis
+  (`scranked:<grupo>:entry:<uuid>` + set `queue`, TTL 20 s reescrito cada 5 s). Un solo servidor empareja por segundo
+  (lock `mmlock`) con el `MatchmakingService` de siempre y publica `MATCH`.
+- Misma región → partida local normal. Regiones distintas → host al azar con arena libre; el otro viaja con el plugin
+  **SCRankedProxy** de Velocity (Redis `proxy:transfer` → `player.createConnectionRequest(...).connect()` → `proxy:result`).
+  El host espera su `JOIN` (el equipo es definitivo en el JOIN: CustomCoreSCC lo descarga antes), 3 s para que
+  CustomCoreSCC termine su teletransporte de entrada, y arranca `startMatch` normal (pantalla de listo, arena, equipos).
+- Al cerrar la partida, el viajero vuelve a su región (registro `travel:<uuid>`, borrado solo al volver a casa) y
+  CustomCoreSCC lo deja donde estaba. Barrido cada 30 s para quien quede fuera de su región sin combate.
+- Redis caído → la región vuelve a emparejar en local. Sin plugin del proxy activo → solo parejas de la misma región.
+- **Posición en la arena:** antes solo se miraba el mundo. Ahora `ensureAtArenaPositions` exige a cada jugador a
+  ≤1,5 bloques de su sitio en dos comprobaciones seguidas (re-teletransportando), y `atArenaPositionsNow` lo vuelve a
+  comprobar dentro de la misma tarea que crea el combate; si falla, se cancela sin penalización. Vale también para
+  partidas locales.
+
+**Revisiones de Codex (gpt-6.1-sol):** 2 rondas sobre CobbleRanked (9 + 3 hallazgos, todos corregidos: escrituras a Redis
+fuera del hilo del servidor y en orden, reconstrucción de la cola, reclamos con caducidad, retirada atómica
+`takeForMatch`, viaje solo con registro de vuelta guardado…) y 1 sobre SCRankedProxy (5, corregidos).
+**Fallo encontrado en Pruebas:** el receptor de Redis se llamaba a sí mismo (`onMessage` dentro del `JedisPubSub`) →
+StackOverflowError, y devolvía al pool una conexión en modo suscripción. Corregido (parámetro `handler`, conexión propia).
+
+**Verificado:** build + tests; Pruebas: arranca, `server:pruebasmods` y suscripción a `events`/`proxy:result` en Redis;
+prueba con 2 jugadores ficticios → `Pair ... -> host pruebasmods` y cancelación limpia (no conectados), sin errores.
+Velocity: `Successfully loaded scrankedproxy`, `proxy:alive`=1.0.0, orden de prueba a `kanto` → `NOT_ONLINE`, a `hub`
+→ `REFUSED` (no permitido). Kanto y Kalos: vigilantes `aplica.sh` armados (`ARMADO ... 1 jars`) y config añadida.
+**Sin verificar:** un emparejamiento real entre regiones (necesita jugadores). Tras las 07:30: `aplica.out` OK, log
+`[GlobalQueue] Enabled` en las dos, y buscar `Pair ... -> host`, `Transfer request`, `arrived for match`, `Cross-region
+match ... started`.
 
 ## 2026-10-15 · 2.0.97 · pociones al volver a la cola y Revivir Máximo permitido
 **Pedido:** que volver a la cola también compruebe pociones; reportan que el Revivir Máximo se puede usar en ranked.
