@@ -165,10 +165,15 @@ class Fm(private val player: ServerPlayerEntity) {
             leido = true
         }
 
-        /** True when this client did FancyMenu's handshake (FancyMenu's own server-side registry, read by reflection). */
+        /**
+         * True when this client did FancyMenu's handshake (FancyMenu's own server-side registry, read by reflection)
+         * and its screen set has every ranked screen (2.1.2: an older set gets the chest screens, exactly like a client
+         * without FancyMenu; PantallasVersion, Felix 16-10).
+         */
         fun tieneFancyMenu(player: ServerPlayerEntity): Boolean = try {
             val c = Class.forName("de.keksuccino.fancymenu.networking.PacketHandler")
-            c.getMethod("isFancyMenuClient", ServerPlayerEntity::class.java).invoke(null, player) as? Boolean ?: false
+            (c.getMethod("isFancyMenuClient", ServerPlayerEntity::class.java).invoke(null, player) as? Boolean ?: false) &&
+                PantallasVersion.ok(player.commandTags, "sc_ranked", "sc_ranked_", "sc_aviso")
         } catch (_: Throwable) {
             false
         }
