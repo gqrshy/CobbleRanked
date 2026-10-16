@@ -17,7 +17,35 @@ data class MainConfig(
      * reconcile and ELO decay) on the shared database. Set it to false on test servers that share
      * the production DB (Pruebas): they then follow the season state from the DB like a lobby.
      */
-    val seasonAuthority: Boolean = true
+    val seasonAuthority: Boolean = true,
+    val globalQueue: GlobalQueueConfig = GlobalQueueConfig()
+)
+
+/**
+ * One ranked/casual queue shared by several region servers (Kanto + Kalos). Each server stays a normal
+ * single-server CobbleRanked: when two players from different regions are paired, one region is picked at
+ * random, the other player is moved there through Velocity (SCRankedProxy plugin), and the match then runs
+ * exactly like a local one. Unrelated to the older [CrossServerConfig] (dedicated battle server), which must
+ * stay disabled when this is on.
+ */
+@Serializable
+data class GlobalQueueConfig(
+    val enabled: Boolean = false,
+    /** This server's name in Velocity's [servers] list ("kanto", "kalos"). Players are sent to it by this name. */
+    val serverId: String = "",
+    /** Servers sharing a queue must use the same group; Pruebas uses its own so it never pairs with production. */
+    val group: String = "red",
+    /** Name shown to players for this region ("Kanto"). Empty = serverId. */
+    val displayName: String = "",
+    val redisHost: String = "127.0.0.1",
+    val redisPort: Int = 6379,
+    val redisDatabase: Int = 0,
+    /** File with the Redis password (one line); empty = no password. Keeps the secret out of config.yaml. */
+    val redisPasswordFile: String = "/home/ubuntu/.sc-redis-pass",
+    /** How long the host region waits for the travelling player to arrive before cancelling (no penalty). */
+    val arrivalTimeoutSeconds: Int = 60,
+    /** Seconds after a match ends before a travelling player is sent back to their region. */
+    val returnDelaySeconds: Int = 6
 )
 
 @Serializable

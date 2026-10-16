@@ -4,14 +4,9 @@ import com.gashi.cobbleranked.ServiceLocator
 import com.gashi.cobbleranked.core.model.BattleFormat
 import com.gashi.cobbleranked.core.model.player.FormatStats
 import com.gashi.cobbleranked.feature.music.MusicService
-import com.gashi.cobbleranked.feature.validation.TeamValidator
 import com.gashi.cobbleranked.infrastructure.lang.LangService
 import net.minecraft.item.ItemStack
-import net.minecraft.registry.Registries
-import net.minecraft.registry.RegistryKeys
-import net.minecraft.registry.tag.TagKey
 import net.minecraft.server.network.ServerPlayerEntity
-import net.minecraft.util.Identifier
 
 /**
  * Queue-join checks shared by the chest menu (RankedGui) and the FancyMenu screens (RankedMenu), so both entry points
@@ -20,87 +15,22 @@ import net.minecraft.util.Identifier
  */
 object QueueChecks {
 
-    /** Every banned entry (item ids and #tags) of the format: inventory items plus the blocked consumables. */
-    fun bannedEntries(format: BattleFormat): Set<String> {
-        val blacklist = TeamValidator.getBlacklist(format)
-        val all = mutableSetOf<String>()
-        all.addAll(blacklist.inventoryItems)
-        val c = blacklist.consumables
-        if (c.blockAllHealingItems) all.addAll(c.blockedHealingItems)
-        if (c.blockStatusHealingItems) all.addAll(c.blockedStatusItems)
-        if (c.blockRevivalItems) all.addAll(c.blockedRevivalItems)
-        return all
-    }
+    // Banned-item checks delegate to BannedInventory (production 2.0.96-2.0.98), so the FancyMenu screens apply
+    // exactly the same rules as the chest menus: gimmick devices, every healing/status/revival/battle item of its
+    // kind, and the Trinkets and Accessories slots, for ranked AND casual.
+
+    /** Every banned entry (item ids and #tags) of the format. */
+    fun bannedEntries(format: BattleFormat): Set<String> = BannedInventory.bannedEntries(format)
 
     /** Supports item ids ("cobblemon:potion") and item tags ("#cobblemon:berries"). */
-    fun isItemBanned(stack: ItemStack, bannedEntries: Set<String>): Boolean {
-        val itemId = Registries.ITEM.getId(stack.item).toString()
-        for (entry in bannedEntries) {
-            if (entry.startsWith("#")) {
-                val identifier = Identifier.tryParse(entry.substring(1)) ?: continue
-                if (stack.isIn(TagKey.of(RegistryKeys.ITEM, identifier))) return true
-            } else if (entry.equals(itemId, ignoreCase = true)) {
-                return true
-            }
-        }
-        return false
-    }
+    fun isItemBanned(stack: ItemStack, bannedEntries: Set<String>): Boolean = BannedInventory.isBanned(stack, bannedEntries)
 
-    fun bannedInventoryItems(player: ServerPlayerEntity, format: BattleFormat): List<String> {
-        val banned = bannedEntries(format)
-        if (banned.isEmpty()) return emptyList()
-        val out = mutableListOf<String>()
-        for (slot in 0 until player.inventory.size()) {
-            val stack = player.inventory.getStack(slot)
-            if (!stack.isEmpty && isItemBanned(stack, banned)) out.add(stack.name.string)
-        }
-        return out.distinct()
-    }
-
-    /** Trinkets mod slots, by reflection (no hard dependency). */
-    fun bannedTrinketItems(player: ServerPlayerEntity, format: BattleFormat): List<String> {
-        val banned = bannedEntries(format)
-        if (banned.isEmpty()) return emptyList()
-        val out = mutableListOf<String>()
-        try {
-            val api = Class.forName("dev.emi.trinkets.api.TrinketsApi")
-            val get = api.getMethod("getTrinketComponent", net.minecraft.entity.LivingEntity::class.java)
-            (get.invoke(null, player) as? java.util.Optional<*>)?.ifPresent { component ->
-                component.javaClass.getMethod("forEach", java.util.function.BiConsumer::class.java)
-                    .invoke(component, java.util.function.BiConsumer<Any, ItemStack> { _, stack ->
-                        if (!stack.isEmpty && isItemBanned(stack, banned)) out.add(stack.name.string)
-                    })
-            }
-        } catch (_: ClassNotFoundException) {
-        } catch (e: Exception) {
-            org.slf4j.LoggerFactory.getLogger("CobbleRanked").debug("Failed to check trinket items", e)
-        }
-        return out.distinct()
-    }
-
-    /** Accessories mod slots, by reflection (no hard dependency). */
-    fun bannedAccessoriesItems(player: ServerPlayerEntity, format: BattleFormat): List<String> {
-        val banned = bannedEntries(format)
-        if (banned.isEmpty()) return emptyList()
-        val out = mutableListOf<String>()
-        try {
-            val cap = Class.forName("io.wispforest.accessories.api.AccessoriesCapability")
-            val get = cap.getMethod("getOptionally", net.minecraft.entity.LivingEntity::class.java)
-            (get.invoke(null, player) as? java.util.Optional<*>)?.ifPresent { capability ->
-                capability.javaClass.getMethod("forEach", java.util.function.BiConsumer::class.java)
-                    .invoke(capability, java.util.function.BiConsumer<Any, ItemStack> { _, stack ->
-                        if (!stack.isEmpty && isItemBanned(stack, banned)) out.add(stack.name.string)
-                    })
-            }
-        } catch (_: ClassNotFoundException) {
-        } catch (e: Exception) {
-            org.slf4j.LoggerFactory.getLogger("CobbleRanked").debug("Failed to check accessories items", e)
-        }
-        return out.distinct()
-    }
+    /** Banned items carried anywhere (inventory, armour, off-hand, Trinkets, Accessories). */
+    fun bannedInventoryItems(player: ServerPlayerEntity, format: BattleFormat): List<String> =
+        BannedInventory.carried(player, format)
 
     fun allBannedItems(player: ServerPlayerEntity, format: BattleFormat): List<String> =
-        (bannedInventoryItems(player, format) + bannedTrinketItems(player, format) + bannedAccessoriesItems(player, format)).distinct()
+        BannedInventory.carried(player, format)
 
     fun broadcastQueueJoin(player: ServerPlayerEntity, format: BattleFormat, stats: FormatStats?) {
         val cfg = ServiceLocator.config.battle.announcements.queueJoin

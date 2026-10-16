@@ -286,18 +286,22 @@ class BlacklistGui(
         }
 
         // Show blocked status items
-        if (consumables.blockStatusHealingItems) {
-            consumables.blockedStatusItems.forEach { itemId ->
-                items.add(createConsumableItem(itemId, LangService.getColored("blacklist_blocked_status_item")))
-            }
-        }
+        // Status, revival and battle items: everything the queue really blocks (config list + every Cobblemon
+        // item of that kind), one icon per item, so e.g. Max Revive shows up and not only Revive.
+        val statusLabel = LangService.getColored("blacklist_blocked_status_item")
+        com.gashi.cobbleranked.feature.queue.BannedInventory.expandToItemIds(
+            com.gashi.cobbleranked.feature.queue.BannedInventory.statusEntries(consumables)
+        ).forEach { items.add(createConsumableItem(it, statusLabel)) }
 
-        // Show blocked revival items
-        if (consumables.blockRevivalItems) {
-            consumables.blockedRevivalItems.forEach { itemId ->
-                items.add(createConsumableItem(itemId, LangService.getColored("blacklist_blocked_revival_item")))
-            }
-        }
+        val revivalLabel = LangService.getColored("blacklist_blocked_revival_item")
+        com.gashi.cobbleranked.feature.queue.BannedInventory.expandToItemIds(
+            com.gashi.cobbleranked.feature.queue.BannedInventory.revivalEntries(consumables)
+        ).forEach { items.add(createConsumableItem(it, revivalLabel)) }
+
+        val battleLabel = LangService.getColored("blacklist_blocked_battle_item")
+        com.gashi.cobbleranked.feature.queue.BannedInventory.expandToItemIds(
+            com.gashi.cobbleranked.feature.queue.BannedInventory.battleItemEntries(consumables)
+        ).forEach { items.add(createConsumableItem(it, battleLabel)) }
 
         if (items.isEmpty()) {
             // No restrictions - show info item

@@ -4,6 +4,7 @@ import com.cobblemon.mod.common.Cobblemon
 import com.gashi.cobbleranked.ServiceLocator
 import com.gashi.cobbleranked.core.model.BattleFormat
 import com.gashi.cobbleranked.feature.queue.QueueResult
+import com.gashi.cobbleranked.feature.queue.BannedInventory
 import com.gashi.cobbleranked.feature.restriction.RestrictionService
 import com.gashi.cobbleranked.infrastructure.config.gui.GuiConfigLoader
 import com.gashi.cobbleranked.infrastructure.lang.LangService
@@ -175,8 +176,8 @@ class CasualGui(private val player: ServerPlayerEntity) : SimpleGui(LangService.
                 return@launch
             }
 
-            // Check for banned inventory items
-            val bannedItems = checkBannedInventoryItems(format)
+            // Same banned-item check as ranked (inventory, Trinkets, Accessories)
+            val bannedItems = BannedInventory.carried(player, format)
 
             val result = ServiceLocator.queueManager.addToQueue(
                 playerUuid = player.uuid,
@@ -226,57 +227,5 @@ class CasualGui(private val player: ServerPlayerEntity) : SimpleGui(LangService.
 
     fun open() {
         open(player)
-    }
-
-    private fun checkBannedInventoryItems(format: BattleFormat): List<String> {
-        val blacklist = TeamValidator.getBlacklist(format)
-        val bannedItems = mutableListOf<String>()
-
-        val allBannedEntries = mutableSetOf<String>()
-        allBannedEntries.addAll(blacklist.inventoryItems)
-
-        val consumables = blacklist.consumables
-        if (consumables.blockAllHealingItems) {
-            allBannedEntries.addAll(consumables.blockedHealingItems)
-        }
-        if (consumables.blockStatusHealingItems) {
-            allBannedEntries.addAll(consumables.blockedStatusItems)
-        }
-        if (consumables.blockRevivalItems) {
-            allBannedEntries.addAll(consumables.blockedRevivalItems)
-        }
-
-        if (allBannedEntries.isEmpty()) return emptyList()
-
-        for (slot in 0 until player.inventory.size()) {
-            val stack = player.inventory.getStack(slot)
-            if (stack.isEmpty) continue
-
-            if (isItemBanned(stack, allBannedEntries)) {
-                bannedItems.add(stack.name.string)
-            }
-        }
-
-        return bannedItems.distinct()
-    }
-
-    private fun isItemBanned(stack: ItemStack, bannedEntries: Set<String>): Boolean {
-        val itemId = net.minecraft.registry.Registries.ITEM.getId(stack.item).toString()
-
-        for (entry in bannedEntries) {
-            if (entry.startsWith("#")) {
-                val tagId = entry.substring(1)
-                val identifier = net.minecraft.util.Identifier.tryParse(tagId) ?: continue
-                val tagKey = net.minecraft.registry.tag.TagKey.of(net.minecraft.registry.RegistryKeys.ITEM, identifier)
-                if (stack.isIn(tagKey)) {
-                    return true
-                }
-            } else {
-                if (entry.equals(itemId, ignoreCase = true)) {
-                    return true
-                }
-            }
-        }
-        return false
     }
 }

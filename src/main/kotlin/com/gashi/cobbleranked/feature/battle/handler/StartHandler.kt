@@ -59,6 +59,22 @@ class StartHandler(
                     return null
                 }
             }
+
+            // Banned items (potions, revives, X items, Dynamax Band, Z-Ring...). Checked HERE as the last gate
+            // because the queue check is not the only way in: a player could queue clean and pick one up
+            // while waiting. Ranked and casual (random battles keep their own rules).
+            if (match.type != com.gashi.cobbleranked.core.model.match.MatchType.RANDOM) {
+                val devices = com.gashi.cobbleranked.feature.queue.BannedInventory.carried(player, match.format)
+                if (devices.isNotEmpty()) {
+                    val list = devices.joinToString(", ")
+                    CobbleRankedMod.logger.warn("[StartHandler] Player ${player.name.string} carries banned items: $list — match cancelled")
+                    player.sendMessage(LangService.getText(
+                        "queue_error_validation_detail",
+                        "{reason}" to "Llevas objetos prohibidos en este combate: $list. Guárdalos para poder jugar."
+                    ))
+                    return null
+                }
+            }
         }
 
         // Calculate average Elo for music selection
@@ -111,6 +127,14 @@ class StartHandler(
         // An admin forceend or a disconnect may have closed the match during the ceremony above.
         if (ServiceLocator.battleStateManager.getMatch(match.id) == null) return null
 
+        // The battle is only created with both players on their own arena spot (re-teleporting anyone who
+        // walked off during the ceremony). Checked here, after the last delay, so nothing can move them before
+        // the battle exists. If it cannot be achieved the match is cancelled without penalty.
+        if (!ServiceLocator.battleCoordinator.ensureAtArenaPositions(match, maxWaitMs = 8_000)) {
+            CobbleRankedMod.logger.warn("[StartHandler] Players not at their arena spots for match ${match.id}; not starting the battle")
+            return null
+        }
+
         val levelCap = formatConfig?.levelCap
 
         // Clocks are armed inside the creation callback, on the server thread, BEFORE the battle
@@ -160,6 +184,8 @@ class StartHandler(
             levelCap = levelCap,
             // Necesario para aplicar los baneos de formas (Mega/Z/Dynamax/Gmax/Tera) de ESTE formato.
             formatConfig = formatConfig,
+            // Final check in the very task that creates the battle: nothing can move them in between.
+            precheck = { ServiceLocator.battleCoordinator.atArenaPositionsNow(match) },
             onCreated = { id ->
                 startClocks(id)
                 val tracked = onBattleCreated(id)

@@ -86,6 +86,22 @@ object GimmickSanitizer {
         val changes = mutableListOf<String>()
 
         try {
+            // ── Mega aplicada FUERA de combate (siempre, este permitida la Mega o no) ──────
+            // GenesisForms corre con `allow_mega_outside_battles: true`: con el Mega Ring puedes
+            // megaevolucionar en el mundo y queda guardado como feature `mega_evolution` (las 93 megas
+            // del servidor usan ese nombre). Un Pokemon asi entra al combate YA como especie Mega, y
+            // Showdown calcula `canMegaEvo = null` (no puede volver a megaevolucionar). Como
+            // `canTerastallize` solo bloquea la Tera cuando `canMegaEvo` esta puesto, ese Pokemon queda
+            // libre para teracristalizar tambien: Mega + Tera en el mismo Pokemon. Reportado 2026-10-15
+            // con un Garchomp. Al devolverlo a su forma base, si lleva la megapiedra Showdown pone
+            // `canMegaEvo` y la regla normal vuelve a aplicarse: o Mega o Tera, nunca las dos.
+            // Mismos pasos que `CobblemonEventHandler.revertMega` de GenesisForms. Solo toca el clon.
+            if (clone.features.removeIf { it.name.equals("mega_evolution", ignoreCase = true) }) {
+                clone.updateAspects()
+                clone.updateForm()
+                changes += "mega-fuera-de-combate"
+            }
+
             // ── Mega ──────────────────────────────────────────────────────────────────────
             // El simulador deriva `canMegaEvo` del objeto equipado: sin megapiedra no hay gimmick ni
             // para un cliente parcheado. Ademas removeHeldItem() dispara HELD_ITEM_POST ->

@@ -18,6 +18,7 @@ import com.gashi.cobbleranked.presentation.notification.AdminNotification
 import com.gashi.cobbleranked.util.AsyncExecutor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.future.await
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import net.minecraft.network.packet.s2c.play.SubtitleS2CPacket
@@ -420,6 +421,9 @@ class BattleCoordinator(
                     BattleTimerService.cleanupBattle(battleToClean)
                     cleanupBattleEntities(battleToClean, match)
                 }
+
+                // Global queue: a player who travelled from another region for this match goes home.
+                ServiceLocator.globalQueue?.onMatchClosed(match)
             }
         }
     }
@@ -630,6 +634,8 @@ class BattleCoordinator(
             }
         } finally {
             endingMatches.remove(match.id)
+            // Global queue: a player who travelled from another region for this match goes home.
+            ServiceLocator.globalQueue?.onMatchClosed(match)
         }
     }
 
@@ -696,36 +702,8 @@ class BattleCoordinator(
             return false
         }
 
-        // Post-teleport verification: poll for up to ~6s, RE-ISSUING the teleport each iteration for
-        // any player not yet in the arena world. On Arclight (Bukkit-on-Fabric) a cross-world TP
-        // re-creates the player entity and can take several ticks — or be silently dropped on a cold
-        // destination chunk — so a single teleport + short poll produced false "could not teleport"
-        // cancels ("freeze then cancel"). Re-issuing is idempotent and self-heals a dropped TP.
-        var landed = false
-        var attempts = 0
-        while (!landed && attempts < 24) {
-            ServiceLocator.server?.execute {
-                match.players.forEachIndexed { index, mp ->
-                    val p = getPlayer(mp.uuid) ?: return@forEachIndexed
-                    if (p.world.registryKey != arenaWorldKey) {
-                        val pos = if (index % 2 == 0) match.arena.player1Pos else match.arena.player2Pos
-                        // The restriction level is already ARENA at this point, so without the guard
-                        // TeleportMixin would block our OWN arena entry and no match could start.
-                        com.gashi.cobbleranked.feature.restriction.TeleportGuard.allowing(mp.uuid) {
-                            p.teleport(arenaWorld, pos.x, pos.y, pos.z, setOf(), pos.yaw, pos.pitch)
-                        }
-                    }
-                }
-            }
-            delay(250)
-            landed = match.players.all { mp ->
-                val p = getPlayer(mp.uuid)
-                p != null && p.world.registryKey == arenaWorldKey
-            }
-            attempts++
-        }
-        if (!landed) {
-            CobbleRankedMod.logger.error("[BattleCoordinator] Players did not reach arena world '${match.arena.world}' after teleport (arena '${match.arena.name}'). Check the arena positions/world.")
+        if (!ensureAtArenaPositions(match, maxWaitMs = 10_000)) {
+            CobbleRankedMod.logger.error("[BattleCoordinator] Players did not reach their spots in arena '${match.arena.name}' (world '${match.arena.world}') after teleport. Check the arena positions/world.")
             lastArenaFailReason = "could not teleport players into arena '${match.arena.name}'"
             return false
         }
@@ -773,6 +751,87 @@ class BattleCoordinator(
         return true
     }
 
+    /**
+     * Teleports each player to their own spot in the arena and returns only once BOTH are standing there
+     * (right world, within [ARRIVAL_RADIUS] blocks) on two consecutive checks, re-issuing the teleport for
+     * anyone who is not. False if that does not happen within [maxWaitMs] or a player goes offline.
+     *
+     * Checking the world alone was not enough: a player already in the arena dimension counted as arrived
+     * wherever they stood, and on the global queue a travelling player is moved again by CustomCoreSCC a few
+     * ticks after joining (it restores their last position in that region). Two consecutive good checks catch
+     * that late move. Re-issuing is idempotent and also self-heals the Arclight cross-world teleport that is
+     * sometimes dropped on a cold chunk.
+     */
+    suspend fun ensureAtArenaPositions(match: Match, maxWaitMs: Long): Boolean {
+        val server = ServiceLocator.server ?: return false
+        val arenaWorldKey = RegistryKey.of(RegistryKeys.WORLD, match.arena.world)
+        val arenaWorld = server.getWorld(arenaWorldKey) ?: return false
+        val deadline = System.currentTimeMillis() + maxWaitMs
+        // A match that is closing must never pull its players back into the arena.
+        fun stillOpen() = stateManager.getMatch(match.id) != null && !endingMatches.contains(match.id)
+        var goodChecks = 0
+        while (System.currentTimeMillis() < deadline) {
+            if (!stillOpen()) return false
+            val inPlace = java.util.concurrent.CompletableFuture<Boolean>()
+            server.execute {
+                if (!stillOpen()) {
+                    inPlace.complete(false)
+                    return@execute
+                }
+                var all = true
+                match.players.forEachIndexed { index, mp ->
+                    val p = getPlayer(mp.uuid)
+                    if (p == null) {
+                        all = false
+                        return@forEachIndexed
+                    }
+                    val pos = if (index % 2 == 0) match.arena.player1Pos else match.arena.player2Pos
+                    val there = p.world.registryKey == arenaWorldKey &&
+                        p.squaredDistanceTo(pos.x, pos.y, pos.z) <= ARRIVAL_RADIUS * ARRIVAL_RADIUS
+                    if (!there) {
+                        all = false
+                        // The restriction level is already ARENA at this point, so without the guard
+                        // TeleportMixin would block our OWN arena entry and no match could start.
+                        com.gashi.cobbleranked.feature.restriction.TeleportGuard.allowing(mp.uuid) {
+                            p.teleport(arenaWorld, pos.x, pos.y, pos.z, setOf(), pos.yaw, pos.pitch)
+                        }
+                    }
+                }
+                inPlace.complete(all)
+            }
+            val ok = try {
+                withTimeoutOrNull(2_000) { inPlace.await() } ?: false
+            } catch (_: Exception) {
+                false
+            }
+            if (match.players.any { getPlayer(it.uuid) == null }) return false
+            goodChecks = if (ok) goodChecks + 1 else 0
+            if (goodChecks >= 2) return true
+            delay(250)
+        }
+        return false
+    }
+
+    /**
+     * Server thread only. True when the match is still open and every player is online, in the arena world
+     * and within [ARRIVAL_RADIUS] of their own spot right now. Used inside the battle-creation task.
+     */
+    fun atArenaPositionsNow(match: Match): Boolean {
+        if (stateManager.getMatch(match.id) == null || endingMatches.contains(match.id)) return false
+        val arenaWorldKey = RegistryKey.of(RegistryKeys.WORLD, match.arena.world)
+        return match.players.withIndex().all { (index, mp) ->
+            val p = getPlayer(mp.uuid) ?: return@all false
+            val pos = if (index % 2 == 0) match.arena.player1Pos else match.arena.player2Pos
+            p.world.registryKey == arenaWorldKey &&
+                p.squaredDistanceTo(pos.x, pos.y, pos.z) <= ARRIVAL_RADIUS * ARRIVAL_RADIUS
+        }
+    }
+
     private fun getPlayer(uuid: UUID): ServerPlayerEntity? =
         ServiceLocator.server?.playerManager?.getPlayer(uuid)
+
+    private companion object {
+        /** How far (blocks) from their arena spot a player may stand and still count as "in position". */
+        const val ARRIVAL_RADIUS = 1.5
+    }
 }
