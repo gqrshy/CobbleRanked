@@ -9,6 +9,14 @@
   `config/cobbleranked/config.yaml` y sigue la temporada desde la BD.
 - 2.1.0 (menús FancyMenu, rama `feat/menu-fancymenu`) **construido, sin desplegar en ningún sitio**. Necesita
   reinicio (mod Fabric) y que el launcher lleve las pantallas `sc_ranked*` antes de ir a producción.
+- 2.1.1 (misma rama) **construido, sin desplegar**: pantallas de efectos de combate y misiones casuales. En el servidor
+  local corre la 2.1.0; la 2.1.1 entra en su próximo reinicio (REINICIO-PENDIENTE.md).
+
+## 2026-10-16 · 2.1.1 · Efectos de combate y misiones casuales en FancyMenu
+- **Pedido (auditoría de cofres):** CosmeticsGui + confirmación y CasualMissionsGui solo existían en cofre; `/ranked` y `/casual` abrían siempre cofres.
+- **Cambio:** `presentation/fancymenu/RankedExtra.kt`: `/ranked menu cosmeticos ...` (`sc_ranked_cosmeticos`, compra con vale de un solo uso → `sc_ranked_cosmeticos_confirmar` → `CosmeticService.purchase`, cobro atómico y devolución si falla; compra, equipar y quitar en exclusión mutua por jugador) y `/ranked menu misiones ...` (`sc_ranked_misiones`, reclamo por vale → `MissionService.claimMissionReward`). `/ranked`, `/casual` y `/casual missions` abren las pantallas si el jugador las usó en este servidor (`config/cobbleranked/usan-menus.txt`) y su cliente tiene FancyMenu.
+- **Revisión Codex (dinero, 1 ronda):** 2 arreglados (compra y equipar podían cruzarse; equip fallido decía «puesto»). 1 heredado sin tocar: si el jugador se desconecta durante el reclamo de una misión, queda reclamada sin entregar (MissionService, también por cofre).
+- **Verificado:** compila. Mod de Fabric: no se carga en caliente. **Pendiente:** reinicio del servidor local y prueba en juego.
 
 ## 2026-10-16 · 2.1.0 · pantallas FancyMenu del menú del servidor (lote 3)
 **Pedido:** cada función del menú principal con su pantalla FancyMenu propia (diseño Codex lote 3 v2, aprobado por

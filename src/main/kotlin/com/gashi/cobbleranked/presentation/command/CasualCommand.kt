@@ -24,6 +24,11 @@ object CasualCommand {
                         return@executes Command.SINGLE_SUCCESS
                     }
 
+                    // 2.1.1: players who use our FancyMenu screens (and have FancyMenu) get the casual queue screen
+                    if (com.gashi.cobbleranked.presentation.fancymenu.RankedExtra.usaPantallas(player)) {
+                        com.gashi.cobbleranked.presentation.fancymenu.RankedMenu.comando(player, listOf("cola", "casual"))
+                        return@executes Command.SINGLE_SUCCESS
+                    }
                     CasualGui(player).open()
                     Command.SINGLE_SUCCESS
                 }
@@ -37,6 +42,10 @@ object CasualCommand {
                             return@executes Command.SINGLE_SUCCESS
                         }
 
+                        if (com.gashi.cobbleranked.presentation.fancymenu.RankedExtra.usaPantallas(player)) {
+                            com.gashi.cobbleranked.presentation.fancymenu.RankedMenu.comando(player, listOf("misiones"))
+                            return@executes Command.SINGLE_SUCCESS
+                        }
                         CasualMissionsGui(player).open()
                         Command.SINGLE_SUCCESS
                     }

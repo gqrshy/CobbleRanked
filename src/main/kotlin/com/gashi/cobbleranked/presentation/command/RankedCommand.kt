@@ -33,6 +33,11 @@ object RankedCommand {
                         return@executes Command.SINGLE_SUCCESS
                     }
 
+                    // 2.1.1: players who use our FancyMenu screens (and have FancyMenu) get the screen hub
+                    if (com.gashi.cobbleranked.presentation.fancymenu.RankedExtra.usaPantallas(player)) {
+                        com.gashi.cobbleranked.presentation.fancymenu.RankedMenu.comando(player, emptyList())
+                        return@executes Command.SINGLE_SUCCESS
+                    }
                     RankedGui(player).open()
                     Command.SINGLE_SUCCESS
                 }

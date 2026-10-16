@@ -117,6 +117,7 @@ object RankedMenu {
     }
 
     fun olvidar(uuid: UUID) {
+        RankedExtra.olvidar(uuid)
         viendoCola.remove(uuid); nav.remove(uuid); ultimaConsulta.remove(uuid); vales.remove(uuid); valeTodo.remove(uuid); formatoElegido.remove(uuid)
     }
 
@@ -135,9 +136,10 @@ object RankedMenu {
     fun comando(player: ServerPlayerEntity, args: List<String>) {
         val a = args.map { it.lowercase(Locale.ROOT) }
         val sub = a.getOrNull(0) ?: ""
+        RankedExtra.conoce(player.uuid)
         // Same permissions as the chest menus: /ranked needs USE, /casual needs CASUAL_USE; the match steps belong to
         // whichever queue found the match.
-        val casual = (sub in listOf("cola", "buscar", "salir", "motivo") && a.getOrNull(1) == "casual") || sub in listOf("listo", "equipo", "lider")
+        val casual = (sub in listOf("cola", "buscar", "salir", "motivo") && a.getOrNull(1) == "casual") || sub in listOf("listo", "equipo", "lider", "misiones")
         val pm = ServiceLocator.permissionService
         if (!pm.hasPermission(player, Permissions.Player.USE) && !(casual && pm.hasPermission(player, Permissions.Player.CASUAL_USE))) {
             Fm(player).aviso(false, "No tienes permiso para usar el modo competitivo.", "sc_ranked")
@@ -166,6 +168,8 @@ object RankedMenu {
                 "todo" -> reclamarTodo(player, args.getOrNull(2))
                 else -> buzon(player, pagina(a, 1))
             }
+            "cosmeticos" -> RankedExtra.cosmeticos(player, a, args)
+            "misiones" -> RankedExtra.misiones(player, a, args)
             "negra" -> negra(player, a.getOrNull(1) ?: "pokemon", formatoVisto(a.getOrNull(2), player), pagina(a, 3))
             else -> inicio(player, null)
         }
