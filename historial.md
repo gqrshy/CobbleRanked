@@ -17,6 +17,16 @@
 - 2.1.1 (misma rama) **construido, sin desplegar**: pantallas de efectos de combate y misiones casuales. En el servidor
   local corre la 2.1.0; la 2.1.1 entra en su próximo reinicio (REINICIO-PENDIENTE.md).
 
+## 2026-10-17 · 2.1.3 · rama de menús + producción 2.0.96-2.0.99 (en Pruebas OVH)
+- **Pedido:** salida de los menús (PLAN-SALIDA A1): la 2.1.2 de menús no tenía los bloqueos de Mega+Tera y objetos ni la
+  cola común; sacarla tal cual los quitaba.
+- **Fusión:** `fix/gimmick-bans` en `feat/menu-fancymenu` (77a9103). Solo chocó la versión. Además `QueueChecks` (lo que
+  usan las pantallas FancyMenu al entrar en cola) delega ahora en `BannedInventory`: el mismo bloqueo que los cofres
+  (dispositivos de gimmick, todos los curativos/estado/revivir/combate, Trinkets y Accessories), en ranked y casual.
+- **Comprobado:** gradlew build con 16 tests en verde; `git cherry` sin nada pendiente; en Pruebas OVH carga
+  `cobbleranked 2.1.3` y `[GlobalQueue] Enabled: server 'pruebasmods', group 'pruebas'`.
+- **Pendiente:** Kanto y Kalos, en la ventana de los menús (`/home/ubuntu/_salida-menus/`, sin armar). Probar la cola en el juego.
+
 ## 2026-10-16 · `/ranked menu` mira la versión de pantallas (rama de menús, sin versión nueva)
 - **Pedido:** auditoría `E:/RESOURCE-MC/menus-fancymenu/salida-produccion/AUDITORIA-DATOS-VIVOS.md` §3.1: la orden `… menu` (la que mandan las casillas del menú principal) se saltaba la
   comprobación de pantallas; un cliente sin FancyMenu o con pantallas viejas recibía `openguiscreen` de una pantalla
