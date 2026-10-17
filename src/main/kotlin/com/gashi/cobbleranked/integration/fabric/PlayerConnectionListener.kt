@@ -216,7 +216,9 @@ object PlayerConnectionListener {
         ServiceLocator.modScope.launch {
             try {
                 val resultKey = "battle_result:${player.uuid}"
-                val resultJson = redisManager.get(resultKey)
+                // 2.1.5: consume the result atomically BEFORE paying. It used to be read, paid, then deleted with
+                // errors swallowed: a failed delete left it in Redis to be paid again on the next join.
+                val resultJson = redisManager.take(resultKey)
 
                 if (resultJson != null && resultJson.isNotBlank()) {
                     @Suppress("UNCHECKED_CAST")
@@ -253,9 +255,6 @@ object PlayerConnectionListener {
                             CobbleRankedMod.logger.info("[CrossServer] Displayed pending battle result for ${player.name.string}")
                         }
                     }
-
-                    // Delete result from Redis
-                    redisManager.delete(resultKey)
                 }
             } catch (e: Exception) {
                 CobbleRankedMod.logger.error("[CrossServer] Error checking battle result for ${player.name.string}: ${e.message}", e)

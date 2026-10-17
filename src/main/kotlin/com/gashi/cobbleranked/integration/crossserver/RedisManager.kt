@@ -178,6 +178,23 @@ class RedisManager(
         null
     }
 
+    /**
+     * Read and delete [key] in one MULTI/EXEC, so only one caller ever gets the value (works on any Redis
+     * version, unlike GETDEL). Null when the key is missing or Redis fails: the caller must then do nothing.
+     */
+    fun take(key: String): String? = try {
+        jedisPool?.resource?.use { j ->
+            val tx = j.multi()
+            val value = tx.get(key)
+            tx.del(key)
+            tx.exec()
+            value.get()
+        }
+    } catch (e: Exception) {
+        logger.error("Error taking key $key: ${e.message}")
+        null
+    }
+
     fun delete(key: String) {
         try {
             jedisPool?.resource?.use { it.del(key) }

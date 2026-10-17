@@ -1,9 +1,9 @@
 # historial · CobbleRanked
 
 ## Estado actual
-- **17-10 01:15 UTC:** Kanto, Kalos y Pruebas corren **2.1.3** (salida de los menús). **2.1.4** (caramelos de combate y
-  órdenes de premio que fallaban en silencio) corre en Pruebas y está **armada en Kanto y Kalos** para las 07:30 del
-  17-10 (`_pendiente-reinicio/plan-ranked214-*.txt`). Las carpetas `ranked-2099-*` del almacén son restos sin vigilante.
+- **17-10 02:10 UTC:** Kanto y Kalos corren **2.1.3** (salida de los menús). **2.1.5** (caramelos de combate,
+  órdenes de premio que fallaban en silencio, resultado entre servidores) corre en Pruebas y está **armada en Kanto y Kalos** para las 07:30 del
+  17-10 (`_pendiente-reinicio/plan-ranked215-*.txt`).
   Las líneas de abajo sobre 2.0.98/2.0.99 son anteriores.
 - 2.0.98 corriendo en Kanto y Kalos (desde el reinicio del 16-10 07:49, log limpio). **2.0.99 corriendo en Pruebas**
   (cola global en grupo `pruebas`) y **armada en Kanto y Kalos** con `aplica_al_reiniciar.sh`
@@ -20,6 +20,18 @@
   reinicio (mod Fabric) y que el launcher lleve las pantallas `sc_ranked*` antes de ir a producción.
 - 2.1.1 (misma rama) **construido, sin desplegar**: pantallas de efectos de combate y misiones casuales. En el servidor
   local corre la 2.1.0; la 2.1.1 entra en su próximo reinicio (REINICIO-PENDIENTE.md).
+
+## 2026-10-17 · 2.1.5 · resultado entre servidores pagado una sola vez
+- **Origen:** hallazgo de la revisión Codex de 2.1.4. En el modo `crossServer` heredado (apagado en toda la red),
+  `PlayerConnectionListener.checkAndDisplayBattleResult` leía `battle_result:<uuid>` de Redis, pagaba y lo borraba
+  después tragándose el error: si el borrado fallaba, el siguiente login volvía a pagar.
+- **Arreglo:** `RedisManager.take` (GET+DEL en un MULTI/EXEC, vale para cualquier Redis) y el resultado se consume
+  ANTES de pagar. Sin revisión Codex aparte (es el arreglo que propuso; ahorro de suscripción).
+- **Verificado:** build + 19 tests; Pruebas OVH reiniciado 02:06 UTC con 2.1.5 (md5 `679801c2…`), carga limpia.
+- **Kanto y Kalos:** la 2.1.4 armada se desarmó (vigilantes parados, almacén a `_descartados/ranked-214-20261017/`) y
+  se armó la **2.1.5** + `battle.yaml` (`plan-ranked215-<servidor>.txt`, `arma-ranked215-*.out` = ARMADO) para las
+  07:30 del 17-10. Restos `ranked-2099-*` movidos a `_descartados/ranked-2099-restos/`. Servidor local: `battle.yaml`
+  corregido (copia en `E:/servidor-local-pruebas/_backups/`), el jar sigue en 2.1.3 hasta su próximo reinicio.
 
 ## 2026-10-17 · 2.1.4 · caramelos de combate que no llegaban + órdenes de premio que fallaban en silencio
 - **Pedido (auditoría de economía, M8 y M5):** "al reclamar, cada orden de premio se ejecuta dos veces" (20,6 M ₽,
