@@ -458,6 +458,19 @@ object AdminCommand {
                     )
                 )
                 // clearrestriction <player> — emergency clear of stale RestrictionLevel
+                // menuprueba <player> — 2.1.6: logs the rank cards of the FancyMenu rewards screen (first time / repeated)
+                .then(literal("menuprueba")
+                    .then(argument("player", StringArgumentType.word())
+                        .suggests(playerSuggestions)
+                        .executes { ctx ->
+                            val (uuid, name) = resolvePlayer(ctx.source, StringArgumentType.getString(ctx, "player"))
+                                ?: return@executes 0
+                            com.gashi.cobbleranked.presentation.fancymenu.RankedMenu.pruebaRangos(uuid, name)
+                            ctx.source.sendFeedback({ Text.literal("§a[RankedMenu] prueba de $name en el log del servidor") }, false)
+                            Command.SINGLE_SUCCESS
+                        }
+                    )
+                )
                 .then(literal("clearrestriction")
                     .then(argument("player", StringArgumentType.word())
                         .suggests(playerSuggestions)

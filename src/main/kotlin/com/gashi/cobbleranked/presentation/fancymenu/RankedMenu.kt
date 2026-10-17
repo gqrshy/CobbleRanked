@@ -697,7 +697,8 @@ object RankedMenu {
 
     // ================================================================ reward catalogue
 
-    private class Tarjeta(val item: String, val nombre: String, val contenido: String, val st: String, val estado: String)
+    private class Tarjeta(val item: String, val nombre: String, val contenido: String, val st: String, val estado: String,
+                          val vez: String = "no")
 
     private fun premios(player: ServerPlayerEntity, tipoPedido: String, f: BattleFormat, pedida: Int) {
         val tipo = if (tipoPedido in listOf("rango", "temporada", "hitos")) tipoPedido else "rango"
@@ -717,17 +718,21 @@ object RankedMenu {
                         np = paginas(tiers.size, 6); pag = pedida.coerceIn(0, np - 1)
                         val elo = if (cfg.rankRewardsUseHighestElo) maxOf(stats?.highestElo ?: 1000, stats?.elo ?: 1000) else (stats?.elo ?: 1000)
                         val pendientes = ServiceLocator.rewardRepository.findPendingRewards(player.uuid).map { it.id }.toSet()
+                        // 2.1.6 · rework row 42: a rank pays whole the first time per account, smaller after (scdk unavez)
+                        val hechas = cobradas(player.uuid)
                         tarjetas = tiers.drop(pag * 6).take(6).map { t ->
                             val cmds = cfg.rankRewards[t.name]?.commands.orEmpty()
                             val id = "rank_${t.name}_${season}_${player.uuid}"
                             val reclamado = season != null && cmds.isNotEmpty() && ServiceLocator.rewardRepository.isClaimed(player.uuid, id)
                             val nombre = Fm.texto(t.displayName, 124)
-                            val contenido = if (cmds.isEmpty()) "${Fm.num(t.minElo)} ELO · sin premio" else resumenComandos(cmds)
+                            val uv = unaVez(cmds)
+                            val vez = when { uv == null || hechas == null -> "no"; uv.clave in hechas -> "repetida"; else -> "primera" }
+                            val contenido = if (cmds.isEmpty()) "${Fm.num(t.minElo)} ELO · sin premio" else resumenComandos(cmds, hechas)
                             when {
-                                reclamado -> Tarjeta(bola(t), nombre, contenido, "hecho", "Reclamado")
-                                id in pendientes -> Tarjeta(bola(t), nombre, contenido, "buzon", "Disponible en buzón")
-                                elo >= t.minElo -> Tarjeta(bola(t), nombre, contenido, "hecho", "Alcanzado")
-                                else -> Tarjeta(bola(t), nombre, contenido, "falta", "Llega a ${Fm.num(t.minElo)} ELO")
+                                reclamado -> Tarjeta(bola(t), nombre, contenido, "hecho", "Reclamado", vez)
+                                id in pendientes -> Tarjeta(bola(t), nombre, contenido, "buzon", "Disponible en buzón", vez)
+                                elo >= t.minElo -> Tarjeta(bola(t), nombre, contenido, "hecho", "Alcanzado", vez)
+                                else -> Tarjeta(bola(t), nombre, contenido, "falta", "Llega a ${Fm.num(t.minElo)} ELO", vez)
                             }
                         }
                     }
@@ -772,6 +777,7 @@ object RankedMenu {
                         val (l1, l2) = Fm.dosLineas(Fm.texto(t.contenido, 600), 154)
                         fm.set(c + "item", t.item); fm.set(c + "nombre", t.nombre); fm.set(c + "c1", l1); fm.set(c + "c2", l2)
                         fm.set(c + "st", t.st); fm.set(c + "estado", t.estado)
+                        fm.set(c + "vez", t.vez) // primera | repetida | no (only 2.1.6+ sends it: older jars show the card as before)
                     }
                     paginador(fm, "sc_rk_p", pag, np)
                     fm.abrir("sc_ranked_premios")
@@ -808,7 +814,12 @@ object RankedMenu {
     }.filter { it.isNotBlank() }.joinToString(" · ")
 
     /** What a list of reward commands gives, in words (rank rewards have no description of their own). */
-    fun resumenComandos(cmds: List<String>): String {
+    fun resumenComandos(cmds: List<String>, hechas: Set<String>? = null): String {
+        // 2.1.6 · «scdk unavez»: what this player gets now — the first list until the account collected it once
+        unaVez(cmds)?.let { uv ->
+            val usa = if (hechas != null && uv.clave in hechas) uv.despues else uv.primera
+            return if (usa.isEmpty()) "Sin premio al repetirlo" else resumenComandos(usa)
+        }
         val partes = cmds.mapNotNull { raw ->
             val c = raw.trim().removePrefix("/").split(Regex("\\s+"))
             val n = c.lastOrNull()?.toLongOrNull()
@@ -836,6 +847,55 @@ object RankedMenu {
             }
         }
         return partes.joinToString(" · ").ifBlank { "Premio especial" }
+    }
+
+    // ================================================================ first time per account (rework row 42)
+
+    /** A rank entry of rewards.yaml after ranked_rework.py: «scdk unavez {player} ranked_<tier> <first> || <later>». */
+    private class UnaVez(val clave: String, val primera: List<String>, val despues: List<String>)
+
+    private fun unaVez(cmds: List<String>): UnaVez? {
+        if (cmds.size != 1) return null
+        val t = cmds[0].trim().removePrefix("/").split(Regex("\\s+"), limit = 5)
+        if (t.size < 5 || !t[0].equals("scdk", true) || !t[1].equals("unavez", true)) return null
+        val partes = t[4].split(Regex("\\s*\\|\\|\\s*"), limit = 2)
+        fun lista(x: String?) = x?.split(Regex("\\s*;\\s*"))?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
+        return UnaVez(t[3].lowercase(Locale.ROOT), lista(partes[0]), lista(partes.getOrNull(1)))
+    }
+
+    /** SCDiariasKits' first-time table on the same MariaDB («database.table»); -Dcobbleranked.primeraVez overrides it. */
+    private val TABLA_PRIMERA_VEZ = System.getProperty("cobbleranked.primeraVez", "sccoins.scdk_primera_vez")
+        .takeIf { it.matches(Regex("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)?")) } ?: "sccoins.scdk_primera_vez"
+    @Volatile private var avisoPrimeraVez = false
+
+    /** «ranked_*» keys this account already collected once in the whole network; null when they cannot be read. */
+    private suspend fun cobradas(uuid: UUID): Set<String>? {
+        val db = ServiceLocator.database as? com.gashi.cobbleranked.infrastructure.database.sql.SqlDatabase ?: return null
+        return try {
+            db.withConnection { con ->
+                con.prepareStatement("SELECT clave FROM $TABLA_PRIMERA_VEZ WHERE uuid = ? AND clave LIKE 'ranked%'").use { ps ->
+                    ps.setString(1, uuid.toString())
+                    ps.executeQuery().use { rs -> buildSet { while (rs.next()) add(rs.getString(1).lowercase(Locale.ROOT)) } }
+                }
+            }
+        } catch (e: Exception) {
+            if (!avisoPrimeraVez) { avisoPrimeraVez = true; CobbleRankedMod.logger.warn("[RankedMenu] no se puede leer $TABLA_PRIMERA_VEZ: ${e.message}") }
+            null
+        }
+    }
+
+    /** Console dry run (nobody online needed): logs the rank cards of [nombre] as the screen would get them. */
+    fun pruebaRangos(uuid: UUID, nombre: String) {
+        ServiceLocator.modScope.launch(Dispatchers.IO) {
+            val hechas = cobradas(uuid)
+            CobbleRankedMod.logger.info("[RankedMenu prueba] $nombre: ya cobrados una vez = ${hechas ?: "no se pudo leer"}")
+            for (t in RankTier.entries) {
+                val cmds = ServiceLocator.config.rewards.rankRewards[t.name]?.commands.orEmpty()
+                val uv = unaVez(cmds)
+                val vez = when { uv == null || hechas == null -> "no"; uv.clave in hechas -> "repetida"; else -> "primera" }
+                CobbleRankedMod.logger.info("[RankedMenu prueba]   ${t.displayName}: vez=$vez · ${if (cmds.isEmpty()) "sin premio" else resumenComandos(cmds, hechas)}")
+            }
+        }
     }
 
     private fun nombreLlave(k: String) = when (k) {
@@ -878,6 +938,7 @@ object RankedMenu {
             val lista = try { cargarPendientes(player.uuid, temporadaActual()) } catch (e: Exception) {
                 CobbleRankedMod.logger.error("[RankedMenu] mailbox load failed: ${e.message}", e); null
             }
+            val hechas = cobradas(player.uuid)
             luego(player, n) {
                 val fm = Fm(player)
                 if (lista == null) return@luego fm.aviso(false, "No se ha podido abrir el buzón. Prueba otra vez.", "sc_ranked")
@@ -893,7 +954,7 @@ object RankedMenu {
                     if (p == null) continue
                     val v = vale()
                     mapa[v] = p.key
-                    val (titulo, origen, contenido, item) = describe(p)
+                    val (titulo, origen, contenido, item) = describe(p, hechas)
                     fm.set(c + "tok", v); fm.set(c + "titulo", Fm.texto(titulo, 250, true)); fm.set(c + "origen", Fm.texto(origen, 104))
                     fm.set(c + "cont", Fm.texto(contenido, 350)); fm.set(c + "item", item)
                 }
@@ -909,7 +970,7 @@ object RankedMenu {
 
     private data class Desc(val titulo: String, val origen: String, val contenido: String, val item: String)
 
-    private fun describe(p: Pendiente): Desc = when (p) {
+    private fun describe(p: Pendiente, hechas: Set<String>? = null): Desc = when (p) {
         is Pendiente.Hito -> Desc(p.m.displayName, "${p.format.displayName} · ${Fm.num(p.m.requirement)} ${unidadHito(p.m.type, p.m.requirement)}",
             resumenLore(p.m.lore).ifBlank { resumenComandos(p.m.commands) }, Fm.id(p.m.displayItem, "minecraft:emerald"))
         is Pendiente.Fila -> {
@@ -920,7 +981,7 @@ object RankedMenu {
                     val i = sinPrefijo.indexOf("_${r.seasonName}_")
                     val nombre = if (i > 0) sinPrefijo.substring(0, i) else sinPrefijo.substringBefore("_")
                     val tier = RankTier.entries.firstOrNull { it.name.equals(nombre, true) }
-                    Desc("Rango ${tier?.displayName ?: nombre}", "${temporada(r.seasonName)} · rango", resumenComandos(r.commands),
+                    Desc("Rango ${tier?.displayName ?: nombre}", "${temporada(r.seasonName)} · rango", resumenComandos(r.commands, hechas),
                         tier?.let { bola(it) } ?: "cobblemon:poke_ball")
                 }
                 r.id.startsWith("season_") -> {
