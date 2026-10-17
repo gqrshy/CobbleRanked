@@ -2,6 +2,7 @@ package com.gashi.cobbleranked.integration.arclight
 
 import com.gashi.cobbleranked.CobbleRankedMod
 import com.gashi.cobbleranked.ServiceLocator
+import com.mojang.brigadier.ParseResults
 import net.fabricmc.loader.api.FabricLoader
 import net.minecraft.server.MinecraftServer
 
@@ -68,14 +69,40 @@ object CommandExecutor {
         }
     }
 
+    /**
+     * 2.1.4: `executeWithPrefix` never throws on a parse error — it prints "Unknown or incomplete
+     * command" to the console and returns, so a misconfigured reward (`cobblemon give <p> rare_candy 1`
+     * in battle.yaml, a command that does not exist) counted as delivered: 6.162 candy rewards lost in
+     * 30 days with no ERROR line. Parse first (side-effect free) and reject what would not execute.
+     */
     private fun dispatchVanilla(server: MinecraftServer, command: String): Boolean =
         try {
-            server.commandManager.executeWithPrefix(server.commandSource, command)
-            true
+            val problem = parseProblem(server.commandManager.dispatcher.parse(command, server.commandSource))
+            if (problem != null) {
+                CobbleRankedMod.logger.error("[CommandExecutor] Command `$command` does not parse ($problem) — not executed")
+                false
+            } else {
+                server.commandManager.executeWithPrefix(server.commandSource, command)
+                true
+            }
         } catch (e: Exception) {
             CobbleRankedMod.logger.debug("[CommandExecutor] Vanilla dispatch failed for `$command`: ${e.message}")
             false
         }
+    /**
+     * Why [parse] would not execute, or null if it would. Mirrors Brigadier's own checks: leftover input
+     * means an unknown command or bad argument; no command at the end of the (redirect) chain means the
+     * command is incomplete.
+     */
+    internal fun parseProblem(parse: ParseResults<*>): String? {
+        var ctx = parse.context
+        while (ctx.child != null) ctx = ctx.child
+        if (!parse.reader.canRead() && ctx.command != null) return null
+        return parse.exceptions.values.firstOrNull()?.message
+            ?: if (parse.reader.canRead()) "unknown command or invalid argument at position ${parse.reader.cursor}"
+            else "incomplete command"
+    }
+
     /**
      * Execute a list of commands. Skips blanks. Logs failures but does not throw.
      */

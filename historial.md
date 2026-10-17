@@ -1,6 +1,10 @@
 # historial · CobbleRanked
 
 ## Estado actual
+- **17-10 01:15 UTC:** Kanto, Kalos y Pruebas corren **2.1.3** (salida de los menús). **2.1.4** (caramelos de combate y
+  órdenes de premio que fallaban en silencio) corre en Pruebas y está **armada en Kanto y Kalos** para las 07:30 del
+  17-10 (`_pendiente-reinicio/plan-ranked214-*.txt`). Las carpetas `ranked-2099-*` del almacén son restos sin vigilante.
+  Las líneas de abajo sobre 2.0.98/2.0.99 son anteriores.
 - 2.0.98 corriendo en Kanto y Kalos (desde el reinicio del 16-10 07:49, log limpio). **2.0.99 corriendo en Pruebas**
   (cola global en grupo `pruebas`) y **armada en Kanto y Kalos** con `aplica_al_reiniciar.sh`
   (`/home/ubuntu/_pendiente-reinicio/ranked-2099-<servidor>/`, `aplica.out` debe decir OK) para el reinicio del 17-10
@@ -16,6 +20,42 @@
   reinicio (mod Fabric) y que el launcher lleve las pantallas `sc_ranked*` antes de ir a producción.
 - 2.1.1 (misma rama) **construido, sin desplegar**: pantallas de efectos de combate y misiones casuales. En el servidor
   local corre la 2.1.0; la 2.1.1 entra en su próximo reinicio (REINICIO-PENDIENTE.md).
+
+## 2026-10-17 · 2.1.4 · caramelos de combate que no llegaban + órdenes de premio que fallaban en silencio
+- **Pedido (auditoría de economía, M8 y M5):** "al reclamar, cada orden de premio se ejecuta dos veces" (20,6 M ₽,
+  10.350 tokens, 5.800 SCC en 30 días) y "6.162 caramelos de ranked no llegan". Felix (17-10): no se recupera nada
+  de nadie, solo se arregla.
+- **Doble pago: ya estaba arreglado, comprobado con los logs.** Todos los casos de CobbleRanked de la auditoría son
+  anteriores al 06-10 07:35/07:45, cuando corría la 2.0.90 con el despachador doble (arreglado en 2.0.91, e2f36e2:
+  cada orden por UN solo despachador). Versión cargada por fichero de log: 05-10 = 2.0.90, desde el 06-10 = 2.0.95.
+  El único caso posterior (12-10 13:22:56 Kalos, aquiles_0 150 TOKEN) es del **pase de batalla** (`/battlepass`
+  justo antes, `Gave 64 [Exp. Candy M]`, llaves EVENTO), no de ranked. El reclamo ya era idempotente por id:
+  `UPDATE pending_rewards SET claimed=TRUE WHERE id=? AND claimed=FALSE` (y `claimed_milestones` con clave
+  primaria). Codex lo confirmó: ningún camino (cofre, FancyMenu, «Reclamar todo», hitos) ejecuta un reclamo dos veces.
+- **Caramelos, causa:** `battle.yaml` (y los valores por defecto de `BattleRewardConfig`) traía
+  `cobblemon give {player} rare_candy 1`, orden que no existe → `Unknown or incomplete command` en cada combate
+  (Kanto 549, Kalos 5.613 en 31 días). Y `CommandExecutor` la daba por entregada: `executeWithPrefix` no lanza
+  excepción con un error de sintaxis, así que no salía ningún ERROR.
+- **Arreglo:** (1) `minecraft:give {player} cobblemon:exp_candy_m|rare_candy|exp_candy_s 1` (la misma forma que ya
+  entrega el pase de batalla) en `battle.yaml` de recursos, en `BattleConfig.kt` y en el `config/cobbleranked/battle.yaml`
+  de cada servidor (el fichero existente no se regenera solo). (2) `CommandExecutor.dispatchVanilla` analiza la orden
+  antes de ejecutarla (`parseProblem`, sin efectos) y si no se entiende escribe
+  `[CommandExecutor] Command ... does not parse (...) — not executed` en ERROR y devuelve false: los premios
+  mal escritos ya no se pierden en silencio. Test `CommandExecutorParseTest`.
+- **Revisión Codex (gpt-6.1-sol high, 1 ronda):** sin bloqueos. Sugerencias no aplicadas: reutilizar el parseo con
+  `commandManager.execute(parse, cmd)` (no: Arclight engancha `executeWithPrefix`, prefiero no saltármelo);
+  modo `crossServer` heredado (apagado) podría repetir premios si falla el borrado en Redis (anotado, no se usa).
+- **Verificado:** `gradlew build` con 19 tests en verde; jar 2.1.4 md5 `7bd11f13…`. Pruebas OVH reiniciado con 2.1.4
+  y el `battle.yaml` nuevo (copia en `/home/ubuntu/_backups/ranked-214-pruebas-*`): carga `cobbleranked 2.1.4`,
+  `[GlobalQueue] Enabled`, sin excepciones de ranked; en consola `minecraft:give <nadie> cobblemon:rare_candy 1`
+  → «No player was found» (se entiende) y la vieja → «Unknown or incomplete command».
+- **Kanto y Kalos:** armados con `aplica_al_reiniciar.sh` para el reinicio de las 07:30 del 17-10 (jar + battle.yaml,
+  copia propia por servidor en `_pendiente-reinicio/ranked-214/<servidor>/`, planes `plan-ranked214-<servidor>.txt`,
+  `arma-ranked214-*.out` = ARMADO).
+- **Pendiente tras las 07:30:** `aplica-Kanto.log`/`aplica-KalosFabric.log` con OK de los dos ficheros; log con
+  `cobbleranked 2.1.4`; tras el primer combate ranked, líneas `Gave 1 [Rare Candy] to <jugador>` y ningún
+  `cobblemon give ... <--[HERE]` ni `does not parse`. Servidor local (`E:/servidor-local-pruebas`) sigue con el
+  battle.yaml viejo.
 
 ## 2026-10-17 · 2.1.3 · rama de menús + producción 2.0.96-2.0.99 (en Pruebas OVH)
 - **Pedido:** salida de los menús (PLAN-SALIDA A1): la 2.1.2 de menús no tenía los bloqueos de Mega+Tera y objetos ni la

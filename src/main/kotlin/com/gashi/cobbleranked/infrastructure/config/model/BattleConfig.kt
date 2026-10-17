@@ -130,11 +130,11 @@ data class DailyLimitsConfig(
 @Serializable
 data class BattleRewardConfig(
     val victoryCommands: List<String> = listOf(
-        "cobblemon give {player} exp_candy_m 1",
-        "cobblemon give {player} rare_candy 1"
+        "minecraft:give {player} cobblemon:exp_candy_m 1",
+        "minecraft:give {player} cobblemon:rare_candy 1"
     ),
     val defeatCommands: List<String> = listOf(
-        "cobblemon give {player} exp_candy_s 1"
+        "minecraft:give {player} cobblemon:exp_candy_s 1"
     )
 )
 
