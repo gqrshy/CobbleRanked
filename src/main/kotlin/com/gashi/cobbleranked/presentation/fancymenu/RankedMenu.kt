@@ -825,7 +825,7 @@ object RankedMenu {
             val n = c.lastOrNull()?.toLongOrNull()
             val cmd = c.firstOrNull()?.substringAfter(':')?.lowercase(Locale.ROOT) ?: return@mapNotNull null
             when {
-                cmd == "economy" && c.getOrNull(1) == "give" && n != null -> "${Fm.num(n)} PD"
+                cmd == "economy" && c.getOrNull(1) == "give" && n != null -> "${Fm.num(n)} ₽" // PokéDólares as ₽, like the rest of the PokéNav
                 cmd == "admineconomy" && c.getOrNull(2) == "token" && n != null -> "${Fm.num(n)} tokens"
                 cmd == "admineconomy" && c.getOrNull(2) == "scc" && n != null -> "${Fm.num(n)} SCC"
                 cmd == "ruleta" && n != null -> if (n == 1L) "1 ruleta" else "${Fm.num(n)} ruletas"
