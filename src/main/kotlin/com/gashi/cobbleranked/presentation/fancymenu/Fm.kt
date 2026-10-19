@@ -20,7 +20,8 @@ class Fm(private val player: ServerPlayerEntity) {
         val v = if (valor.isNullOrBlank()) "-" else valor
         // Only what changed (Felix 16-10, laggy menus): FancyMenu keeps every variable on the client.
         // The shared notice window (sc_aviso_*) is written by other plugins too: always sent.
-        if (!variable.startsWith("sc_aviso_")) {
+        // 2.1.8 · sc_fi_* (reward sheet) and sc_rv_* are shared with every plugin too: always sent
+        if (!variable.startsWith("sc_aviso_") && !variable.startsWith("sc_fi") && !variable.startsWith("sc_rv_")) {
             val cache = enviados.computeIfAbsent(player.uuid) { HashMap() }
             if (cache[variable] == v) return
             cache[variable] = v
@@ -128,6 +129,11 @@ class Fm(private val player: ServerPlayerEntity) {
         fun num(n: Int) = num(n.toLong())
 
         /** Safe resource id for an item key / component value (anything else becomes the fallback). */
+        /** 2.1.8 · Display text safe for an fmvariable value WITHOUT the font filter of [texto] (keeps ₽, «»):
+         *  markdown/placeholder characters, quotes and control characters removed. */
+        fun limpio(s: String?): String =
+            (s ?: "").replace(MARCAS, "").filter { it >= ' ' }.replace(Regex(" {2,}"), " ").trim()
+
         fun id(s: String?, otro: String): String = if (s != null && ID.matches(s.lowercase())) s.lowercase() else otro
 
         /** Player-head component for a name ("" when the name is not a valid player name). */

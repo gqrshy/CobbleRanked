@@ -146,7 +146,7 @@ object RankedMenu {
             return
         }
         // Screens that read the database: at most one request every 300 ms per player.
-        if (sub in listOf("", "inicio", "top", "historial", "premios", "buzon")) {
+        if (sub in listOf("", "inicio", "top", "historial", "premios", "buzon", "ver")) {
             val ahora = System.currentTimeMillis()
             if (ahora - (ultimaConsulta.put(player.uuid, ahora) ?: 0L) < 300) return
         }
@@ -163,6 +163,7 @@ object RankedMenu {
             "top" -> top(player, formatoVisto(a.getOrNull(1), player), pagina(a, 2))
             "historial" -> historial(player, pagina(a, 1))
             "premios" -> premios(player, a.getOrNull(1) ?: "rango", formatoVisto(a.getOrNull(2), player), pagina(a, 3))
+            "ver" -> ver(player, a.getOrNull(1) ?: "rango", formatoVisto(a.getOrNull(2), player), pagina(a, 3), pagina(a, 4))
             "buzon" -> when (a.getOrNull(1)) {
                 "reclamar" -> reclamar(player, args.getOrNull(2))
                 "todo" -> reclamarTodo(player, args.getOrNull(2))
@@ -697,8 +698,10 @@ object RankedMenu {
 
     // ================================================================ reward catalogue
 
-    private class Tarjeta(val item: String, val nombre: String, val contenido: String, val st: String, val estado: String,
-                          val vez: String = "no")
+    /** [partes] = what the card lists (2.1.8: from the commands, one per reward, never cut mid-reward); [idx] = its
+     *  position in the whole list (rank ordinal / season or milestone index), for the sheet `/ranked menu ver`. */
+    private class Tarjeta(val item: String, val nombre: String, val partes: List<String>, val st: String, val estado: String,
+                          val vez: String = "no", val idx: Int = 0)
 
     private fun premios(player: ServerPlayerEntity, tipoPedido: String, f: BattleFormat, pedida: Int) {
         val tipo = if (tipoPedido in listOf("rango", "temporada", "hitos")) tipoPedido else "rango"
@@ -724,40 +727,44 @@ object RankedMenu {
                             val cmds = cfg.rankRewards[t.name]?.commands.orEmpty()
                             val id = "rank_${t.name}_${season}_${player.uuid}"
                             val reclamado = season != null && cmds.isNotEmpty() && ServiceLocator.rewardRepository.isClaimed(player.uuid, id)
-                            val nombre = Fm.texto(t.displayName, 124)
+                            val nombre = Fm.texto(t.displayName, 400)
                             val uv = unaVez(cmds)
                             val vez = when { uv == null || hechas == null -> "no"; uv.clave in hechas -> "repetida"; else -> "primera" }
-                            val contenido = if (cmds.isEmpty()) "${Fm.num(t.minElo)} ELO · sin premio" else resumenComandos(cmds, hechas)
+                            val ahora = premiosAhora(cmds, hechas).map { it.corto() }
+                            val partes = if (cmds.isEmpty()) listOf("${Fm.num(t.minElo)} ELO", "sin premio")
+                                else ahora.ifEmpty { listOf("Sin premio al repetirlo") }
+                            val i = t.ordinal
                             when {
-                                reclamado -> Tarjeta(bola(t), nombre, contenido, "hecho", "Reclamado", vez)
-                                id in pendientes -> Tarjeta(bola(t), nombre, contenido, "buzon", "Disponible en buzón", vez)
-                                elo >= t.minElo -> Tarjeta(bola(t), nombre, contenido, "hecho", "Alcanzado", vez)
-                                else -> Tarjeta(bola(t), nombre, contenido, "falta", "Llega a ${Fm.num(t.minElo)} ELO", vez)
+                                reclamado -> Tarjeta(bola(t), nombre, partes, "hecho", "Reclamado", vez, i)
+                                id in pendientes -> Tarjeta(bola(t), nombre, partes, "buzon", "Disponible en buzón", vez, i)
+                                elo >= t.minElo -> Tarjeta(bola(t), nombre, partes, "hecho", "Alcanzado", vez, i)
+                                else -> Tarjeta(bola(t), nombre, partes, "falta", "Llega a ${Fm.num(t.minElo)} ELO", vez, i)
                             }
                         }
                     }
                     "temporada" -> {
                         val lista = cfg.getSeasonRewardsForFormat(f)
                         np = paginas(lista.size, 6); pag = pedida.coerceIn(0, np - 1)
-                        tarjetas = lista.drop(pag * 6).take(6).map { r ->
-                            Tarjeta(Fm.id(r.displayItem, "minecraft:nether_star"), Fm.texto(r.displayName, 124),
-                                "#${r.rankRange} · ${resumenLore(r.lore).ifBlank { resumenComandos(r.commands) }}", "falta", "Al cerrar la temporada")
+                        tarjetas = lista.withIndex().drop(pag * 6).take(6).map { (i, r) ->
+                            Tarjeta(Fm.id(r.displayItem, "minecraft:nether_star"), Fm.texto(r.displayName, 400),
+                                listOf(Fm.limpio("#${r.rankRange}")) + partesDe(r.commands, r.lore), "falta", "Al cerrar la temporada", idx = i)
                         }
                     }
                     else -> {
                         val lista = cfg.getMilestonesForFormat(f)
                         np = paginas(lista.size, 6); pag = pedida.coerceIn(0, np - 1)
                         val hechos = ServiceLocator.missionRepository.getClaimedMilestones(player.uuid)
-                        tarjetas = lista.drop(pag * 6).take(6).map { m ->
+                        tarjetas = lista.withIndex().drop(pag * 6).take(6).map { (i, m) ->
                             val actual = valorHito(stats, m.type)
                             val unidad = unidadHito(m.type, m.requirement)
-                            val contenido = "${Fm.num(m.requirement)} $unidad · ${resumenLore(m.lore).ifBlank { resumenComandos(m.commands) }}"
+                            val partes = listOf("${Fm.num(m.requirement)} $unidad") + partesDe(m.commands, m.lore)
                             val item = Fm.id(m.displayItem, "minecraft:emerald")
+                            val nombre = Fm.texto(m.displayName, 400)
                             when {
-                                m.id in hechos -> Tarjeta(item, Fm.texto(m.displayName, 124), contenido, "hecho", "Reclamado")
-                                season != null && actual >= m.requirement -> Tarjeta(item, Fm.texto(m.displayName, 124), contenido, "buzon", "Disponible en buzón")
-                                else -> Tarjeta(item, Fm.texto(m.displayName, 124), contenido, "falta",
-                                    "Faltan ${Fm.num(m.requirement - actual)} ${unidadHito(m.type, m.requirement - actual)}")
+                                m.id in hechos -> Tarjeta(item, nombre, partes, "hecho", "Reclamado", idx = i)
+                                season != null && actual >= m.requirement -> Tarjeta(item, nombre, partes, "buzon", "Disponible en buzón", idx = i)
+                                else -> Tarjeta(item, nombre, partes, "falta",
+                                    "Faltan ${Fm.num(m.requirement - actual)} ${unidadHito(m.type, m.requirement - actual)}", idx = i)
                             }
                         }
                     }
@@ -774,10 +781,15 @@ object RankedMenu {
                         val t = tarjetas.getOrNull(k)
                         fm.set(c + "hay", t != null)
                         if (t == null) continue
-                        val (l1, l2) = Fm.dosLineas(Fm.texto(t.contenido, 600), 154)
-                        fm.set(c + "item", t.item); fm.set(c + "nombre", t.nombre); fm.set(c + "c1", l1); fm.set(c + "c2", l2)
+                        // 2.1.8 · Felix 19-10 (NORMAS rules 12 and 15): nothing cut with «…»; a long name takes the second
+                        // line when the card has no first-time line; whatever does not fit opens the sheet (whole card)
+                        val (n1, n2) = if (t.vez == "no") Fm.dosLineas(t.nombre, 124) else Fm.corta(t.nombre, 124) to ""
+                        val (l1, l2) = dosLineasPartes(t.partes, 154)
+                        fm.set(c + "item", t.item); fm.set(c + "nombre", n1); fm.set(c + "nombre2", n2.ifEmpty { "-" })
+                        fm.set(c + "c1", l1); fm.set(c + "c2", l2)
                         fm.set(c + "st", t.st); fm.set(c + "estado", t.estado)
                         fm.set(c + "vez", t.vez) // primera | repetida | no (only 2.1.6+ sends it: older jars show the card as before)
+                        fm.set(c + "i", t.idx.toString())
                     }
                     paginador(fm, "sc_rk_p", pag, np)
                     fm.abrir("sc_ranked_premios")
@@ -785,6 +797,114 @@ object RankedMenu {
             } catch (e: Exception) {
                 CobbleRankedMod.logger.error("[RankedMenu] rewards load failed: ${e.message}", e)
                 luego(player, n) { Fm(player).aviso(false, "No se han podido cargar los premios.", "sc_ranked") }
+            }
+        }
+    }
+
+    /** Rewards of a season/milestone entry from its commands (live truth); its hand-written lore only if none parse. */
+    private fun partesDe(cmds: List<String>, lore: List<String>): List<String> {
+        val p = PremioRk.de(cmds).map { it.corto() }
+        if (p.isNotEmpty()) return p
+        return resumenLore(lore).split(" · ").filter { it.isNotBlank() }.ifEmpty { listOf("Sin premio") }
+    }
+
+    private class CasillaRk(val p: PremioRk, val tag: String, val tc: String)
+
+    /**
+     * 2.1.8 · `/ranked menu ver <rango|temporada|hitos> <formato> <índice> [pág]`: everything one card gives, each reward
+     * with its real item or 3D Pokémon (sc_ficha, familias/ficha.js), whatever the player's progress. Rank cards with a
+     * first-time prize show both lists with the exact amounts («Primera vez» / «Al repetir»). Looked up again in the
+     * live config by type, format and index. Read only: it gives nothing and spends nothing.
+     */
+    private fun ver(player: ServerPlayerEntity, tipoPedido: String, f: BattleFormat, idx: Int, pedida: Int) {
+        val tipo = if (tipoPedido in listOf("rango", "temporada", "hitos")) tipoPedido else "rango"
+        val n = navegar(player.uuid)
+        ServiceLocator.modScope.launch(Dispatchers.IO) {
+            try {
+                val cfg = ServiceLocator.config.rewards
+                val todo = mutableListOf<CasillaRk>()
+                val nombre: String
+                val pie: String
+                when (tipo) {
+                    "rango" -> {
+                        val t = RankTier.entries.getOrNull(idx)
+                        if (t == null) { luego(player, n) { Fm(player).aviso(false, "Ese rango ya no existe.", "sc_ranked") }; return@launch }
+                        nombre = Fm.texto(t.displayName, 200)
+                        val cmds = cfg.rankRewards[t.name]?.commands.orEmpty()
+                        val uv = unaVez(cmds)
+                        if (uv == null) {
+                            PremioRk.de(cmds).forEach { todo += CasillaRk(it, "Incluido", "v") }
+                            pie = if (cmds.isEmpty()) "Este rango no da premio" else "Al llegar a ${Fm.num(t.minElo)} ELO, va a tu buzón"
+                        } else {
+                            val hechas = cobradas(player.uuid)
+                            val ya = hechas != null && uv.clave in hechas
+                            PremioRk.de(uv.primera).forEach { todo += CasillaRk(it, "Primera vez", if (ya) "s" else "v") }
+                            PremioRk.de(uv.despues).forEach { todo += CasillaRk(it, "Al repetir", if (ya) "v" else "s") }
+                            PremioRk.de(uv.resto).forEach { todo += CasillaRk(it, "Siempre", "v") }
+                            pie = when {
+                                hechas == null -> "La primera vez por cuenta da «Primera vez»; luego «Al repetir»"
+                                ya -> "Ya lo cobraste una vez: ahora te da «Al repetir»"
+                                else -> "Es tu primera vez: te da lo de «Primera vez»"
+                            }
+                        }
+                    }
+                    "temporada" -> {
+                        val r = cfg.getSeasonRewardsForFormat(f).getOrNull(idx)
+                        if (r == null) { luego(player, n) { Fm(player).aviso(false, "Ese premio ya no existe.", "sc_ranked") }; return@launch }
+                        nombre = Fm.texto(r.displayName, 200)
+                        PremioRk.de(r.commands).forEach { todo += CasillaRk(it, "Incluido", "v") }
+                        pie = "Para el puesto #${r.rankRange} al cerrar la temporada"
+                    }
+                    else -> {
+                        val m = cfg.getMilestonesForFormat(f).getOrNull(idx)
+                        if (m == null) { luego(player, n) { Fm(player).aviso(false, "Ese hito ya no existe.", "sc_ranked") }; return@launch }
+                        nombre = Fm.texto(m.displayName, 200)
+                        PremioRk.de(m.commands).forEach { todo += CasillaRk(it, "Incluido", "v") }
+                        pie = "Con ${Fm.num(m.requirement)} ${unidadHito(m.type, m.requirement)} en ${f.displayName}, va a tu buzón"
+                    }
+                }
+                val volverPag = idx / 6
+                luego(player, n) {
+                    val fm = Fm(player)
+                    if (!PantallasVersion.ok(player.commandTags, "sc_ficha")) {
+                        // old screen set: the whole list in chat (Fm.aviso keeps only 8 lines; nothing capped or paged)
+                        (listOf("$nombre:") + todo.map { "${it.p.largo()} (${it.tag})" }).forEach {
+                            player.sendMessage(net.minecraft.text.Text.literal(Fm.limpio(it)), false)
+                        }
+                        return@luego
+                    }
+                    val total = ((todo.size + 7) / 8).coerceAtLeast(1)
+                    val pag = pedida.coerceIn(0, total - 1)
+                    fm.set("sc_fi_titulo", "Premios Ranked")
+                    fm.set("sc_fi_sub", Fm.corta("$nombre · lo que te da", 235))
+                    fm.set("sc_fi_et", Fm.corta(nombre, 120))
+                    fm.set("sc_fi_val", if (todo.size == 1) "1 premio" else "${todo.size} premios")
+                    for (k in 0 until 8) {
+                        val c = "sc_fi${k}_"
+                        val x = todo.getOrNull(pag * 8 + k)
+                        fm.set(c + "hay", x != null)
+                        if (x == null) continue
+                        val (a, b) = Fm.dosLineas(x.p.corto(), 116)
+                        fm.set(c + "key", x.p.item); fm.set(c + "nbt", x.p.nbt.ifEmpty { "[]" }); fm.set(c + "poke", x.p.poke)
+                        fm.set(c + "n1", a); fm.set(c + "n2", b.ifEmpty { "-" }); fm.set(c + "nom", x.p.largo())
+                        fm.set(c + "tag", x.tag); fm.set(c + "tc", x.tc)
+                    }
+                    fm.set("sc_fi_vacio", todo.isEmpty())
+                    fm.set("sc_fi_pie", Fm.corta(Fm.limpio(pie), 312))
+                    fm.set("sc_fi_volver", "-")
+                    fm.set("sc_fi_vcmd", "/ranked menu premios $tipo ${clave(f)} $volverPag")
+                    fm.set("sc_fi_cmd", "/ranked menu ver $tipo ${clave(f)} $idx")
+                    fm.set("sc_fi_ant", (pag - 1).coerceAtLeast(0).toString())
+                    fm.set("sc_fi_sig", (pag + 1).coerceAtMost(total - 1).toString())
+                    fm.set("sc_fi_antok", pag > 0)
+                    fm.set("sc_fi_sigok", pag < total - 1)
+                    fm.set("sc_fi_pagtxt", "${pag + 1}/$total")
+                    fm.set("sc_fi_varias", total > 1)
+                    fm.abrir("sc_ficha")
+                }
+            } catch (e: Exception) {
+                CobbleRankedMod.logger.error("[RankedMenu] reward sheet failed: ${e.message}", e)
+                luego(player, n) { Fm(player).aviso(false, "No se ha podido abrir el premio.", "sc_ranked_premios") }
             }
         }
     }
@@ -813,54 +933,61 @@ object RankedMenu {
         }
     }.filter { it.isNotBlank() }.joinToString(" · ")
 
-    /** What a list of reward commands gives, in words (rank rewards have no description of their own). */
+    /**
+     * 2.1.8 · Every reward of a list of commands as real items (PremioRk), what this player gets NOW: with a «scdk
+     * unavez» entry, its first list until the account collected it once and its later list after; the other commands of
+     * the list (e.g. the exclusive cosmetic of the legendary ranks) always run. 2.1.7 and older said «Premio especial»
+     * for any list with more than the «scdk unavez» line.
+     */
+    internal fun premiosAhora(cmds: List<String>, hechas: Set<String>? = null): List<PremioRk> {
+        val uv = unaVez(cmds) ?: return PremioRk.de(cmds)
+        val usa = if (hechas != null && uv.clave in hechas) uv.despues else uv.primera
+        return PremioRk.de(usa) + PremioRk.de(uv.resto)
+    }
+
+    /** What a list of reward commands gives, in words («50.000 ₽ · 3 llaves Evento»). */
     fun resumenComandos(cmds: List<String>, hechas: Set<String>? = null): String {
-        // 2.1.6 · «scdk unavez»: what this player gets now — the first list until the account collected it once
-        unaVez(cmds)?.let { uv ->
-            val usa = if (hechas != null && uv.clave in hechas) uv.despues else uv.primera
-            return if (usa.isEmpty()) "Sin premio al repetirlo" else resumenComandos(usa)
-        }
-        val partes = cmds.mapNotNull { raw ->
-            val c = raw.trim().removePrefix("/").split(Regex("\\s+"))
-            val n = c.lastOrNull()?.toLongOrNull()
-            val cmd = c.firstOrNull()?.substringAfter(':')?.lowercase(Locale.ROOT) ?: return@mapNotNull null
-            when {
-                cmd == "economy" && c.getOrNull(1) == "give" && n != null -> "${Fm.num(n)} ₽" // PokéDólares as ₽, like the rest of the PokéNav
-                cmd == "admineconomy" && c.getOrNull(2) == "token" && n != null -> "${Fm.num(n)} tokens"
-                cmd == "admineconomy" && c.getOrNull(2) == "scc" && n != null -> "${Fm.num(n)} SCC"
-                cmd == "ruleta" && n != null -> if (n == 1L) "1 ruleta" else "${Fm.num(n)} ruletas"
-                cmd == "crates" && c.getOrNull(1) == "key" && n != null -> {
-                    val llave = c.getOrNull(4)?.removePrefix("llave_")?.let { nombreLlave(it) } ?: ""
-                    "${Fm.num(n)} ${if (n == 1L) "llave" else "llaves"} $llave".trim()
-                }
-                cmd == "herreria" && c.getOrNull(1) == "givefragment" -> {
-                    val cant = c.getOrNull(3)?.toLongOrNull() ?: n ?: 1
-                    "${Fm.num(cant)} frag. ${c.getOrNull(2)?.removeSuffix("shard")?.replaceFirstChar { it.uppercase() } ?: ""}".trim()
-                }
-                cmd == "give" && c.size >= 3 -> {
-                    val cant = c.getOrNull(3)?.toLongOrNull() ?: 1
-                    val item = Identifier.tryParse(c[2])?.let { Registries.ITEM.get(it) }
-                    val nombre = item?.name?.string?.takeIf { it.isNotBlank() } ?: c[2].substringAfter(':')
-                    "${Fm.num(cant)} $nombre"
-                }
-                else -> null
-            }
-        }
-        return partes.joinToString(" · ").ifBlank { "Premio especial" }
+        val p = premiosAhora(cmds, hechas)
+        if (p.isEmpty()) return if (unaVez(cmds) != null) "Sin premio al repetirlo" else "Sin premio"
+        return p.joinToString(" · ") { it.corto() }
+    }
+
+    /**
+     * Parts split into two lines of at most [max] units, never cut in the middle of a reward (NORMAS rule 15). If they
+     * do not fit, the second line ends with «y N más (pulsa)»: the card opens the sheet with all of them.
+     */
+    private fun dosLineasPartes(partes: List<String>, max: Int, resto: String = "pulsa"): Pair<String, String> {
+        val sep = " · "
+        fun cabe(l: List<String>, extra: String = "") = Fm.ancho(l.joinToString(sep) + extra) <= max
+        val l1 = mutableListOf<String>()
+        var i = 0
+        while (i < partes.size && cabe(l1 + partes[i])) { l1 += partes[i]; i++ }
+        if (l1.isEmpty() && partes.isNotEmpty()) { l1 += Fm.corta(partes[0], max); i = 1 }
+        val quedan = partes.drop(i)
+        if (quedan.isEmpty()) return l1.joinToString(sep) to ""
+        if (cabe(quedan)) return l1.joinToString(sep) to quedan.joinToString(sep)
+        val l2 = mutableListOf<String>()
+        var j = 0
+        while (j < quedan.size && cabe(l2 + quedan[j], "$sep y ${quedan.size - j - 1} más ($resto)")) { l2 += quedan[j]; j++ }
+        val mas = "y ${quedan.size - j} más ($resto)"
+        return l1.joinToString(sep) to (if (l2.isEmpty()) mas else l2.joinToString(sep) + sep + mas)
     }
 
     // ================================================================ first time per account (rework row 42)
 
-    /** A rank entry of rewards.yaml after ranked_rework.py: «scdk unavez {player} ranked_<tier> <first> || <later>». */
-    private class UnaVez(val clave: String, val primera: List<String>, val despues: List<String>)
+    /**
+     * A rank entry of rewards.yaml after ranked_rework.py: «scdk unavez {player} ranked_<tier> <first> || <later>».
+     * 2.1.8: the entry may come with other commands in the same list ([resto], always run).
+     */
+    private class UnaVez(val clave: String, val primera: List<String>, val despues: List<String>, val resto: List<String>)
 
     private fun unaVez(cmds: List<String>): UnaVez? {
-        if (cmds.size != 1) return null
-        val t = cmds[0].trim().removePrefix("/").split(Regex("\\s+"), limit = 5)
-        if (t.size < 5 || !t[0].equals("scdk", true) || !t[1].equals("unavez", true)) return null
+        val i = cmds.indexOfFirst { val t = it.trim().removePrefix("/").split(Regex("\\s+")); t.size >= 5 && t[0].equals("scdk", true) && t[1].equals("unavez", true) }
+        if (i < 0) return null
+        val t = cmds[i].trim().removePrefix("/").split(Regex("\\s+"), limit = 5)
         val partes = t[4].split(Regex("\\s*\\|\\|\\s*"), limit = 2)
         fun lista(x: String?) = x?.split(Regex("\\s*;\\s*"))?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
-        return UnaVez(t[3].lowercase(Locale.ROOT), lista(partes[0]), lista(partes.getOrNull(1)))
+        return UnaVez(t[3].lowercase(Locale.ROOT), lista(partes[0]), lista(partes.getOrNull(1)), cmds.filterIndexed { k, _ -> k != i })
     }
 
     /** SCDiariasKits' first-time table on the same MariaDB («database.table»); -Dcobbleranked.primeraVez overrides it. */
@@ -956,7 +1083,11 @@ object RankedMenu {
                     mapa[v] = p.key
                     val (titulo, origen, contenido, item) = describe(p, hechas)
                     fm.set(c + "tok", v); fm.set(c + "titulo", Fm.texto(titulo, 250, true)); fm.set(c + "origen", Fm.texto(origen, 104))
-                    fm.set(c + "cont", Fm.texto(contenido, 350)); fm.set(c + "item", item)
+                    // 2.1.8 · two lines, never cut mid-reward (Felix 19-10); anything left over is on the icon's hover
+                    val partes = contenido.split(" · ").map { Fm.corta(Fm.limpio(it), 340) }.filter { it.isNotBlank() }
+                    val (l1, l2) = dosLineasPartes(partes, 350, "pasa el ratón")
+                    fm.set(c + "cont", l1); fm.set(c + "cont2", l2.ifEmpty { "-" }); fm.set(c + "item", item)
+                    fm.set(c + "tip", Fm.limpio(partes.joinToString(" · ")))
                 }
                 vales[player.uuid] = mapa
                 val todo = vale()
@@ -972,7 +1103,7 @@ object RankedMenu {
 
     private fun describe(p: Pendiente, hechas: Set<String>? = null): Desc = when (p) {
         is Pendiente.Hito -> Desc(p.m.displayName, "${p.format.displayName} · ${Fm.num(p.m.requirement)} ${unidadHito(p.m.type, p.m.requirement)}",
-            resumenLore(p.m.lore).ifBlank { resumenComandos(p.m.commands) }, Fm.id(p.m.displayItem, "minecraft:emerald"))
+            partesDe(p.m.commands, p.m.lore).joinToString(" · "), Fm.id(p.m.displayItem, "minecraft:emerald"))
         is Pendiente.Fila -> {
             val r = p.reward
             when {
@@ -991,7 +1122,7 @@ object RankedMenu {
                     val bracket = resto.substringBefore("_${r.seasonName}_").ifEmpty { resto.substringBeforeLast("_") }
                     val cfg = ServiceLocator.config.rewards.seasonRewards[f]?.find { it.id == bracket }
                     Desc(cfg?.displayName ?: "Premio de temporada", "${temporada(r.seasonName)} · #${cfg?.rankRange ?: "?"}",
-                        cfg?.let { resumenLore(it.lore) }?.ifBlank { null } ?: resumenComandos(r.commands),
+                        resumenComandos(r.commands),
                         Fm.id(cfg?.displayItem, "minecraft:nether_star"))
                 }
                 else -> Desc("Premio ${r.rewardType}", temporada(r.seasonName), resumenComandos(r.commands), "minecraft:chest")
