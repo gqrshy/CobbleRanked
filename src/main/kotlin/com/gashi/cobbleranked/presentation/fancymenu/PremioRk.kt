@@ -8,7 +8,7 @@ import java.util.Locale
 /**
  * 2.1.8 · One reward command of rewards.yaml turned into what the PokéNav shows (Felix 19-10, NORMAS-MENUS rule 12:
  * «ver lo que vas a conseguir», never «Premio especial»): the real item (agreed icons: ₽ relic coin, tokens gold
- * nugget, SCC amulet coin, keys tripwire hook with glint), the Pokémon in 3D, and its exact name. Same mapping as
+ * nugget, SCC coin, keys tripwire hook with glint), the Pokémon in 3D, and its exact name. Same mapping as
  * CustomBattlePass 2.6.1 `Premio.de`. Read only: nothing here runs a command.
  */
 internal data class PremioRk(
@@ -46,8 +46,9 @@ internal data class PremioRk(
         private val NUM = Regex("-?\\d+")
         private val SPECIES = Regex("[a-z0-9_]{1,48}")
         private const val GLINT = "[enchantment_glint_override=true]"
-        /** SCC icon: cobblemon:amulet_coin does NOT exist in Cobblemon 1.8.2 (renders empty) — pending Felix's icon decision. */
-        const val ICONO_SCC = "cobblemon:amulet_coin"
+        /** SCC icon: the SC coin (resource-pack model sc:item/moneda_scc, GUIA «Moneda SCC»); cobblemon:amulet_coin does not exist in 1.8.2. */
+        const val ICONO_SCC = "minecraft:paper"
+        const val NBT_SCC = "[custom_model_data=91010]"
 
         fun de(cmds: List<String>): List<PremioRk> = cmds.mapNotNull { de(it) }
 
@@ -65,7 +66,7 @@ internal data class PremioRk(
                 (cmd == "economy" || cmd == "eco") && t.getOrNull(1) == "give" ->
                     PremioRk("cobblemon:relic_coin", "", "PokéDólares", n(t.size - 1), dinero = true)
                 cmd == "admineconomy" && t.getOrNull(2) == "token" -> PremioRk("minecraft:gold_nugget", "", "token", n(4))
-                cmd == "admineconomy" && t.getOrNull(2) == "scc" -> PremioRk(ICONO_SCC, "", "SCC", n(4))
+                cmd == "admineconomy" && t.getOrNull(2) == "scc" -> PremioRk(ICONO_SCC, NBT_SCC, "SCC", n(4))
                 cmd == "ruleta" && t.getOrNull(1) == "add" -> PremioRk("minecraft:nether_star", "", "ruleta", n(3))
                 cmd == "crates" && t.getOrNull(1) == "key" ->
                     PremioRk("minecraft:tripwire_hook", GLINT, "llave " + llave(t.getOrNull(4)?.removePrefix("llave_") ?: ""), n(5))
