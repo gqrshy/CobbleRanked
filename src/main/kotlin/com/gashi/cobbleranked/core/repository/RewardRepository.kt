@@ -17,6 +17,12 @@ interface RewardRepository {
 
     suspend fun findPendingRewards(uuid: UUID): List<PendingReward>
     suspend fun addPendingReward(reward: PendingReward): Boolean
+
+    /**
+     * 2.1.11 · Like [addPendingReward] but an existing row keeps its commands too (insert-only for the content):
+     * a `pickOne` prize drawn by a concurrent distribution run is never overwritten by another draw.
+     */
+    suspend fun addPendingRewardKeepingCommands(reward: PendingReward): Boolean
     suspend fun markClaimed(rewardId: String): Boolean
 
     /**

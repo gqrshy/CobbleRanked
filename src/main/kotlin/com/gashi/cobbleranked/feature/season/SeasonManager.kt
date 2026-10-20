@@ -689,7 +689,7 @@ class SeasonManager(
                 val rank = index + 1
                 val formatRewards = ServiceLocator.config.rewards.seasonRewards[format.name] ?: return@forEachIndexed
                 val rewardData = formatRewards.find { it.appliesTo(rank) } ?: return@forEachIndexed
-                if (rewardData.commands.isEmpty()) return@forEachIndexed
+                if (!rewardData.hasRewards()) return@forEachIndexed
                 totalEligible++
                 val rewardId = "season_${format.name}_${rewardData.id}_${seasonName}_${stats.uuid}"
                 if (rewardRepo.wasDelivered(stats.uuid, rewardId)) {

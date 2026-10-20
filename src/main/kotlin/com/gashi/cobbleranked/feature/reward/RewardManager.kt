@@ -192,7 +192,7 @@ class RewardManager(
     suspend fun addSeasonReward(uuid: UUID, format: BattleFormat, rank: Int, seasonName: String) {
         val formatRewards = config.seasonRewards[format.name] ?: return
         val rewardData = formatRewards.find { it.appliesTo(rank) } ?: return
-        if (rewardData.commands.isEmpty()) return
+        if (!rewardData.hasRewards()) return
 
         val rewardId = "season_${format.name}_${rewardData.id}_${seasonName}_$uuid"
 
@@ -214,16 +214,24 @@ class RewardManager(
             return
         }
 
+        // 2.1.11 · `pickOne`: draw ONE entry now (uniform) and store it with the fixed commands, so the mailbox shows
+        // the exact prize and later re-runs of the distribution (deduped above) can never draw again.
+        val commands = rewardData.resolveCommands()
+        if (rewardData.pool().isNotEmpty()) {
+            CobbleRankedMod.logger.info("[Rewards] Season reward ${rewardData.id} for $uuid (format=$format, rank=$rank): drew 1 of ${rewardData.pool().size} → `${commands.last()}`")
+        }
+
         // DB-first delivery — same flow as rank rewards.
         val reward = PendingReward(
             id = rewardId,
             uuid = uuid,
             seasonName = seasonName,
             rewardType = "season",
-            commands = rewardData.commands,
+            commands = commands,
             claimed = false
         )
-        val queued = rewardRepo.addPendingReward(reward)
+        // 2.1.11 (Codex): a drawn prize is insert-only, so a concurrent distribution of the same bracket keeps the first draw
+        val queued = if (rewardData.pool().isNotEmpty()) rewardRepo.addPendingRewardKeepingCommands(reward) else rewardRepo.addPendingReward(reward)
         if (queued) {
             CobbleRankedMod.logger.info("[Rewards] Queued season reward for $uuid (format=$format, rank=$rank) in pending_rewards")
         } else {

@@ -65,6 +65,9 @@ data class RankRewardData(
  * @property customModelData Custom model data for display item
  * @property lore Description shown in GUI
  * @property commands Commands to execute when claimed ({player}, {rank} placeholders)
+ * @property pickOne 2.1.11 · optional list of alternative commands: exactly ONE is drawn uniformly at random when the
+ *   reward is queued at season end and stored with [commands] in pending_rewards (so the mailbox shows the exact prize
+ *   before claiming, and a re-run of the distribution never draws again). Empty = no draw.
  * @property mailSender Sender name shown in mailbox
  * @property mailTitle Mail title (supports {season}, {format}, {rank} placeholders)
  * @property mailMessage Mail message body (supports {season}, {format}, {rank} placeholders)
@@ -78,10 +81,23 @@ data class SeasonRankReward(
     val customModelData: Int = 0,
     val lore: List<String> = emptyList(),
     val commands: List<String>,
+    val pickOne: List<String> = emptyList(),
     val mailSender: String = "Season Rewards",
     val mailTitle: String = "Season {season} - Top #{rank} in {format}",
     val mailMessage: String = "Congratulations! You placed #{rank} on the {format} leaderboard for Season {season}!"
 ) {
+    /** Non-blank entries of [pickOne] (the draw pool). */
+    fun pool(): List<String> = pickOne.filter { it.isNotBlank() }
+
+    /** True when claiming this reward gives something: fixed commands or a draw from [pickOne]. */
+    fun hasRewards(): Boolean = commands.any { it.isNotBlank() } || pool().isNotEmpty()
+
+    /** The commands stored for one player: the fixed ones plus ONE uniformly drawn entry of [pickOne] (if any). */
+    fun resolveCommands(random: kotlin.random.Random = kotlin.random.Random.Default): List<String> {
+        val p = pool()
+        return if (p.isEmpty()) commands else commands + p[random.nextInt(p.size)]
+    }
+
     /**
      * Check if this reward applies to the given rank
      */
@@ -504,12 +520,21 @@ private fun defaultSeasonRewards(): Map<String, List<SeasonRankReward>> = mapOf(
                 "&7Top 5 Triples player!",
                 "",
                 "&eRewards:",
-                "&f• &aRandom Shiny Pokemon",
+                "&f• &a1 Shiny Pokemon of 7: Amoonguss, Hitmontop,",
+                "&a  Whimsicott, Gardevoir, Gyarados, Excadrill, Scizor",
                 "&f• &6$15,000 in-game currency"
             ),
             commands = listOf(
-                "pokegive {player} random shiny:true",
                 "eco give {player} 15000"
+            ),
+            pickOne = listOf(
+                "pokegiveother {player} amoonguss shiny",
+                "pokegiveother {player} hitmontop shiny",
+                "pokegiveother {player} whimsicott shiny",
+                "pokegiveother {player} gardevoir shiny",
+                "pokegiveother {player} gyarados shiny",
+                "pokegiveother {player} excadrill shiny",
+                "pokegiveother {player} scizor shiny"
             ),
             mailSender = "&bSeason Veteran",
             mailTitle = "&b{format} Veteran - Season {season}",
@@ -525,12 +550,21 @@ private fun defaultSeasonRewards(): Map<String, List<SeasonRankReward>> = mapOf(
                 "&7Top 10 Triples player!",
                 "",
                 "&eRewards:",
-                "&f• &aRandom Pokemon",
+                "&f• &a1 Pokemon of 7: Amoonguss, Hitmontop,",
+                "&a  Whimsicott, Gardevoir, Gyarados, Excadrill, Scizor",
                 "&f• &6$10,000 in-game currency"
             ),
             commands = listOf(
-                "pokegive {player} random",
                 "eco give {player} 10000"
+            ),
+            pickOne = listOf(
+                "pokegiveother {player} amoonguss",
+                "pokegiveother {player} hitmontop",
+                "pokegiveother {player} whimsicott",
+                "pokegiveother {player} gardevoir",
+                "pokegiveother {player} gyarados",
+                "pokegiveother {player} excadrill",
+                "pokegiveother {player} scizor"
             ),
             mailSender = "&9Season Expert",
             mailTitle = "&9{format} Expert - Season {season}",

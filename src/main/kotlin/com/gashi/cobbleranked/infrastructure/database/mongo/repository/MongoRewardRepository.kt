@@ -40,6 +40,22 @@ class MongoRewardRepository(private val database: MongoDatabase) : RewardReposit
         ).map { it.toPendingReward() }.toList()
     }
 
+    override suspend fun addPendingRewardKeepingCommands(reward: PendingReward): Boolean = withContext(Dispatchers.IO) {
+        val result = collection.updateOne(
+            Filters.eq("id", reward.id),
+            Updates.combine(
+                Updates.setOnInsert("uuid", reward.uuid.toString()),
+                Updates.setOnInsert("season_name", reward.seasonName),
+                Updates.setOnInsert("reward_type", reward.rewardType),
+                Updates.setOnInsert("commands", reward.commands),
+                Updates.setOnInsert("created_at", reward.createdAt),
+                Updates.setOnInsert("claimed", reward.claimed)
+            ),
+            UpdateOptions().upsert(true)
+        )
+        result.wasAcknowledged()
+    }
+
     override suspend fun addPendingReward(reward: PendingReward): Boolean = withContext(Dispatchers.IO) {
         // CRITICAL: `claimed` uses $setOnInsert so it is written ONLY when inserting a new doc.
         // On an existing doc (re-queue from a second distribution run / redistribute / carryover)

@@ -26,6 +26,25 @@ class SqlRewardRepository(private val db: SqlDatabase) : RewardRepository {
             uuid.toString()
         ) { it.toPendingReward() }
 
+    override suspend fun addPendingRewardKeepingCommands(reward: PendingReward): Boolean {
+        val sql = db.dialect.upsertPreserving(
+            "pending_rewards",
+            listOf("id", "uuid", "season_name", "reward_type", "commands", "claimed", "created_at"),
+            "id",
+            preserveOnConflict = setOf("claimed", "created_at", "commands")
+        )
+        return db.execute(
+            sql,
+            reward.id,
+            reward.uuid.toString(),
+            reward.seasonName,
+            reward.rewardType,
+            joinCommands(reward.commands),
+            reward.claimed,
+            reward.createdAt
+        ) > 0
+    }
+
     override suspend fun addPendingReward(reward: PendingReward): Boolean {
         // CRITICAL: preserve `claimed` on conflict. A plain upsert (INSERT OR REPLACE /
         // ON DUPLICATE KEY UPDATE claimed=VALUES(claimed)) would reset an already-claimed reward

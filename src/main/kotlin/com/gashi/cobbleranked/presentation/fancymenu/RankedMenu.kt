@@ -747,7 +747,7 @@ object RankedMenu {
                         np = paginas(lista.size, 6); pag = pedida.coerceIn(0, np - 1)
                         tarjetas = lista.withIndex().drop(pag * 6).take(6).map { (i, r) ->
                             Tarjeta(Fm.id(r.displayItem, "minecraft:nether_star"), Fm.texto(r.displayName, 400),
-                                listOf(Fm.limpio("#${r.rankRange}")) + partesDe(r.commands, r.lore), "falta", "Al cerrar la temporada", idx = i)
+                                listOf(Fm.limpio("#${r.rankRange}")) + partesDe(r.commands, r.lore, r.pool()), "falta", "Al cerrar la temporada", idx = i)
                         }
                     }
                     else -> {
@@ -801,11 +801,24 @@ object RankedMenu {
         }
     }
 
-    /** Rewards of a season/milestone entry from its commands (live truth); its hand-written lore only if none parse. */
-    private fun partesDe(cmds: List<String>, lore: List<String>): List<String> {
-        val p = PremioRk.de(cmds).map { it.corto() }
+    /** Rewards of a season/milestone entry from its commands (live truth); its hand-written lore only if none parse.
+     *  2.1.11: a season entry's `pickOne` pool goes first as «1 Pokémon variocolor de 7» (the sheet lists each one). */
+    private fun partesDe(cmds: List<String>, lore: List<String>, pool: List<String> = emptyList()): List<String> {
+        val p = listOfNotNull(resumenPool(pool)) + PremioRk.de(cmds).map { it.corto() }
         if (p.isNotEmpty()) return p
         return resumenLore(lore).split(" · ").filter { it.isNotBlank() }.ifEmpty { listOf("Sin premio") }
+    }
+
+    /** «1 Pokémon variocolor de 7» / «1 Pokémon de 7» / «1 premio de 7» for a `pickOne` pool; null when empty. */
+    private fun resumenPool(pool: List<String>): String? {
+        if (pool.isEmpty()) return null
+        val ps = PremioRk.de(pool)
+        val n = pool.size
+        return when {
+            ps.size == n && ps.all { it.poke } ->
+                if (ps.all { it.nbt.contains("\"shiny\"") }) "1 Pokémon variocolor de $n" else "1 Pokémon de $n"
+            else -> "1 premio de $n"
+        }
     }
 
     private class CasillaRk(val p: PremioRk, val tag: String, val tc: String)
@@ -852,8 +865,12 @@ object RankedMenu {
                         val r = cfg.getSeasonRewardsForFormat(f).getOrNull(idx)
                         if (r == null) { luego(player, n) { Fm(player).aviso(false, "Ese premio ya no existe.", "sc_ranked") }; return@launch }
                         nombre = Fm.texto(r.displayName, 200)
+                        // 2.1.11 · pickOne: every possible prize with «1 de N» (drawn uniformly when the season closes)
+                        val pool = r.pool()
+                        PremioRk.de(pool).forEach { todo += CasillaRk(it, "1 de ${pool.size}", "v") }
                         PremioRk.de(r.commands).forEach { todo += CasillaRk(it, "Incluido", "v") }
-                        pie = "Para el puesto #${r.rankRange} al cerrar la temporada"
+                        pie = if (pool.isEmpty()) "Para el puesto #${r.rankRange} al cerrar la temporada"
+                        else "Al cerrar la temporada te toca 1 de estos ${pool.size} al azar"
                     }
                     else -> {
                         val m = cfg.getMilestonesForFormat(f).getOrNull(idx)
