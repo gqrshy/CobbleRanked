@@ -21,16 +21,18 @@ internal data class PremioRk(
     val poke: Boolean = false,
     /** false = a command the menu does not know (shown with its own command word, never «Premio especial»). */
     val conocido: Boolean = true,
+    /** 2.1.12 · an SCCosmetics cosmetic: [nombre] is its own display name (no amount in front). */
+    val cosmetico: Boolean = false,
 ) {
     /** Short form for a card line: «50.000 ₽», «3 llaves Evento», «1 ruleta», «Victini». */
     fun corto(): String = when {
         dinero -> "${Fm.num(cantidad)} ₽"
-        cantidad == 1L && (poke || !conocido || nombre.startsWith("Título") || nombre.startsWith("Cosmético")) -> nombre
+        cantidad == 1L && (poke || cosmetico || !conocido || nombre.startsWith("Cosmético")) -> nombre
         else -> "${Fm.num(cantidad)} ${plural()}"
     }
 
     /** Full form for the hover of a sheet tile: «50.000 PokéDólares». */
-    fun largo(): String = if (dinero) "${Fm.num(cantidad)} PokéDólares" else corto()
+    fun largo(): String = if (dinero) "${Fm.num(cantidad)} PokéDólares" else if (cosmetico) "Cosmético: $nombre" else corto()
 
     private fun plural(): String {
         if (cantidad == 1L) return nombre
@@ -79,12 +81,28 @@ internal data class PremioRk(
                 }
                 cmd == "give" && t.size >= 3 -> give(limpio.split(Regex("\\s+"), limit = 3).getOrNull(2) ?: "")
                 cmd == "pokegive" || cmd == "pokegiveother" -> pokemon(t.drop(2))
-                cmd == "lp" && t.any { it.startsWith("sc.titulo.") } ->
-                    PremioRk("minecraft:name_tag", "", "Título " + nodo(t.first { it.startsWith("sc.titulo.") }.removePrefix("sc.titulo.")), 1)
+                // 2.1.12 · `cosmetics admin grant|grantOffline <player> <id>`: the cosmetic's real item and name, read
+                // from SCCosmetics' config on this server. (The sc.titulo branch is gone: no system shows titles.)
+                cmd == "cosmetics" && t.getOrNull(1) == "admin" && (t.getOrNull(2) == "grant" || t.getOrNull(2) == "grantoffline") ->
+                    cosmetico(t.getOrNull(4) ?: "")
                 cmd == "lp" && t.any { it.startsWith("sc.cosmetico.") } ->
                     PremioRk("minecraft:blaze_powder", "", "Cosmético " + nodo(t.first { it.startsWith("sc.cosmetico.") }.removePrefix("sc.cosmetico.")), 1)
                 else -> PremioRk("minecraft:paper", "", "Premio «$cmd»", 1, conocido = false)
             }
+        }
+
+        /** Test hook: the catalogue to read (null = the live server's config/SCCosmetics). */
+        @Volatile internal var catalogo: CosmeticoSc? = null
+
+        /** Blocking: loads the SCCosmetics catalogue snapshot if missing/stale. Call it in the menu's IO blocks, before
+         *  switching to the server thread, so [de] never waits on the disk there. */
+        fun precargar() { try { (catalogo ?: CosmeticoSc.vivo).asegurar() } catch (_: Throwable) {} }
+
+        private fun cosmetico(id: String): PremioRk {
+            val info = try { (catalogo ?: CosmeticoSc.vivo).info(id) } catch (_: Throwable) { null }
+            if (info == null) return PremioRk("minecraft:leather_helmet", "", "Cosmético " + id.replace('_', ' '), 1, cosmetico = true)
+            val key = Fm.id(info.item, "minecraft:heart_of_the_sea")
+            return PremioRk(key, info.cmd?.let { "[custom_model_data=$it]" } ?: "", info.nombre, 1, cosmetico = true)
         }
 
         private val CMD_DATA = Regex("(?:minecraft:)?custom_model_data\\s*=\\s*(\\d{1,9})")

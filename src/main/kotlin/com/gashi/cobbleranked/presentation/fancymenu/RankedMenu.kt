@@ -708,6 +708,7 @@ object RankedMenu {
         formatoElegido[player.uuid] = f
         val n = navegar(player.uuid)
         ServiceLocator.modScope.launch(Dispatchers.IO) {
+            PremioRk.precargar() // 2.1.12 · SCCosmetics names/items read here (IO), never on the server thread
             try {
                 val cfg = ServiceLocator.config.rewards
                 val season = temporadaActual()
@@ -833,6 +834,7 @@ object RankedMenu {
         val tipo = if (tipoPedido in listOf("rango", "temporada", "hitos")) tipoPedido else "rango"
         val n = navegar(player.uuid)
         ServiceLocator.modScope.launch(Dispatchers.IO) {
+            PremioRk.precargar() // 2.1.12 · SCCosmetics names/items read here (IO), never on the server thread
             try {
                 val cfg = ServiceLocator.config.rewards
                 val todo = mutableListOf<CasillaRk>()
@@ -1031,6 +1033,7 @@ object RankedMenu {
     /** Console dry run (nobody online needed): logs the rank cards of [nombre] as the screen would get them. */
     fun pruebaRangos(uuid: UUID, nombre: String) {
         ServiceLocator.modScope.launch(Dispatchers.IO) {
+            PremioRk.precargar() // 2.1.12 · SCCosmetics names/items read here (IO), never on the server thread
             val hechas = cobradas(uuid)
             CobbleRankedMod.logger.info("[RankedMenu prueba] $nombre: ya cobrados una vez = ${hechas ?: "no se pudo leer"}")
             for (t in RankTier.entries) {
@@ -1079,6 +1082,7 @@ object RankedMenu {
     private fun buzon(player: ServerPlayerEntity, pedida: Int, despues: ((Fm) -> Unit)? = null) {
         val n = navegar(player.uuid)
         ServiceLocator.modScope.launch(Dispatchers.IO) {
+            PremioRk.precargar() // 2.1.12 · SCCosmetics names/items read here (IO), never on the server thread
             val lista = try { cargarPendientes(player.uuid, temporadaActual()) } catch (e: Exception) {
                 CobbleRankedMod.logger.error("[RankedMenu] mailbox load failed: ${e.message}", e); null
             }
@@ -1165,6 +1169,7 @@ object RankedMenu {
         vales.computeIfPresent(player.uuid) { _, m -> m - vale } // one use
         if (!reclamando.add(player.uuid)) return
         ServiceLocator.modScope.launch(Dispatchers.IO) {
+            PremioRk.precargar() // 2.1.12 · SCCosmetics names/items read here (IO), never on the server thread
             var ok = false
             var titulo = ""
             val fallos = java.util.concurrent.atomic.AtomicInteger()
@@ -1197,6 +1202,7 @@ object RankedMenu {
         if (vale == null || valeTodo.remove(player.uuid, vale).not()) return buzon(player, 0)
         if (!reclamando.add(player.uuid)) return
         ServiceLocator.modScope.launch(Dispatchers.IO) {
+            PremioRk.precargar() // 2.1.12 · SCCosmetics names/items read here (IO), never on the server thread
             var hechos = 0
             var total = 0
             val fallos = java.util.concurrent.atomic.AtomicInteger()
