@@ -85,7 +85,11 @@ class RewardManager(
                 // placeholder-expansion exception would bubble out of the forEach and silently
                 // kill every remaining command in the reward.
                 try {
-                    val command = TextPlaceholderApiIntegration.expandPlaceholders(cmd, player)
+                    // 2.1.13 · rows queued before 20-10 may hold retired dead permissions: run their replacement
+                    val vigente = ComandosRetirados.sustituto(cmd)?.also {
+                        CobbleRankedMod.logger.info("[Rewards] Reward '$rewardId': retired command `${cmd.trim()}` → `$it` (${player.name.string}, $uuid)")
+                    } ?: cmd
+                    val command = TextPlaceholderApiIntegration.expandPlaceholders(vigente, player)
                         .trim()
                         .removePrefix("/")
                         .replace("{player}", safeName)

@@ -59,7 +59,8 @@ internal data class PremioRk(
         fun de(raw: String): PremioRk? = deCrudo(raw)?.let { it.copy(nombre = Fm.limpio(it.nombre)) }
 
         private fun deCrudo(raw: String): PremioRk? {
-            val limpio = raw.trim().removePrefix("/")
+            // 2.1.13 · a queued row with a retired command shows what claiming it really gives
+            val limpio = com.gashi.cobbleranked.feature.reward.ComandosRetirados.actual(raw).trim().removePrefix("/")
             val t = limpio.lowercase(Locale.ROOT).split(Regex("\\s+")).filter { it.isNotEmpty() }
             if (t.isEmpty()) return null
             val cmd = t[0].substringAfter(':')
