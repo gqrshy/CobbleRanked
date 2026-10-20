@@ -67,7 +67,7 @@ internal data class PremioRk(
                     PremioRk("cobblemon:relic_coin", "", "PokéDólares", n(t.size - 1), dinero = true)
                 cmd == "admineconomy" && t.getOrNull(2) == "token" -> PremioRk("minecraft:gold_nugget", "", "token", n(4))
                 cmd == "admineconomy" && t.getOrNull(2) == "scc" -> PremioRk(ICONO_SCC, NBT_SCC, "SCC", n(4))
-                cmd == "ruleta" && t.getOrNull(1) == "add" -> PremioRk("minecraft:nether_star", "", "ruleta", n(3))
+                cmd == "ruleta" && t.getOrNull(1) == "add" -> PremioRk("minecraft:paper", "[custom_model_data=91014]", "ruleta", n(3))
                 cmd == "crates" && t.getOrNull(1) == "key" ->
                     PremioRk("minecraft:tripwire_hook", GLINT, "llave " + llave(t.getOrNull(4)?.removePrefix("llave_") ?: ""), n(5))
                 cmd == "herreria" && t.getOrNull(1) == "givefragment" -> when (t.getOrNull(2)) {
