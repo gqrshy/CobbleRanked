@@ -907,6 +907,7 @@ object RankedMenu {
                         fm.set(c + "key", x.p.item); fm.set(c + "nbt", x.p.nbt.ifEmpty { "[]" }); fm.set(c + "poke", x.p.poke)
                         fm.set(c + "n1", a); fm.set(c + "n2", b.ifEmpty { "-" }); fm.set(c + "nom", x.p.largo())
                         fm.set(c + "tag", x.tag); fm.set(c + "tc", x.tc)
+                        fm.set(c + "meta", MetaPremio.de(x.p.item, x.p.nbt, x.p.largo()))
                     }
                     fm.set("sc_fi_vacio", todo.isEmpty())
                     fm.set("sc_fi_pie", Fm.corta(Fm.limpio(pie), 312))
