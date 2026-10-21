@@ -445,6 +445,18 @@ class SeasonManager(
     }
 
     /**
+     * Leaderboard used for every season-reward path (distribute, redistribute, verify): only players
+     * who meet the minimum matches / wins / different opponents of rewards.yaml, ranked among themselves.
+     */
+    private suspend fun eligibleTop(format: BattleFormat, seasonName: String, limit: Int): List<FormatStats> {
+        val r = ServiceLocator.config.rewards
+        return formatStatsRepo.findTopEligibleByFormat(
+            format, seasonName, limit,
+            r.seasonRewardMinMatches, r.seasonRewardMinWins, r.seasonRewardMinOpponents
+        )
+    }
+
+    /**
      * Distribute rewards without the "Season ended" notification.
      */
     private suspend fun distributeSeasonRewardsQuietly(seasonName: String) {
@@ -455,7 +467,7 @@ class SeasonManager(
         val rewardLimit = rewardRankLimit()
         for (format in BattleFormat.entries.filter { !it.isRandomBattle }) {
             try {
-                val topPlayers = formatStatsRepo.findTopByFormat(format, seasonName, rewardLimit)
+                val topPlayers = eligibleTop(format, seasonName, rewardLimit)
                 topPlayers.forEachIndexed { index, stats ->
                     val rank = index + 1
                     try {
@@ -606,18 +618,24 @@ class SeasonManager(
             }
 
             // 2. Distribute rewards synchronously (prevents data loss on server shutdown)
-            try {
+            val fallos = try {
                 distributeSeasonRewards(season.name)
             } catch (e: Exception) {
                 logger.error("Failed to distribute rewards for season ${season.name}", e)
+                1
             }
 
             // Settled: stop any later boot's reconciliation from recomputing this season's ranks
             // (which is how a rank drift across a bracket boundary handed out a second prize).
-            try {
-                seasonRepo.markRewardsDistributed(season.name)
-            } catch (e: Exception) {
-                logger.warn("Could not mark rewards_distributed for ${season.name}: ${e.message}")
+            // With failures it stays open so the next boot's reconciliation queues what is missing.
+            if (fallos == 0) {
+                try {
+                    seasonRepo.markRewardsDistributed(season.name)
+                } catch (e: Exception) {
+                    logger.warn("Could not mark rewards_distributed for ${season.name}: ${e.message}")
+                }
+            } else {
+                logger.warn("Season ${season.name} NOT marked as distributed ($fallos failed); the next boot reconciles it")
             }
 
             // 3. Broadcast to lobby servers via Redis (no-op when cross-server disabled)
@@ -652,7 +670,7 @@ class SeasonManager(
         val rewardLimit = rewardRankLimit()
         for (format in BattleFormat.entries.filter { !it.isRandomBattle }) {
             try {
-                val topPlayers = formatStatsRepo.findTopByFormat(format, seasonName, rewardLimit)
+                val topPlayers = eligibleTop(format, seasonName, rewardLimit)
                 topPlayers.forEachIndexed { index, stats ->
                     val rank = index + 1
                     try {
@@ -684,7 +702,7 @@ class SeasonManager(
         // Same reward-derived limit as distribution so `/season verify` counts the exact eligible set.
         val rewardLimit = rewardRankLimit()
         for (format in BattleFormat.entries.filter { !it.isRandomBattle }) {
-            val topPlayers = formatStatsRepo.findTopByFormat(format, seasonName, rewardLimit)
+            val topPlayers = eligibleTop(format, seasonName, rewardLimit)
             topPlayers.forEachIndexed { index, stats ->
                 val rank = index + 1
                 val formatRewards = ServiceLocator.config.rewards.seasonRewards[format.name] ?: return@forEachIndexed
@@ -739,6 +757,11 @@ class SeasonManager(
                 logger.warn("[Reconcile] Season '${lastEnded.name}': $missing reward row(s) missing after restart (eligible=$eligible, queued=$queued, claimed=$claimed) — auto-redistributing")
                 val (success, fail) = redistributeSeasonRewards(lastEnded.name)
                 logger.info("[Reconcile] Season '${lastEnded.name}': re-queued $success, $fail failed")
+                if (fail > 0) {
+                    // not settled: the next boot must try again instead of abandoning the missing rewards
+                    logger.warn("[Reconcile] Season '${lastEnded.name}' NOT marked as distributed ($fail failed); will retry on next boot")
+                    return
+                }
             } else {
                 logger.info("[Reconcile] Season '${lastEnded.name}' reward delivery is complete (eligible=$eligible, queued=$queued, claimed=$claimed)")
             }
@@ -749,15 +772,16 @@ class SeasonManager(
         }
     }
 
-    private suspend fun distributeSeasonRewards(seasonName: String) {
-        if (rewardManager == null) return
+    /** @return how many rewards or formats failed (0 = everything queued). */
+    private suspend fun distributeSeasonRewards(seasonName: String): Int {
+        if (rewardManager == null) return 0
 
         var successCount = 0
         var failCount = 0
         val rewardLimit = rewardRankLimit()
         for (format in BattleFormat.entries.filter { !it.isRandomBattle }) {
             try {
-                val topPlayers = formatStatsRepo.findTopByFormat(format, seasonName, rewardLimit)
+                val topPlayers = eligibleTop(format, seasonName, rewardLimit)
                 topPlayers.forEachIndexed { index, stats ->
                     val rank = index + 1
                     try {
@@ -778,6 +802,7 @@ class SeasonManager(
         } else {
             logger.info("Distributed season rewards for season $seasonName ($successCount success, 0 failed)")
         }
+        return failCount
     }
 
     private fun notifyOnlinePlayersSeasonEnd() {

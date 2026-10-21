@@ -41,6 +41,25 @@ class SqlFormatStatsRepository(private val db: SqlDatabase) : FormatStatsReposit
             format.name, seasonName, limit
         ) { it.toFormatStats() }
 
+    override suspend fun findTopEligibleByFormat(
+        format: BattleFormat,
+        seasonName: String,
+        limit: Int,
+        minMatches: Int,
+        minWins: Int,
+        minOpponents: Int
+    ): List<FormatStats> =
+        db.queryList(
+            // Distinct opponents come from battle_records (one row per player per ranked match).
+            "SELECT f.* FROM format_stats f WHERE f.format = ? AND f.season_name = ? AND f.matches > 0 " +
+                "AND f.matches >= ? AND f.wins >= ? " +
+                "AND (SELECT COUNT(DISTINCT b.opponent_uuid) FROM battle_records b WHERE b.player_uuid = f.uuid " +
+                "AND b.format = f.format AND b.season_name = f.season_name AND b.opponent_uuid <> '' " +
+                "AND b.opponent_uuid <> f.uuid) >= ? " +
+                "ORDER BY f.elo DESC, f.uuid ASC LIMIT ?",
+            format.name, seasonName, minMatches, minWins, minOpponents, limit
+        ) { it.toFormatStats() }
+
     override suspend fun getRank(uuid: UUID, format: BattleFormat, seasonName: String): Int {
         // Not ranked without a match this season (same rule as findTopByFormat).
         val own = find(uuid, format, seasonName)?.takeIf { it.matches > 0 } ?: return 0

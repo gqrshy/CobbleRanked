@@ -9,6 +9,24 @@ interface FormatStatsRepository {
     suspend fun save(stats: FormatStats)
     suspend fun findAllByPlayer(uuid: UUID, seasonName: String): List<FormatStats>
     suspend fun findTopByFormat(format: BattleFormat, seasonName: String, limit: Int): List<FormatStats>
+
+    /**
+     * Season-reward leaderboard: like [findTopByFormat] but only players who played at least
+     * [minMatches] matches, won [minWins] and faced [minOpponents] different opponents in this format
+     * and season (Felix 20-10). Ranks are counted among the eligible players only.
+     * The default (non-SQL backends) cannot count opponents and only checks matches and wins.
+     */
+    suspend fun findTopEligibleByFormat(
+        format: BattleFormat,
+        seasonName: String,
+        limit: Int,
+        minMatches: Int,
+        minWins: Int,
+        minOpponents: Int
+    ): List<FormatStats> =
+        findTopByFormat(format, seasonName, Int.MAX_VALUE)
+            .filter { it.matches >= minMatches && it.wins >= minWins }
+            .take(limit)
     suspend fun getRank(uuid: UUID, format: BattleFormat, seasonName: String): Int
     suspend fun findAllBySeason(seasonName: String): List<FormatStats>
 

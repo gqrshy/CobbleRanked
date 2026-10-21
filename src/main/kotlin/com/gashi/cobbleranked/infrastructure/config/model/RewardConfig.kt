@@ -17,7 +17,15 @@ data class RewardConfig(
      * rewards (milestones are tracked separately), so the safe default is to never delete
      * them — a top finisher who is away for a month must not lose their prize.
      */
-    val rewardExpiryDays: Int = 0
+    val rewardExpiryDays: Int = 0,
+    /**
+     * Season-end rewards only go to players who, in that format and season, played at least this many
+     * matches, won this many and faced this many different opponents (Felix 20-10: a format with few
+     * players paid top-25 prizes for 1-3 matches, or for none). Ranks are counted among them.
+     */
+    val seasonRewardMinMatches: Int = 20,
+    val seasonRewardMinWins: Int = 10,
+    val seasonRewardMinOpponents: Int = 5
 ) {
     /**
      * Get season rank rewards for a specific format
