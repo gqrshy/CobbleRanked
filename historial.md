@@ -1,6 +1,22 @@
 # historial · CobbleRanked
 
 ## Estado actual
+- **08-11 22:32 UTC:** nuevas normas de rankeds (preset `default.yml`) activas en Kanto, Kalos y Pruebas (md5
+  `5aa7affc…`). Ver entrada del 08-11.
+
+## 2026-11-08 · nuevas normas de rankeds (singles y dobles), solo config
+- **Pedido (Felix):** megas prohibidas = solo su lista (singles 14, dobles 12); singles: Deoxys solo Normal y Ataque,
+  Landorus solo Avatar, se permiten Sheer Force, Battle Bond, Walking Wake e Iron Bundle; dobles: se permiten Moody,
+  Battle Bond, Mewtwo, Kyurem, Zamazenta y Ursaluna Luna Sangrienta. Felix aclaró: Lucarionita Z prohibida en singles,
+  «Mewtwoita Z» de dobles = Mewtwoita X.
+- **Cambio:** `config/cobbleranked/season_presets/default.yml` (Kanto = Kalos, Pruebas igualado). En dobles la
+  etiqueta `restricted` se quitó y los restringidos que siguen prohibidos van por nombre (Calyrex, Cosmog, Cosmoem,
+  Dialga, Eternatus, Giratina, Groudon, Ho-Oh, Koraidon, Kyogre, Lugia, Lunala, Miraidon, Necrozma, Palkia, Rayquaza,
+  Reshiram, Solgaleo, Terapagos, Xerneas, Yveltal, Zacian, Zekrom, Zygarde, Kyurem-White/Black, Zamazenta-crowned).
+  `restrictedCount: 2` sigue: máximo 2 de Mewtwo/Kyurem/Zamazenta por equipo. Etiqueta `zamegasnuevas` se dejó
+  (hoy no la lleva ninguna especie). Copias `default.yml.bak-normas-20261108-*`. Aplicado con `rankedadmin reload`.
+- **Verificado:** reload limpio en los tres (`Loaded preset: default`, sin errores). Prueba con equipo real en el
+  juego pendiente.
 - **17-10 02:10 UTC:** Kanto y Kalos corren **2.1.3** (salida de los menús). **2.1.5** (caramelos de combate,
   órdenes de premio que fallaban en silencio, resultado entre servidores) corre en Pruebas y está **armada en Kanto y Kalos** para las 07:30 del
   17-10 (`_pendiente-reinicio/plan-ranked215-*.txt`).
