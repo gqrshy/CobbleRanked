@@ -17,6 +17,13 @@
   (hoy no la lleva ninguna especie). Copias `default.yml.bak-normas-20261108-*`. Aplicado con `rankedadmin reload`.
 - **Verificado:** reload limpio en los tres (`Loaded preset: default`, sin errores). Prueba con equipo real en el
   juego pendiente.
+- **Corrección 23:43 UTC (md5 `f7a5bb11…`):** Felix vio Landorus Tótem rechazado. Causa: una entrada con guion
+  (`Especie-Forma`) también compara las ASPECTS del Pokémon con `contains`, y Cobblemon guarda la marca de forma por
+  defecto en todas las formas (Landorus Tótem lleva `mirror_forme=incarnate`; todo Deoxys `meteorite_forme=normal`).
+  ⛔ Regla: para prohibir una forma concreta escribe la entrada SIN guion (`LandorusNormal`, `DeoxysAttack`,
+  `KyuremWhite`, `ZamazentaCrowned`): así solo compara especie+nombre de forma. Simulación de la lógica de
+  `isSpeciesBlacklisted` (`E:/tmp/ranked-normas/prueba.mjs`): versión anterior 5 fallos, nueva 0 de 17.
+  Pendiente: en la lista del menú esas entradas salen como barrera con el texto crudo (`especie()` no las resuelve).
 - **17-10 02:10 UTC:** Kanto y Kalos corren **2.1.3** (salida de los menús). **2.1.5** (caramelos de combate,
   órdenes de premio que fallaban en silencio, resultado entre servidores) corre en Pruebas y está **armada en Kanto y Kalos** para las 07:30 del
   17-10 (`_pendiente-reinicio/plan-ranked215-*.txt`).
