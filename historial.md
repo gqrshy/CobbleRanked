@@ -1,6 +1,22 @@
 # historial · CobbleRanked
 
 ## Estado actual
+- **09-11 00:08 UTC:** **2.1.16** (lista de prohibidos con forma) corre en Pruebas Hetzner (md5 `a2a6456d…`) y en el
+  servidor local; **armada en Kanto y Kalos** para el reinicio del 09-11 07:30/07:40 UTC
+  (`_pendiente-reinicio/plan-ranked2116-<servidor>.txt`, `arma-ranked2116-*.out` = ARMADO; tras el reinicio
+  `aplica.out` debe decir OK). Kanto y Kalos siguen en 2.1.15 hasta entonces.
+
+## 2026-11-09 · 2.1.16 · la lista «Pokémon prohibidos» del menú muestra la forma
+- **Pedido (Felix):** tras pasar a entradas de forma (`LandorusNormal`, `DeoxysAttack`…), el menú las enseñaba como
+  barrera con texto crudo, y juntaba dos formas de una especie en una sola tarjeta.
+- **Cambio:** `RankedMenu.especieYForma` resuelve especie (prefijo normalizado más largo) y forma (nombre, aspect de
+  la forma, prefijo, o palabra de forma base → standardForm). La tarjeta lleva el modelo de esa forma y como estado
+  «Forma <nombre en español>» (`FORMAS_ES`: Avatar, Ataque, Escudo Supremo, Jinete Espectral…). Validación sin tocar.
+- **Revisión Codex (high):** 1 hallazgo (Necrozma `dusk-fusion` no casaba con `Dusk-Mane`), arreglado con el match por
+  aspects de la forma. Build + tests en verde. Simulación con las especies reales: las 16 entradas con forma resuelven
+  bien. Pruebas Hetzner arrancó limpio con 2.1.16.
+- **Pendiente:** captura del menú con el cliente de pruebas (estaba ocupado por otra sesión); Kanto/Kalos tras el
+  reinicio: `mc-logs.sh kanto grep cobbleranked`.
 - **08-11 22:32 UTC:** nuevas normas de rankeds (preset `default.yml`) activas en Kanto, Kalos y Pruebas (md5
   `5aa7affc…`). Ver entrada del 08-11.
 

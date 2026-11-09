@@ -1244,6 +1244,49 @@ object RankedMenu {
     /** Config move/ability name → the id part of its Cobblemon translation key (letters and digits only). */
     private fun idLimpio(s: String) = s.lowercase(Locale.ROOT).filter { it in 'a'..'z' || it in '0'..'9' }
 
+    /**
+     * Resolves a blacklist entry to its species and, when the entry names one, its form.
+     * "Deoxys" → (Deoxys, null); "DeoxysAttack", "Deoxys-Attack", "Zamazenta-crowned" → (species, that form).
+     * Entries whose form is not a known form name keep the raw form text, so the card still says which form.
+     */
+    private class EntradaPoke(val sp: Species, val forma: com.cobblemon.mod.common.pokemon.FormData?, val resto: String)
+
+    private fun especieYForma(entrada: String): EntradaPoke? {
+        especie(entrada)?.let { return EntradaPoke(it, null, "") }
+        val clave = entrada.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "")
+        val todas = try { PokemonSpecies.species } catch (_: Throwable) { return null }
+        val sp = todas.filter { s -> clave.startsWith(s.name.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "")) }
+            .maxByOrNull { it.name.length } ?: return null
+        val resto = clave.removePrefix(sp.name.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), ""))
+        if (resto.isEmpty()) return EntradaPoke(sp, null, "")
+        val forma = sp.forms.firstOrNull { it.name.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "") == resto }
+            ?: sp.forms.firstOrNull { f -> f.aspects.any { it.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "") == resto } }
+            ?: sp.forms.firstOrNull { resto.startsWith(it.name.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "")) }
+            ?: if (resto in FORMAS_BASE) sp.standardForm else null
+        return EntradaPoke(sp, forma, if (forma == null) resto else "")
+    }
+
+    private val FORMAS_BASE = setOf("normal", "standard", "default", "base", "incarnate", "altered", "ordinary", "land", "avaricious", "hero")
+
+    /** Spanish name of a form, per species when the official name differs (Landorus Normal = Avatar). */
+    private fun nombreForma(sp: Species, forma: String): String {
+        val s = sp.name.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "")
+        val f = forma.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]"), "")
+        FORMAS_ES["$s/$f"]?.let { return it }
+        FORMAS_ES["*/$f"]?.let { return it }
+        return forma.replace('-', ' ').replaceFirstChar { it.uppercase() }
+    }
+
+    private val FORMAS_ES = mapOf(
+        "landorus/normal" to "Avatar", "tornadus/normal" to "Avatar", "thundurus/normal" to "Avatar", "enamorus/normal" to "Avatar",
+        "*/therian" to "Tótem", "*/attack" to "Ataque", "*/defense" to "Defensa", "*/speed" to "Velocidad",
+        "*/white" to "Blanco", "*/black" to "Negro", "zacian/crowned" to "Espada Suprema", "zamazenta/crowned" to "Escudo Supremo",
+        "*/ice" to "Jinete Glacial", "*/shadow" to "Jinete Espectral", "*/duskmane" to "Melena Crepuscular", "*/duskfusion" to "Melena Crepuscular",
+        "*/dawnfusion" to "Alas del Alba", "*/icerider" to "Jinete Glacial", "*/shadowrider" to "Jinete Espectral",
+        "*/dawnwings" to "Alas del Alba", "*/ultra" to "Ultra", "*/origin" to "Origen", "*/bloodmoon" to "Luna Carmesí",
+        "*/normal" to "Normal", "*/primal" to "Primigenia", "*/eternamax" to "Dinamax Infinito",
+    )
+
     private fun etiqueta(l: String) = ETIQUETAS[l.lowercase(Locale.ROOT)] ?: l.replace('_', ' ').replaceFirstChar { it.uppercase() }
 
     private fun objeto(id: String, estado: String = "Prohibido"): Prohibido {
@@ -1273,11 +1316,18 @@ object RankedMenu {
                     PokemonSpecies.species.filter { s -> s.labels.any { sl -> bl.labels.any { it.equals(sl, true) } } }.forEach { nombres.add(it.name) }
                 } catch (_: Throwable) {}
                 ServiceLocator.seasonManager?.currentPreset?.getFormat(f)?.restrictedPokemon?.let { nombres.addAll(it) }
-                nombres.map { it to especie(it) }.distinctBy { it.second?.resourceIdentifier?.toString() ?: it.first.lowercase() }
-                    .sortedBy { it.second?.nationalPokedexNumber ?: 9999 }
-                    .forEach { (nombre, sp) ->
-                        lista += if (sp != null) Prohibido("poke", "", modelo(sp), claveEspecie(sp), "", "Prohibido")
-                        else Prohibido("item", "minecraft:barrier", "", null, Fm.texto(nombre, 96), "Prohibido")
+                nombres.map { it to especieYForma(it) }
+                    .distinctBy { (nombre, ef) -> ef?.let { "${it.sp.resourceIdentifier}/${it.forma?.name ?: it.resto}" } ?: nombre.lowercase() }
+                    .sortedBy { it.second?.sp?.nationalPokedexNumber ?: 9999 }
+                    .forEach { (nombre, ef) ->
+                        lista += when {
+                            ef == null -> Prohibido("item", "minecraft:barrier", "", null, Fm.texto(nombre, 96), "Prohibido")
+                            ef.forma != null -> Prohibido("poke", "", modelo(ef.sp, ef.forma.aspects), claveEspecie(ef.sp), "",
+                                Fm.texto("Forma ${nombreForma(ef.sp, ef.forma.name)}", 110))
+                            ef.resto.isNotEmpty() -> Prohibido("poke", "", modelo(ef.sp), claveEspecie(ef.sp), "",
+                                Fm.texto("Forma ${nombreForma(ef.sp, ef.resto)}", 110))
+                            else -> Prohibido("poke", "", modelo(ef.sp), claveEspecie(ef.sp), "", "Prohibido")
+                        }
                     }
             }
             "movimientos" -> {
