@@ -1,10 +1,25 @@
 # historial · CobbleRanked
 
 ## Estado actual
+- **11-11 01:12 UTC:** **2.1.18** (el vigilante ya no juega el turno de los jugadores) en Pruebas y local; **armada en
+  Kanto y Kalos** con SCShowdownNode 1.0.17 para el reinicio del 11-11 07:30/07:40 UTC (`plan-cambio1011-*`).
 - **09-11 00:08 UTC:** **2.1.16** (lista de prohibidos con forma) corre en Pruebas Hetzner (md5 `a2a6456d…`) y en el
   servidor local; **armada en Kanto y Kalos** para el reinicio del 09-11 07:30/07:40 UTC
   (`_pendiente-reinicio/plan-ranked2116-<servidor>.txt`, `arma-ranked2116-*.out` = ARMADO; tras el reinicio
   `aplica.out` debe decir OK). Kanto y Kalos siguen en 2.1.15 hasta entonces.
+
+## 2026-11-11 · 2.1.18 · tras un cambio el combate se cuelga y luego elige solo
+- **Pedido (Felix):** jugadores de rankeds: tras un cambio manual tarda mucho y al volver elige automático.
+- **Causa:** el cuelgue es del motor (ver SCShowdownNode 1.0.17). Lo de «elige solo» era nuestro: a los 15 s el
+  vigilante reabría la puerta y además escribía una elección por cada jugador desde `lastRequests`, aunque los dos
+  tenían una petición sin entregar (`request=set, mustChoose=false`). El 10-11 00:05 UTC esa elección vieja fue un
+  cambio a un Pokémon debilitado («Can't switch: You can't switch to a fainted Pokémon»).
+- **Arreglo (`TurnTimerService.checkForStall`, `SwitchSafety.kt`):** en una puerta de animación el primer empujón solo
+  la reabre; nunca se elige por un jugador que aún tiene petición; si SCShowdownNode dice que el cambio quedó a medias
+  (`unsafeToReopen`, por reflexión, opcional) no se reabre y se cierra sin ELO.
+- **Verificado:** 28 tests JUnit; Pruebas y local arrancan con 2.1.18; Codex r3 «Sin hallazgos».
+- **Pendiente:** tras el reinicio, `aplica-<región>.log` OK y `mc-logs.sh kanto grep "Watchdog] STALL"` (debería
+  bajar a casi cero; los que queden deben decir «sin elegir por nadie» o cerrar sin ELO).
 
 ## 2026-11-09 · 2.1.16 · la lista «Pokémon prohibidos» del menú muestra la forma
 - **Pedido (Felix):** tras pasar a entradas de forma (`LandorusNormal`, `DeoxysAttack`…), el menú las enseñaba como
