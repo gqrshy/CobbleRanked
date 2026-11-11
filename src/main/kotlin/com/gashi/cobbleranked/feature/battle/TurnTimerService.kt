@@ -587,15 +587,30 @@ object TurnTimerService {
             // deliberately do NOT do: the previous attempt cleared `dispatches`, which cannot help
             // (tick never reaches the poll) and is destructive, since the queue holds the pending
             // |request| instruction the battle still needs.
+            val gateWasParked = battle.dispatchResult is com.cobblemon.mod.common.battles.dispatch.UntilDispatch
             try {
                 battle.dispatchResult = com.cobblemon.mod.common.battles.dispatch.GO
                 logger.error("[Watchdog] STALL: gate dispatchResult repuesto a GO en battle $battleId")
             } catch (e: Exception) {
                 logger.error("[Watchdog] STALL: no se pudo reponer el gate: ${e.message}")
             }
+            // 2.1.17 · Players reported "after a switch it hangs, and when it comes back it picks for
+            // me and won't let me choose". Measured 10-11 on Kanto: the gate was parked on a switch
+            // animation with BOTH actors still holding an undelivered request (request=set,
+            // mustChoose=false). Reopening the gate is enough — the queued request reaches the
+            // player on the next tick — but the loop below then wrote a choice for each of them from
+            // [lastRequests], i.e. the server played their turn (and once a stale switch to an
+            // already fainted Pokémon). So: after reopening a parked gate, wait one more round
+            // before writing anything, and never write for an actor whose request Cobblemon still
+            // holds: that request is the player's to answer, with his normal turn timer.
+            if (gateWasParked && nudge == 1) {
+                logger.warn("[Watchdog] STALL en battle $battleId: gate de animacion reabierto, sin elegir por nadie")
+                return
+            }
             // Never a bare `default` towards a side whose last request was a switch: that is the
             // input that crashes Showdown in the first place (see [SafeAutoChoice]).
             for (actor in battle.actors) {
+                if (actor.request != null) continue
                 try {
                     val line = SafeAutoChoice.rawLine(actor.showdownId, lastRequests["$battleId:${actor.uuid}"])
                     if (line != null) battle.writeShowdownAction(line)
