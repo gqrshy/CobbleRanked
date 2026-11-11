@@ -561,7 +561,20 @@ object TurnTimerService {
         val nudge = (stallNudges[battleId] ?: 0) + 1
         stallNudges[battleId] = nudge
 
-        if (nudge <= STALL_MAX_NUDGES) {
+        // 2.1.18 · SCShowdownNode (1.0.17+) bounds a stuck switch animation by itself, but deliberately keeps the gate
+        // closed when Cobblemon's swap never finished (it threw half-way, or the recall never ended): reopening it
+        // would continue with server, client and Showdown disagreeing on the active Pokémon. Respect that and go
+        // straight to the no-rating close below instead of nudging.
+        val engineUnsafe = battle.dispatchResult is com.cobblemon.mod.common.battles.dispatch.UntilDispatch &&
+            SwitchSafety.unsafeToReopen(battleId)
+        if (engineUnsafe) {
+            logger.error(
+                "[Watchdog] STALL en battle $battleId (match $matchId): el cambio quedo a medias en el motor " +
+                    "(SCShowdownNode); no se reabre. Estado: ${describeBattle(battle)}"
+            )
+        }
+
+        if (nudge <= STALL_MAX_NUDGES && !engineUnsafe) {
             logger.error(
                 "[Watchdog] STALL detected in battle $battleId (match $matchId): no progress for " +
                     "${STALL_GRACE_MS / 1000}s and no actor owes a choice — both players are stuck and " +
@@ -594,7 +607,7 @@ object TurnTimerService {
             } catch (e: Exception) {
                 logger.error("[Watchdog] STALL: no se pudo reponer el gate: ${e.message}")
             }
-            // 2.1.17 · Players reported "after a switch it hangs, and when it comes back it picks for
+            // 2.1.18 · Players reported "after a switch it hangs, and when it comes back it picks for
             // me and won't let me choose". Measured 10-11 on Kanto: the gate was parked on a switch
             // animation with BOTH actors still holding an undelivered request (request=set,
             // mustChoose=false). Reopening the gate is enough — the queued request reaches the
