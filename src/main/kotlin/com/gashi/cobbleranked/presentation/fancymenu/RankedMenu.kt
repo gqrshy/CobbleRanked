@@ -145,6 +145,8 @@ object RankedMenu {
             Fm(player).aviso(false, "No tienes permiso para usar el modo competitivo.", "sc_ranked")
             return
         }
+        // 2.2.0 · leaving the v3 shop for another screen: a v3 list still being read must not open over it
+        if (sub != "cosmeticos" && sub != "t3") RankedExtra.deja(player.uuid)
         // Screens that read the database: at most one request every 300 ms per player.
         if (sub in listOf("", "inicio", "top", "historial", "premios", "buzon", "ver")) {
             val ahora = System.currentTimeMillis()

@@ -216,10 +216,10 @@ object RankedExtra {
     /** [v3]: asked from the v3 list (`t3 equipar`): the same change, then the v3 list instead of today's. */
     private fun equipar(p: ServerPlayerEntity, id: String?, v3: Boolean = false) {
         val e = efecto(id) ?: return sale(p, v3, null)
+        val publica = alVolver(p, v3)
         ServiceLocator.modScope.launch(Dispatchers.IO) {
             val ok = cerrojo(p.uuid).withLock { try { CosmeticService.equip(p.uuid, e) } catch (_: Exception) { false } } // checks ownership itself
-            ServiceLocator.server?.execute {
-                if (p.isRemoved) return@execute
+            publica {
                 if (!v3) categoria[p.uuid] = e.trigger
                 sale(p, v3, if (ok) null else false to "No tienes ese efecto.")
             }
@@ -228,10 +228,31 @@ object RankedExtra {
 
     private fun quitar(p: ServerPlayerEntity, t: CosmeticTrigger?, v3: Boolean = false) {
         val tr = t ?: categoria[p.uuid] ?: CosmeticTrigger.KO
+        val publica = alVolver(p, v3)
         ServiceLocator.modScope.launch(Dispatchers.IO) {
             cerrojo(p.uuid).withLock { try { CosmeticService.unequip(p.uuid, tr) } catch (_: Exception) { } }
-            ServiceLocator.server?.execute { if (!p.isRemoved) sale(p, v3, null) }
+            publica { sale(p, v3, null) }
         }
+    }
+
+    /**
+     * How the answer of an equip/unequip is published on the server thread. v3 (`t3 equipar|quitar`): only if the
+     * player made no newer navigation step meanwhile (Codex r1 #2: `t3 comprar` right after `t3 equipar` must not get
+     * the list opened over its sc_revisa). Today's path: exactly as before 2.2.0.
+     */
+    private fun alVolver(p: ServerPlayerEntity, v3: Boolean): (() -> Unit) -> Unit {
+        if (!v3) return { f -> ServiceLocator.server?.execute { if (!p.isRemoved) f() } }
+        val n = navegar(p.uuid)
+        return { f -> luego(p, n, f) }
+    }
+
+    /**
+     * The player left the shop for another screen of /ranked menu: a list of the shop still being read off the server
+     * thread must not open over it (Codex r1 #3). Only while the player's way into the shop was the v3 list: today's
+     * path stays exactly as before 2.2.0.
+     */
+    fun deja(u: UUID) {
+        if (vistas3.containsKey(u)) navegar(u)
     }
 
     /**
@@ -240,6 +261,9 @@ object RankedExtra {
      * which list the result goes back to.
      */
     private fun cotiza(p: ServerPlayerEntity, id: String?, v3: Boolean): Cotizacion {
+        // a quote is a newer navigation step on both paths: a list still being read (today's or v3) must not open
+        // over the dialog that follows (Codex r1 #3); every output of the quote navigates again on its own
+        navegar(p.uuid)
         val e = efecto(id) ?: return Cotizacion(null, null, null, -1)
         if (!e.purchasable || !SccBridge.available || !ServiceLocator.config.cosmetics.enabled) {
             return Cotizacion(e, "La tienda de efectos no está disponible ahora mismo.", null, -1)
