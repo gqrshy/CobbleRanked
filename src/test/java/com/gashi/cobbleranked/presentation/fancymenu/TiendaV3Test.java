@@ -255,4 +255,17 @@ class TiendaV3Test {
         assertFalse(TiendaV3.avisaSinPermiso(List.of()));
         assertEquals(List.of("No puedes usar esta tienda.", "No se te ha cobrado nada."), TiendaV3.SIN_PERMISO);
     }
+
+    @Test
+    void elAvisoDeUnPagoSoloCedeAntePasosDeRanked() {
+        // Codex r5: another plugin's silent command came in while the payment's notice was read: it still goes out
+        assertTrue(TiendaV3.publica(true, false, true));
+        assertTrue(TiendaV3.publica(true, true, true));
+        // a newer screen of Ranked itself (list, quote, notice) wins over the old notice
+        assertFalse(TiendaV3.publica(true, false, false));
+        // lists keep yielding to any command (Codex r2 #4)
+        assertFalse(TiendaV3.publica(false, false, true));
+        assertTrue(TiendaV3.publica(false, true, true));
+        assertFalse(TiendaV3.publica(false, false, false));
+    }
 }

@@ -64,6 +64,11 @@ object RankedExtra {
     private val reclamando = ConcurrentHashMap.newKeySet<UUID>()
     private val vistaMision = ConcurrentHashMap<UUID, Pair<String, Int>>()
     private val nav = ConcurrentHashMap<UUID, AtomicLong>()
+    /**
+     * Codex r5: the steps Ranked takes itself (every [navegar]), apart from [nav], which other commands also move
+     * ([adelanta]). The answer to a payment yields only to these: a newer screen of this shop (list, quote, notice).
+     */
+    private val propios = ConcurrentHashMap<UUID, AtomicLong>()
     /** Per player: purchase, equip and unequip never interleave (Codex review: two effects of one trigger equipped). */
     private val cerrojos = ConcurrentHashMap<UUID, Mutex>()
     private fun cerrojo(u: UUID) = cerrojos.computeIfAbsent(u) { Mutex() }
@@ -71,10 +76,16 @@ object RankedExtra {
     fun olvidar(u: UUID) {
         vales.remove(u); gastado.remove(u); categoria.remove(u); paginaCos.remove(u); valesMision.remove(u)
         vistas3.remove(u); gastados.olvida(u)
-        vistaMision.remove(u); nav.remove(u); cerrojos.remove(u)
+        vistaMision.remove(u); nav.remove(u); propios.remove(u); cerrojos.remove(u)
     }
 
-    private fun navegar(u: UUID): Long = nav.computeIfAbsent(u) { AtomicLong() }.incrementAndGet()
+    private fun navegar(u: UUID): Long {
+        propios.computeIfAbsent(u) { AtomicLong() }.incrementAndGet()
+        return nav.computeIfAbsent(u) { AtomicLong() }.incrementAndGet()
+    }
+
+    /** The current step of Ranked's own ([propios]), read right after [navegar]. */
+    private fun propio(u: UUID): Long = propios[u]?.get() ?: 0L
 
     /**
      * 2.2.0 · Codex r2 #4: the player sent a command, any command of any plugin or mod (CommandExecutionMixin, on the
@@ -96,8 +107,18 @@ object RankedExtra {
     /** The current step, without moving it: a publication of today's path that must only yield to newer steps. */
     private fun paso(u: UUID): Long = nav.computeIfAbsent(u) { AtomicLong() }.get()
 
-    private fun luego(p: ServerPlayerEntity, n: Long, f: () -> Unit) {
-        ServiceLocator.server?.execute { if (!p.isRemoved && nav[p.uuid]?.get() == n) f() }
+    private fun luego(p: ServerPlayerEntity, n: Long, f: () -> Unit) = luego(p, n, false, 0L, f)
+
+    /**
+     * Publishes on the server thread unless a newer step took over (TiendaV3.publica). [pago]: this publication
+     * carries the notice that answers a payment (Codex r5): it waits on «Comprando…» in sc_revisa, so a command of
+     * another plugin or mod that ended in silence (it moved [nav]) must not drop it; only a newer step of Ranked's
+     * own does ([m], read from [propios]). Lists and other publications keep yielding to any command (Codex r2 #4).
+     */
+    private fun luego(p: ServerPlayerEntity, n: Long, pago: Boolean, m: Long, f: () -> Unit) {
+        ServiceLocator.server?.execute {
+            if (!p.isRemoved && TiendaV3.publica(pago, nav[p.uuid]?.get() == n, propio(p.uuid) == m)) f()
+        }
     }
 
     // ================================================================ who gets the screens
@@ -174,14 +195,18 @@ object RankedExtra {
         }
     }
 
-    /** Pushes the shop (own effects and equipped ones are read off the server thread) and opens it, or a notice. */
-    private fun tienda(p: ServerPlayerEntity, aviso: Pair<Boolean, String>?) {
+    /**
+     * Pushes the shop (own effects and equipped ones are read off the server thread) and opens it, or a notice.
+     * [pago]: the notice answers a payment (Codex r5, see [luego]).
+     */
+    private fun tienda(p: ServerPlayerEntity, aviso: Pair<Boolean, String>?, pago: Boolean = false) {
         val n = navegar(p.uuid)
+        val m = propio(p.uuid)
         val cfg = ServiceLocator.config.cosmetics
         ServiceLocator.modScope.launch(Dispatchers.IO) {
             val propios = try { CosmeticService.availableToEquip(p.uuid) } catch (_: Exception) { emptySet() }
             val puestos = try { ServiceLocator.cosmeticRepository.findEquipped(p.uuid) } catch (_: Exception) { emptySet() }
-            luego(p, n) {
+            luego(p, n, pago && aviso != null, m) {
                 val fm = Fm(p)
                 val t = categoria[p.uuid] ?: CosmeticTrigger.KO
                 val lista = cfg.byTrigger(t)
@@ -341,18 +366,18 @@ object RankedExtra {
         val deV3 = if (token != null && v != null && v.token == token) v.v3 else vistas3.containsKey(u)
         if (token == null || v == null || v.token != token || !vales.remove(u, v)) {
             adelanta(u)
-            return sale(p, deV3, false to "Esa compra ya no es válida.%n%No se te ha cobrado nada.")
+            return sale(p, deV3, pago = true, aviso = false to "Esa compra ya no es válida.%n%No se te ha cobrado nada.")
         }
         gastado[u] = token to System.currentTimeMillis()
         if (deV3) gastados.gasta(u, token)
         if (System.currentTimeMillis() > v.hasta) {
             adelanta(u)
-            return sale(p, deV3, false to "La confirmación ha caducado.%n%No se te ha cobrado nada.")
+            return sale(p, deV3, pago = true, aviso = false to "La confirmación ha caducado.%n%No se te ha cobrado nada.")
         }
         val e = efecto(v.id)
         if (e == null || e.priceScc != v.precio) {
             adelanta(u)
-            return sale(p, deV3, false to "El precio ha cambiado.%n%No se te ha cobrado nada.")
+            return sale(p, deV3, pago = true, aviso = false to "El precio ha cambiado.%n%No se te ha cobrado nada.")
         }
         if (!pagando.add(u)) {
             // Another purchase of this player is still running, so this voucher is a different one (cancelled dialog,
@@ -362,7 +387,7 @@ object RankedExtra {
             // #2): `sale` then picks today's list or just closes.
             if (deV3 || TiendaV3.v3Ahora(deV3, usa, Fm.tieneFancyMenu(p))) {
                 adelanta(u)
-                sale(p, deV3, false to "Hay otra compra en curso.%n%Esta no se ha cobrado: espera a que termine.")
+                sale(p, deV3, pago = true, aviso = false to "Hay otra compra en curso.%n%Esta no se ha cobrado: espera a que termine.")
             }
             return
         }
@@ -384,7 +409,7 @@ object RankedExtra {
                 vistas3[u]?.let { it.categoria = TRIGGERS.indexOfFirst { t -> t.first == e.trigger }.coerceAtLeast(0) }
                 val nombre = Fm.texto(e.displayName, 200)
                 // the path is decided when the answer arrives (the switch may have changed meanwhile)
-                sale(p, deV3, when (r) {
+                sale(p, deV3, pago = true, aviso = when (r) {
                     is PurchaseResult.Success -> true to ("Has comprado $nombre por ${Fm.num(e.priceScc)} SCC.%n%" +
                         if (puesto) "Ya lo llevas puesto." else "No se pudo equipar: pulsa Equipar.")
                     is PurchaseResult.AlreadyOwned -> true to "Ya tenías $nombre.%n%No se te ha cobrado nada."
@@ -479,14 +504,15 @@ object RankedExtra {
      * Where a result of the shop goes, decided at the moment of answering. v3 (quoted there and still on, or a client
      * with only the v3 screens): the v3 list repainted, with the notice over it. Otherwise today's list, exactly
      * today's call. A client left with neither list (only the v3 screens and v3 went off): the notice alone, which
-     * just closes, or the screen closed.
+     * just closes, or the screen closed. [pago]: the notice answers a payment (Codex r5): it is published even when
+     * a command of another plugin or mod came in while the list was read (see [luego]).
      */
-    private fun sale(p: ServerPlayerEntity, deV3: Boolean, aviso: Pair<Boolean, String>?) {
+    private fun sale(p: ServerPlayerEntity, deV3: Boolean, aviso: Pair<Boolean, String>?, pago: Boolean = false) {
         val hoy = Fm.tieneFancyMenu(p)
-        if (TiendaV3.v3Ahora(deV3, usaV3(p), hoy)) return pinta3(p, aviso)
+        if (TiendaV3.v3Ahora(deV3, usaV3(p), hoy)) return pinta3(p, aviso, pago)
         vistas3.remove(p.uuid)
         when {
-            hoy -> tienda(p, aviso)
+            hoy -> tienda(p, aviso, pago)
             aviso != null -> Fm(p).aviso(aviso.first, aviso.second.split("%n%"), Tienda3.VACIO)
             else -> Fm(p).cerrar()
         }
@@ -495,18 +521,20 @@ object RankedExtra {
     /**
      * Sends the v3 list as the player's view says (category, page, filter) and opens it, or a notice over it. Two
      * steps, as today's list: own and equipped effects are read off the server thread, everything is published on it,
-     * and a newer navigation step of the player drops this one.
+     * and a newer navigation step of the player drops this one. [pago]: the notice answers a payment (Codex r5): only a
+     * newer step of Ranked's own drops it (see [luego]).
      */
-    private fun pinta3(p: ServerPlayerEntity, aviso: Pair<Boolean, String>?) {
+    private fun pinta3(p: ServerPlayerEntity, aviso: Pair<Boolean, String>?, pago: Boolean = false) {
         val n = navegar(p.uuid)
+        val m = propio(p.uuid)
         val cfg = ServiceLocator.config.cosmetics
         ServiceLocator.modScope.launch(Dispatchers.IO) {
             val propios = try { CosmeticService.availableToEquip(p.uuid) } catch (_: Exception) { emptySet() }
             val puestos = try { ServiceLocator.cosmeticRepository.findEquipped(p.uuid) } catch (_: Exception) { emptySet() }
-            luego(p, n) {
+            luego(p, n, pago && aviso != null, m) {
                 val u = p.uuid
                 // the switch may have gone off while the effects were read: never open a list that is off
-                if (!usaV3(p)) return@luego sale(p, false, aviso)
+                if (!usaV3(p)) return@luego sale(p, false, aviso, pago)
                 val fm = Fm(p)
                 val v = vistas3.computeIfAbsent(u) { Tienda3.Vista() }
                 v.categoria = v.categoria.coerceIn(0, TRIGGERS.size - 1)

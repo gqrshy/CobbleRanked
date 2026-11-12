@@ -166,6 +166,17 @@ final class TiendaV3 {
         return usaV3 && ("t3".equals(a0) || ("cosmeticos".equals(a0) && a.size() == 1));
     }
 
+    /**
+     * Codex r5: whether a publication still goes out when its read ends. {@code mismoPaso}: no step of any kind came
+     * in meanwhile (Ranked's own, or any other command of the player: the mixin). {@code mismoPasoPropio}: no newer
+     * step of Ranked's own. A list yields to any step (a command of another plugin may have opened its own screen,
+     * Codex r2 #4). The notice that answers a payment ({@code pago}) waits on «Comprando…», so it yields only to a
+     * newer screen of this shop: a command that ended in silence elsewhere must not leave the dialog hanging.
+     */
+    static boolean publica(boolean pago, boolean mismoPaso, boolean mismoPasoPropio) {
+        return pago ? mismoPasoPropio : mismoPaso;
+    }
+
     /** Notice for a v3 payment refused by permission (Codex r4): nothing was charged, the voucher is left alone. */
     static final List<String> SIN_PERMISO = List.of("No puedes usar esta tienda.", "No se te ha cobrado nada.");
 
