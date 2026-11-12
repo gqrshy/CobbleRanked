@@ -1,5 +1,23 @@
 # historial · CobbleRanked
 
+## 2026-11-12 · 2.2.0 · PokéNav v3, fase 7b lote B5: tienda de efectos v3 detrás de `tienda3.activa` (rama `feat/tienda3`, SIN compilar ni desplegar)
+- **Pedido:** lote B5 de la fase 7b (`E:/RESOURCE-MC/menus-fancymenu/rework-pokenav-v3/PLAN-TECNICO.md` §9.6 «Lote B5»; ficha de
+  contrato `E:/tmp/pokenav-v3-fase6/contratos/E-futbol-escondite-ranked.md`): un segundo camino de la tienda, «v3» (pantalla
+  de plantilla + diálogo único `sc_revisa`), detrás de un interruptor apagado por defecto. El camino de hoy, el vale, el
+  cobro y la entrega no cambian.
+- **Escrito:** `Tienda3.java`, `TiendaV3.java`, `EnvioV3.java` (en `src/main/java`), `Fm.envio()` y `Fm.fancy()`,
+  `RankedExtra`: `t3`, `soloV3`, `pinta3` (dos pasos, como la lista de hoy), `sale`, `cotiza` con dos salidas;
+  `RankedCommand` deja pasar a un cliente con solo las pantallas v3. Interruptor: `config/cobbleranked/tienda3.yml`.
+  Entrada: `/ranked menu cosmeticos` sin momento. Hallazgos de Codex del plan aplicados: 2 (cotizar invalida una lista
+  que aún se está leyendo), 4 («Hay otra compra en curso» en v3), 6 (el vale solo se suelta con saldo conocido y corto).
+- **⚠ SIN COMPILAR:** en el worktree nuevo `./gradlew --offline build` falla en `compileKotlin` con «Unresolved reference
+  'maillib'» (`CobbleRankedMod.kt:10`, `RewardManager.kt:11`): es el entorno (Loom no deja `maillib-1.0.5.jar` en el
+  classpath del worktree), no este cambio; ningún error en los ficheros tocados. Hay que copiar `gradle-wrapper.jar`,
+  `gashilibs-1.0.7.jar` y `maillib-1.0.5.jar` del árbol principal (no van en git). Los tests `TiendaV3Test` (13) y
+  `Tienda3Test` (25) no han corrido aquí.
+- Sigue en `E:/tmp/relevos/2026-11-12-pokenav-v3-fase7b-B5-2.md`.
+
+
 ## Estado actual
 - **11-11 01:12 UTC:** **2.1.18** (el vigilante ya no juega el turno de los jugadores) en Pruebas y local; **armada en
   Kanto y Kalos** con SCShowdownNode 1.0.17 para el reinicio del 11-11 07:30/07:40 UTC (`plan-cambio1011-*`).

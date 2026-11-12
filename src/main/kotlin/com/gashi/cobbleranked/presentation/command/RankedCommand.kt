@@ -27,6 +27,8 @@ object RankedCommand {
      */
     private fun menuOCofre(player: net.minecraft.server.network.ServerPlayerEntity, args: List<String>) {
         if (!com.gashi.cobbleranked.presentation.fancymenu.Fm.tieneFancyMenu(player)) {
+            // 2.2.0 · a client with only the PokéNav v3 shop screens still gets that shop (RankedExtra.soloV3)
+            if (com.gashi.cobbleranked.presentation.fancymenu.RankedExtra.soloV3(player, args)) return
             if (ServiceLocator.permissionService.hasPermission(player, Permissions.Player.USE)) RankedGui(player).open()
             else player.sendMessage(LangService.getText("command_no_permission"))
             return

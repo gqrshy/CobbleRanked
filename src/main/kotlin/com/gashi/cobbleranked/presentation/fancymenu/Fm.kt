@@ -48,6 +48,24 @@ class Fm(private val player: ServerPlayerEntity) {
 
     fun aviso(ok: Boolean, linea: String, volver: String) = aviso(ok, listOf(linea), volver)
 
+    /**
+     * 2.2.0 · this helper as the PokéNav v3 shop template wants it (Tienda3): the same console commands and the same
+     * cache as [set], but a write that does not go out is thrown ([EnvioV3]) instead of swallowed.
+     */
+    fun envio(): Tienda3.Envio =
+        EnvioV3({ cmd -> manda(prefijo + cmd) }, enviados.computeIfAbsent(player.uuid) { HashMap() })
+
+    /** Like [run], but says whether the command ran for the player (false: no server, unknown command, no target). */
+    private fun manda(cmd: String): Boolean {
+        val server = ServiceLocator.server ?: return false
+        return try {
+            server.commandManager.dispatcher.execute(cmd, server.commandSource.withSilent()) > 0
+        } catch (e: Exception) {
+            CobbleRankedMod.logger.warn("[RankedMenu] command failed: ${e.message}")
+            false
+        }
+    }
+
     private fun run(cmd: String) {
         val server = ServiceLocator.server ?: return
         try {
@@ -176,6 +194,17 @@ class Fm(private val player: ServerPlayerEntity) {
          * and its screen set has every ranked screen (2.1.2: an older set gets the chest screens, exactly like a client
          * without FancyMenu; PantallasVersion, Felix 16-10).
          */
+        /**
+         * 2.2.0 · FancyMenu's handshake alone, whatever the screen set holds: what the PokéNav v3 shop asks for
+         * besides its own three screens (RankedExtra.usaV3).
+         */
+        fun fancy(player: ServerPlayerEntity): Boolean = try {
+            val c = Class.forName("de.keksuccino.fancymenu.networking.PacketHandler")
+            c.getMethod("isFancyMenuClient", ServerPlayerEntity::class.java).invoke(null, player) as? Boolean ?: false
+        } catch (_: Throwable) {
+            false
+        }
+
         fun tieneFancyMenu(player: ServerPlayerEntity): Boolean = try {
             val c = Class.forName("de.keksuccino.fancymenu.networking.PacketHandler")
             (c.getMethod("isFancyMenuClient", ServerPlayerEntity::class.java).invoke(null, player) as? Boolean ?: false) &&

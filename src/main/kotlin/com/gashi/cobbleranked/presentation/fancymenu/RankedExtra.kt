@@ -43,7 +43,17 @@ object RankedExtra {
     private const val VALE_MS = 2 * 60_000L
     private val azar = SecureRandom()
 
-    private data class Vale(val token: String, val id: String, val precio: Int, val hasta: Long)
+    private data class Vale(val token: String, val id: String, val precio: Int, val hasta: Long, val v3: Boolean = false)
+
+    /** What a quote gives back: the effect (null = gone), or why not ([error]); with a voucher when it was issued. */
+    private class Cotizacion(val e: CosmeticEffect?, val error: String?, val vale: Vale?, val saldo: Int)
+
+    // 2.2.0 · PokéNav v3 shop (PLAN-TECNICO §6, §8, §9.6): a second way to show the same shop, chosen per player
+    /** Off by default: config/cobbleranked/tienda3.yml (`tienda3: activa: true`), read again when it changes. */
+    private val tienda3 = Tienda3.Interruptor(java.io.File("config/cobbleranked/tienda3.yml"))
+    /** Present while the player's last way into the shop was the v3 list; dropped by today's list and on quit. */
+    private val vistas3 = ConcurrentHashMap<UUID, Tienda3.Vista>()
+    private val gastados = Tienda3.Gastados()
 
     private val vales = ConcurrentHashMap<UUID, Vale>()
     private val gastado = ConcurrentHashMap<UUID, Pair<String, Long>>()
@@ -60,6 +70,7 @@ object RankedExtra {
 
     fun olvidar(u: UUID) {
         vales.remove(u); gastado.remove(u); categoria.remove(u); paginaCos.remove(u); valesMision.remove(u)
+        vistas3.remove(u); gastados.olvida(u)
         vistaMision.remove(u); nav.remove(u); cerrojos.remove(u)
     }
 
@@ -122,11 +133,18 @@ object RankedExtra {
     }
 
     fun cosmeticos(p: ServerPlayerEntity, a: List<String>, args: List<String>) {
+        // 2.2.0 · every command of today's screens but the payment puts the player on today's path
+        if (a.getOrNull(1) != "pagar" && a.getOrNull(1) != null) vistas3.remove(p.uuid)
         when (a.getOrNull(1)) {
             "equipar" -> equipar(p, args.getOrNull(2))
             "quitar" -> quitar(p, trigger(a.getOrNull(2)))
             "comprar" -> comprar(p, args.getOrNull(2))
             "pagar" -> pagar(p, args.getOrNull(2))
+            // 2.2.0 · the bare entry command decides the path (§6.2): the v3 list, or today's code untouched
+            null -> if (usaV3(p)) t3(p, emptyList()) else {
+                vistas3.remove(p.uuid)
+                tienda(p, null)
+            }
             else -> {
                 trigger(a.getOrNull(1))?.let { categoria[p.uuid] = it; paginaCos[p.uuid] = 0 }
                 a.getOrNull(2)?.toIntOrNull()?.let { paginaCos[p.uuid] = it.coerceIn(0, 99) }
@@ -195,35 +213,50 @@ object RankedExtra {
 
     private fun efecto(id: String?): CosmeticEffect? = id?.let { ServiceLocator.config.cosmetics.byId(it) }
 
-    private fun equipar(p: ServerPlayerEntity, id: String?) {
-        val e = efecto(id) ?: return tienda(p, null)
+    /** [v3]: asked from the v3 list (`t3 equipar`): the same change, then the v3 list instead of today's. */
+    private fun equipar(p: ServerPlayerEntity, id: String?, v3: Boolean = false) {
+        val e = efecto(id) ?: return sale(p, v3, null)
         ServiceLocator.modScope.launch(Dispatchers.IO) {
             val ok = cerrojo(p.uuid).withLock { try { CosmeticService.equip(p.uuid, e) } catch (_: Exception) { false } } // checks ownership itself
             ServiceLocator.server?.execute {
                 if (p.isRemoved) return@execute
-                categoria[p.uuid] = e.trigger
-                tienda(p, if (ok) null else false to "No tienes ese efecto.")
+                if (!v3) categoria[p.uuid] = e.trigger
+                sale(p, v3, if (ok) null else false to "No tienes ese efecto.")
             }
         }
     }
 
-    private fun quitar(p: ServerPlayerEntity, t: CosmeticTrigger?) {
+    private fun quitar(p: ServerPlayerEntity, t: CosmeticTrigger?, v3: Boolean = false) {
         val tr = t ?: categoria[p.uuid] ?: CosmeticTrigger.KO
         ServiceLocator.modScope.launch(Dispatchers.IO) {
             cerrojo(p.uuid).withLock { try { CosmeticService.unequip(p.uuid, tr) } catch (_: Exception) { } }
-            ServiceLocator.server?.execute { if (!p.isRemoved) tienda(p, null) }
+            ServiceLocator.server?.execute { if (!p.isRemoved) sale(p, v3, null) }
         }
+    }
+
+    /**
+     * The quote, whole: every check of today, in today's order, and the voucher of today. It shows nothing; [comprar]
+     * (today's dialog) and [t3Comprar] (sc_revisa) are its two outputs. [v3] only travels in the voucher, to know
+     * which list the result goes back to.
+     */
+    private fun cotiza(p: ServerPlayerEntity, id: String?, v3: Boolean): Cotizacion {
+        val e = efecto(id) ?: return Cotizacion(null, null, null, -1)
+        if (!e.purchasable || !SccBridge.available || !ServiceLocator.config.cosmetics.enabled) {
+            return Cotizacion(e, "La tienda de efectos no está disponible ahora mismo.", null, -1)
+        }
+        val token = (1..12).map { "abcdefghjkmnpqrstuvwxyz23456789"[azar.nextInt(31)] }.joinToString("")
+        val vale = Vale(token, e.id, e.priceScc, System.currentTimeMillis() + VALE_MS, v3)
+        vales[p.uuid] = vale
+        return Cotizacion(e, null, vale, SccBridge.balance(p.uuid))
     }
 
     /** Buy: re-checks the effect, then the confirmation dialog with a one-time voucher bound to effect + price. */
     private fun comprar(p: ServerPlayerEntity, id: String?) {
-        val e = efecto(id) ?: return tienda(p, null)
-        if (!e.purchasable || !SccBridge.available || !ServiceLocator.config.cosmetics.enabled) {
-            return tienda(p, false to "La tienda de efectos no está disponible ahora mismo.")
-        }
-        val token = (1..12).map { "abcdefghjkmnpqrstuvwxyz23456789"[azar.nextInt(31)] }.joinToString("")
-        vales[p.uuid] = Vale(token, e.id, e.priceScc, System.currentTimeMillis() + VALE_MS)
-        val saldo = SccBridge.balance(p.uuid)
+        val q = cotiza(p, id, false)
+        val e = q.e ?: return tienda(p, null)
+        if (q.error != null) return tienda(p, false to q.error)
+        val token = q.vale!!.token
+        val saldo = q.saldo
         val fm = Fm(p)
         fm.set("sc_rk_cc_tok", token)
         fm.set("sc_rk_cc_item", Fm.id(e.icon, "minecraft:blaze_powder"))
@@ -241,17 +274,34 @@ object RankedExtra {
     /** Pays: spends the voucher once, re-checks price, then CosmeticService.purchase (atomic charge, refund on failure). */
     private fun pagar(p: ServerPlayerEntity, token: String?) {
         val u = p.uuid
+        // 2.2.0 · v3, §8.3: a second click on a voucher this player has just spent gets silence (its result is on
+        // screen or on its way). In front of today's checks; it never lets a payment through. Only while v3 is on for
+        // this player: with the switch off nothing of today's answers changes.
+        val usa = usaV3(p)
+        if (usa && token != null && gastados.repetido(u, token)) return
         val g = gastado[u]
         if (token != null && g != null && g.first == token && System.currentTimeMillis() - g.second < 3000) return // double click
         val v = vales[u]
+        // only decides which list the result goes back to: the voucher's origin when the token is this player's
+        // voucher, else the player's last way into the shop. Looked at before the voucher is taken.
+        val deV3 = if (token != null && v != null && v.token == token) v.v3 else vistas3.containsKey(u)
         if (token == null || v == null || v.token != token || !vales.remove(u, v)) {
-            return tienda(p, false to "Esa compra ya no es válida.%n%No se te ha cobrado nada.")
+            return sale(p, deV3, false to "Esa compra ya no es válida.%n%No se te ha cobrado nada.")
         }
         gastado[u] = token to System.currentTimeMillis()
-        if (System.currentTimeMillis() > v.hasta) return tienda(p, false to "La confirmación ha caducado.%n%No se te ha cobrado nada.")
+        if (deV3 && usa) gastados.gasta(u, token)
+        if (System.currentTimeMillis() > v.hasta) return sale(p, deV3, false to "La confirmación ha caducado.%n%No se te ha cobrado nada.")
         val e = efecto(v.id)
-        if (e == null || e.priceScc != v.precio) return tienda(p, false to "El precio ha cambiado.%n%No se te ha cobrado nada.")
-        if (!pagando.add(u)) return
+        if (e == null || e.priceScc != v.precio) return sale(p, deV3, false to "El precio ha cambiado.%n%No se te ha cobrado nada.")
+        if (!pagando.add(u)) {
+            // Another purchase of this player is still running, so this voucher is a different one (cancelled dialog,
+            // new quote, confirm). Today: silence. On v3 the dialog would stay on «Comprando…» and then show the
+            // result of the other purchase as if it were this one: say so. Nothing was charged for this voucher.
+            if (TiendaV3.v3Ahora(deV3, usa, Fm.tieneFancyMenu(p))) {
+                sale(p, deV3, false to "Hay otra compra en curso.%n%Esta no se ha cobrado: espera a que termine.")
+            }
+            return
+        }
         ServiceLocator.modScope.launch(Dispatchers.IO) {
             var puesto = false
             val r = try {
@@ -266,8 +316,10 @@ object RankedExtra {
             ServiceLocator.server?.execute {
                 if (p.isRemoved) return@execute
                 categoria[u] = e.trigger
+                vistas3[u]?.let { it.categoria = TRIGGERS.indexOfFirst { t -> t.first == e.trigger }.coerceAtLeast(0) }
                 val nombre = Fm.texto(e.displayName, 200)
-                tienda(p, when (r) {
+                // the path is decided when the answer arrives (the switch may have changed meanwhile)
+                sale(p, deV3, when (r) {
                     is PurchaseResult.Success -> true to ("Has comprado $nombre por ${Fm.num(e.priceScc)} SCC.%n%" +
                         if (puesto) "Ya lo llevas puesto." else "No se pudo equipar: pulsa Equipar.")
                     is PurchaseResult.AlreadyOwned -> true to "Ya tenías $nombre.%n%No se te ha cobrado nada."
@@ -277,6 +329,173 @@ object RankedExtra {
                         else "No se pudo guardar la compra.%n%Avisa al staff: se te cobraron ${Fm.num(r.price)} SCC.")
                 })
             }
+        }
+    }
+
+    // ================================================================ 2.2.0 · PokéNav v3 shop (sc_t3_ranked)
+
+    /**
+     * `usaV3` (§6.2): this mod's switch, a FancyMenu client and a screen set that has the three screens. It does not
+     * ask for today's screens.
+     */
+    fun usaV3(p: ServerPlayerEntity): Boolean =
+        Fm.fancy(p) && Tienda3.usa(tienda3.activa(), p.commandTags, TiendaV3.PANTALLA, Tienda3.REVISA, Tienda3.AVISO)
+
+    /**
+     * `/ranked menu …` from a client that cannot show today's screens (Fm.tieneFancyMenu false). The v3 path asks
+     * only for its own screens (§6.2): such a client gets the v3 list for the entry command, its `t3` commands and
+     * the payment of sc_revisa. Any other command cannot have come from a screen it has: false, and the caller opens
+     * the chest as before 2.2.0. With the switch off, only the payment of a v3 quote already on its screen still ends.
+     */
+    fun soloV3(p: ServerPlayerEntity, args: List<String>): Boolean {
+        val a = args.map { it.lowercase() }
+        val pago = a.getOrNull(0) == "cosmeticos" && a.getOrNull(1) == "pagar"
+        if (!usaV3(p)) {
+            val v = vales[p.uuid]
+            if (!pago || !Fm.fancy(p) || v == null || !v.v3 || v.token != args.getOrNull(2)) return false
+        }
+        val entrada = a.getOrNull(0) == "cosmeticos" && a.size == 1
+        if (a.getOrNull(0) != "t3" && !pago && !entrada) return false
+        if (!ServiceLocator.permissionService.hasPermission(p, com.gashi.cobbleranked.integration.permission.Permissions.Player.USE)) return false
+        when {
+            a[0] == "t3" -> t3(p, args.drop(1))
+            pago -> pagar(p, args.getOrNull(2))
+            else -> t3(p, emptyList())
+        }
+        return true
+    }
+
+    /**
+     * `/ranked menu t3 …`: everything a v3 screen sends. `t3` · `t3 <cat> <page>` (cat 0 Al debilitar, 1 Al
+     * ganar, 2 Al transformar, 3 Al empezar; page base 1) · `t3 filtro` · `t3 volver` · `t3 comprar <id>` (quote) ·
+     * `t3 equipar <id>` · `t3 quitar <cat>`. Without `usaV3` (switch turned off mid-session) it opens today's list
+     * and quotes nothing.
+     */
+    fun t3(p: ServerPlayerEntity, args: List<String>) {
+        val u = p.uuid
+        if (!usaV3(p)) return sale(p, false, null)
+        val sub = args.getOrNull(0)?.lowercase() ?: ""
+        val dato = args.getOrNull(1) ?: ""
+        if (sub.isEmpty()) vistas3[u] = Tienda3.Vista() // the way in: first category, first page, no filter
+        val v = vistas3.computeIfAbsent(u) { Tienda3.Vista() }
+        when (sub) {
+            "" -> pinta3(p, null)
+            "comprar" -> t3Comprar(p, dato)
+            "equipar" -> equipar(p, dato, true)
+            "quitar" -> quitar(p, TRIGGERS[TiendaV3.categoria(dato)].first, true)
+            "filtro" -> {
+                v.filtro = !v.filtro
+                v.pagina = 1
+                pinta3(p, null)
+            }
+            "volver" -> {
+                vales.remove(u) // «Cancelar»: the quote on screen is gone
+                pinta3(p, null)
+            }
+            else -> {
+                val cat = TiendaV3.categoria(sub)
+                if (cat != v.categoria) v.pagina = 1
+                v.categoria = cat
+                if (args.size > 1) v.pagina = Tienda3.numero(dato)
+                pinta3(p, null)
+            }
+        }
+    }
+
+    /**
+     * Where a result of the shop goes, decided at the moment of answering. v3 (quoted there and still on, or a client
+     * with only the v3 screens): the v3 list repainted, with the notice over it. Otherwise today's list, exactly
+     * today's call. A client left with neither list (only the v3 screens and v3 went off): the notice alone, which
+     * just closes, or the screen closed.
+     */
+    private fun sale(p: ServerPlayerEntity, deV3: Boolean, aviso: Pair<Boolean, String>?) {
+        val hoy = Fm.tieneFancyMenu(p)
+        if (TiendaV3.v3Ahora(deV3, usaV3(p), hoy)) return pinta3(p, aviso)
+        vistas3.remove(p.uuid)
+        when {
+            hoy -> tienda(p, aviso)
+            aviso != null -> Fm(p).aviso(aviso.first, aviso.second.split("%n%"), Tienda3.VACIO)
+            else -> Fm(p).cerrar()
+        }
+    }
+
+    /**
+     * Sends the v3 list as the player's view says (category, page, filter) and opens it, or a notice over it. Two
+     * steps, as today's list: own and equipped effects are read off the server thread, everything is published on it,
+     * and a newer navigation step of the player drops this one.
+     */
+    private fun pinta3(p: ServerPlayerEntity, aviso: Pair<Boolean, String>?) {
+        val n = navegar(p.uuid)
+        val cfg = ServiceLocator.config.cosmetics
+        ServiceLocator.modScope.launch(Dispatchers.IO) {
+            val propios = try { CosmeticService.availableToEquip(p.uuid) } catch (_: Exception) { emptySet() }
+            val puestos = try { ServiceLocator.cosmeticRepository.findEquipped(p.uuid) } catch (_: Exception) { emptySet() }
+            luego(p, n) {
+                val u = p.uuid
+                // the switch may have gone off while the effects were read: never open a list that is off
+                if (!usaV3(p)) return@luego sale(p, false, aviso)
+                val fm = Fm(p)
+                val v = vistas3.computeIfAbsent(u) { Tienda3.Vista() }
+                v.categoria = v.categoria.coerceIn(0, TRIGGERS.size - 1)
+                val todos = if (cfg.enabled) cfg.byTrigger(TRIGGERS[v.categoria].first) else emptyList()
+                val saldo = SccBridge.balance(u)
+                val abierta = SccBridge.available
+                val lista = todos.map { it to estado3(it, propios, puestos, saldo, abierta, v.categoria) }
+                    // «Puedo comprarlo» is a filter of the view, applied before paging; the purchase checks again
+                    .filter { !v.filtro || it.second.comprable() }
+                val pg = Tienda3.pagina(lista.size, Tienda3.Variante.REJILLA.porPagina, v.pagina)
+                v.pagina = pg.pagina()
+                val c = Tienda3.Cabecera()
+                c.sub = TiendaV3.sub(v.categoria, todos.size)
+                c.saldo = if (saldo < 0) null else TiendaV3.MONEDA.precio(saldo.toLong())
+                c.pagina = pg
+                c.antCmd = if (pg.pagina() > 1) "${TiendaV3.BASE} ${v.categoria} ${pg.pagina() - 1}" else null
+                c.sigCmd = if (pg.pagina() < pg.paginas()) "${TiendaV3.BASE} ${v.categoria} ${pg.pagina() + 1}" else null
+                c.pestanas = TiendaV3.pestanas(v.categoria)
+                c.filtro = v.filtro
+                c.filtroCmd = "${TiendaV3.BASE} filtro"
+                val tarjetas = ArrayList<Tienda3.Tarjeta>()
+                for (i in pg.desde() until pg.hasta()) {
+                    val (e, est) = lista[i]
+                    val t = TiendaV3.tarjeta(est)
+                    t.obj = Fm.id(e.icon, "minecraft:blaze_powder")
+                    t.nbt = e.customModelData?.let { "[minecraft:custom_model_data=$it]" }
+                    tarjetas.add(t)
+                }
+                Tienda3.lista(fm.envio(), TiendaV3.PREFIJO, Tienda3.Variante.REJILLA, c, tarjetas)
+                if (aviso != null) fm.aviso(aviso.first, aviso.second.split("%n%"), TiendaV3.PANTALLA)
+                else fm.abrir(TiendaV3.PANTALLA)
+            }
+        }
+    }
+
+    /** One effect as today's card reads it ([tienda]): same sources, same order of states. */
+    private fun estado3(e: CosmeticEffect, propios: Set<String>, puestos: Set<String>, saldo: Int, abierta: Boolean, cat: Int) =
+        TiendaV3.Estado(Fm.id(e.id, "-"), Fm.texto(e.displayName, 400), Fm.texto(e.lore.joinToString(" "), 400), e.priceScc,
+            saldo, e.id in propios || e.priceScc <= 0, e.id in puestos, e.purchasable, abierta, cat)
+
+    /** `t3 comprar <id>`: today's quote, shown in sc_revisa. The list is not repainted under the dialog. */
+    private fun t3Comprar(p: ServerPlayerEntity, id: String) {
+        val u = p.uuid
+        val q = cotiza(p, id, true)
+        val e = q.e ?: return pinta3(p, false to "Ese efecto ya no está en la tienda.")
+        if (q.error != null) return pinta3(p, false to q.error)
+        val vale = q.vale!!
+        // a list still being read off the server thread must not open over the dialog: this is a newer step
+        navegar(u)
+        val r = TiendaV3.revisa(Fm.texto(e.displayName, 200), e.priceScc, q.saldo, vale.token)
+        r.obj = Fm.id(e.icon, "minecraft:blaze_powder")
+        r.nbt = e.customModelData?.let { "[minecraft:custom_model_data=$it]" }
+        // today the quote is issued without looking at the balance; a dialog that shows no payment command (balance
+        // known to be short) must not leave a voucher that could still be paid
+        if (r.okCmd == null) vales.remove(u, vale)
+        try {
+            Tienda3.revisa(Fm(p).envio(), r)
+        } catch (x: RuntimeException) {
+            // the dialog could not be published whole: it stays closed, the quote is dropped and the player is told
+            vales.remove(u, vale)
+            CobbleRankedMod.logger.warn("[RankedMenu] sc_revisa de ${p.name.string}: ${x.message}")
+            pinta3(p, false to "No se ha podido abrir la compra.%n%Inténtalo de nuevo.")
         }
     }
 

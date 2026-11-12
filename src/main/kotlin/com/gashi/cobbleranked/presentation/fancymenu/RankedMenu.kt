@@ -170,6 +170,8 @@ object RankedMenu {
                 else -> buzon(player, pagina(a, 1))
             }
             "cosmeticos" -> RankedExtra.cosmeticos(player, a, args)
+            // 2.2.0 · everything the PokéNav v3 shop screen (sc_t3_ranked) sends
+            "t3" -> RankedExtra.t3(player, args.drop(1))
             "misiones" -> RankedExtra.misiones(player, a, args)
             "negra" -> negra(player, a.getOrNull(1) ?: "pokemon", formatoVisto(a.getOrNull(2), player), pagina(a, 3))
             else -> inicio(player, null)
