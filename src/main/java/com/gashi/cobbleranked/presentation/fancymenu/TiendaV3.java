@@ -165,4 +165,17 @@ final class TiendaV3 {
         if ("cosmeticos".equals(a0) && "pagar".equals(a1)) return pantallasV3 || usaV3;
         return usaV3 && ("t3".equals(a0) || ("cosmeticos".equals(a0) && a.size() == 1));
     }
+
+    /** Notice for a v3 payment refused by permission (Codex r4): nothing was charged, the voucher is left alone. */
+    static final List<String> SIN_PERMISO = List.of("No puedes usar esta tienda.", "No se te ha cobrado nada.");
+
+    /**
+     * Codex r4: a command that {@link #atiendeSinHoy} let through, from a player without the USE permission (lost
+     * between the quote and the payment). True for a payment: sc_revisa is on «Comprando…» and only a window ends it,
+     * so it gets {@link #SIN_PERMISO} in sc_aviso and nothing is bought. Any other command: false, the caller answers
+     * as before 2.2.0 (chat line, or the chest).
+     */
+    static boolean avisaSinPermiso(List<String> a) {
+        return a.size() > 1 && "cosmeticos".equals(a.get(0)) && "pagar".equals(a.get(1));
+    }
 }

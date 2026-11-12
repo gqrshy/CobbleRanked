@@ -244,4 +244,15 @@ class TiendaV3Test {
         assertFalse(TiendaV3.atiendeSinHoy(true, true, List.of("cola", "casual")));
         assertFalse(TiendaV3.atiendeSinHoy(true, true, List.of()));
     }
+
+    @Test
+    void pagoSinPermisoRecibeVentanaDeError() {
+        // Codex r4: USE lost between the quote and the payment: the payment gets sc_aviso, nothing else changes
+        assertTrue(TiendaV3.avisaSinPermiso(List.of("cosmeticos", "pagar", "abc234")));
+        assertTrue(TiendaV3.avisaSinPermiso(List.of("cosmeticos", "pagar")));
+        assertFalse(TiendaV3.avisaSinPermiso(List.of("cosmeticos")));
+        assertFalse(TiendaV3.avisaSinPermiso(List.of("t3", "comprar", "rayo_azul")));
+        assertFalse(TiendaV3.avisaSinPermiso(List.of()));
+        assertEquals(List.of("No puedes usar esta tienda.", "No se te ha cobrado nada."), TiendaV3.SIN_PERMISO);
+    }
 }

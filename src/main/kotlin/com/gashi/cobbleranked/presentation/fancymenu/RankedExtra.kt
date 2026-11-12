@@ -421,7 +421,15 @@ object RankedExtra {
         val a = args.map { it.lowercase() }
         val pago = a.getOrNull(0) == "cosmeticos" && a.getOrNull(1) == "pagar"
         if (!TiendaV3.atiendeSinHoy(usaV3(p), pantallasV3(p), a)) return false
-        if (!ServiceLocator.permissionService.hasPermission(p, com.gashi.cobbleranked.integration.permission.Permissions.Player.USE)) return false
+        if (!ServiceLocator.permissionService.hasPermission(p, com.gashi.cobbleranked.integration.permission.Permissions.Player.USE)) {
+            // Codex r4: the permission went away between the quote and the payment. The caller would answer by chat
+            // only and leave sc_revisa on «Comprando…»: a payment gets the error window instead (it answers, so it is
+            // a newer step). Nothing is bought and the voucher is not touched.
+            if (!TiendaV3.avisaSinPermiso(a)) return false
+            adelanta(p.uuid)
+            Fm(p).aviso(false, TiendaV3.SIN_PERMISO, Tienda3.VACIO)
+            return true
+        }
         when {
             a[0] == "t3" -> t3(p, args.drop(1))
             pago -> pagar(p, args.getOrNull(2))
