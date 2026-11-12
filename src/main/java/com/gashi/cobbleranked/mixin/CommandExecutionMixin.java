@@ -19,6 +19,9 @@ public class CommandExecutionMixin {
 
     @Inject(method = "onCommandExecution", at = @At("HEAD"), cancellable = true)
     private void cobbleranked$onCommandExecution(CommandExecutionC2SPacket packet, CallbackInfo ci) {
+        // 2.2.0 · any command of the player drops a Ranked shop list still being read (it would cover the screen this
+        // command opens, e.g. another shop's sc_revisa). Before the command runs, so the steps it takes itself count.
+        com.gashi.cobbleranked.presentation.fancymenu.RankedExtra.INSTANCE.comando(player.getUuid());
         String command = packet.command();
         if (command == null || command.isEmpty()) return;
         if (RestrictionService.INSTANCE.isCommandBlocked(player.getUuid(), command)) {

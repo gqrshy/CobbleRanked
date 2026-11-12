@@ -75,6 +75,20 @@ object RankedExtra {
     }
 
     private fun navegar(u: UUID): Long = nav.computeIfAbsent(u) { AtomicLong() }.incrementAndGet()
+
+    /**
+     * 2.2.0 · Codex r2 #4: the player sent a command, any command of any plugin or mod (CommandExecutionMixin, on the
+     * packet). A shop list of Ranked still being read off the server thread (v3 or today's) must not open over the
+     * screen that command opened, e.g. the sc_revisa of another shop: the counter is moved on and the pending
+     * publication is dropped. Players with no shop step pending have no counter: nothing is created here.
+     */
+    fun comando(u: UUID) {
+        nav[u]?.incrementAndGet()
+    }
+
+    /** The current step, without moving it: a publication of today's path that must only yield to newer steps. */
+    private fun paso(u: UUID): Long = nav.computeIfAbsent(u) { AtomicLong() }.get()
+
     private fun luego(p: ServerPlayerEntity, n: Long, f: () -> Unit) {
         ServiceLocator.server?.execute { if (!p.isRemoved && nav[p.uuid]?.get() == n) f() }
     }
@@ -238,10 +252,15 @@ object RankedExtra {
     /**
      * How the answer of an equip/unequip is published on the server thread. v3 (`t3 equipar|quitar`): only if the
      * player made no newer navigation step meanwhile (Codex r1 #2: `t3 comprar` right after `t3 equipar` must not get
-     * the list opened over its sc_revisa). Today's path: exactly as before 2.2.0.
+     * the list opened over its sc_revisa). Today's path (Codex r2 #5): the step is captured without moving it, so it
+     * publishes exactly as before 2.2.0 unless the player made a newer step meanwhile (a `t3` step, or any command:
+     * [comando]), whose screen it must not cover.
      */
     private fun alVolver(p: ServerPlayerEntity, v3: Boolean): (() -> Unit) -> Unit {
-        if (!v3) return { f -> ServiceLocator.server?.execute { if (!p.isRemoved) f() } }
+        if (!v3) {
+            val n = paso(p.uuid)
+            return { f -> luego(p, n, f) }
+        }
         val n = navegar(p.uuid)
         return { f -> luego(p, n, f) }
     }
@@ -321,7 +340,9 @@ object RankedExtra {
             // Another purchase of this player is still running, so this voucher is a different one (cancelled dialog,
             // new quote, confirm). Today: silence. On v3 the dialog would stay on «Comprando…» and then show the
             // result of the other purchase as if it were this one: say so. Nothing was charged for this voucher.
-            if (TiendaV3.v3Ahora(deV3, usa, Fm.tieneFancyMenu(p))) {
+            // A v3 voucher (sc_revisa on screen) is always answered, even if the switch went off meanwhile (Codex r2
+            // #2): `sale` then picks today's list or just closes.
+            if (deV3 || TiendaV3.v3Ahora(deV3, usa, Fm.tieneFancyMenu(p))) {
                 sale(p, deV3, false to "Hay otra compra en curso.%n%Esta no se ha cobrado: espera a que termine.")
             }
             return
