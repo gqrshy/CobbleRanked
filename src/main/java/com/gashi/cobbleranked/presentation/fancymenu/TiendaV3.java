@@ -138,4 +138,31 @@ final class TiendaV3 {
     static boolean v3Ahora(boolean deV3, boolean usaV3, boolean tieneHoy) {
         return (deV3 || !tieneHoy) && usaV3;
     }
+
+    /**
+     * Codex r3 #1: {@code ranked menu cosmeticos pagar …} as the client sends it (no leading slash, any case, any
+     * spacing). The command mixin does not move the navigation step for it: the payment moves it itself, and only
+     * when it answers (a repeated click on a spent voucher is silence and must not drop the pending result).
+     */
+    static boolean esPago(String comando) {
+        if (comando == null) return false;
+        String[] t = comando.trim().split("\\s+");
+        return t.length >= 4 && t[0].replaceFirst("^/", "").equalsIgnoreCase("ranked") && t[1].equalsIgnoreCase("menu")
+            && t[2].equalsIgnoreCase("cosmeticos") && t[3].equalsIgnoreCase("pagar");
+    }
+
+    /**
+     * {@code /ranked menu …} from a client without today's screens (RankedExtra.soloV3): true when this mod answers it
+     * on the v3 path, false when the caller opens the chest as before 2.2.0. {@code a}: the arguments, lower case.
+     * {@code usaV3}: switch on and the v3 screens. {@code pantallasV3}: the client has the v3 screens, whatever the
+     * switch says. Codex r3 #2: a payment from a client with the v3 screens always reaches the payment check (which
+     * stays silent for a spent voucher, or answers), even with no voucher and the switch off: a chest would cover the
+     * result on screen. Entry and {@code t3} commands only while v3 is on.
+     */
+    static boolean atiendeSinHoy(boolean usaV3, boolean pantallasV3, List<String> a) {
+        String a0 = a.isEmpty() ? null : a.get(0);
+        String a1 = a.size() > 1 ? a.get(1) : null;
+        if ("cosmeticos".equals(a0) && "pagar".equals(a1)) return pantallasV3 || usaV3;
+        return usaV3 && ("t3".equals(a0) || ("cosmeticos".equals(a0) && a.size() == 1));
+    }
 }

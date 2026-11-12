@@ -81,8 +81,15 @@ object RankedExtra {
      * packet). A shop list of Ranked still being read off the server thread (v3 or today's) must not open over the
      * screen that command opened, e.g. the sc_revisa of another shop: the counter is moved on and the pending
      * publication is dropped. Players with no shop step pending have no counter: nothing is created here.
+     * Codex r3 #1: Ranked's own payment (`ranked menu cosmeticos pagar …`) is left to [pagar], which moves the step
+     * only when it answers: a repeated payment that ends in silence must not drop the result still on its way.
      */
-    fun comando(u: UUID) {
+    fun comando(u: UUID, comando: String?) {
+        if (!TiendaV3.esPago(comando)) adelanta(u)
+    }
+
+    /** Moves the step on without creating a counter: drops a publication still pending, if there is one. */
+    private fun adelanta(u: UUID) {
         nav[u]?.incrementAndGet()
     }
 
@@ -318,24 +325,35 @@ object RankedExtra {
     private fun pagar(p: ServerPlayerEntity, token: String?) {
         val u = p.uuid
         // 2.2.0 · v3, §8.3: a second click on a voucher this player has just spent gets silence (its result is on
-        // screen or on its way). In front of today's checks; it never lets a payment through. Only while v3 is on for
-        // this player: with the switch off nothing of today's answers changes.
+        // screen or on its way). In front of today's checks; it never lets a payment through. Only v3 vouchers are
+        // recorded (below), so today's answers never change; a v3 voucher stays silent even if the switch went off
+        // meanwhile (Codex r3 #2: its sc_revisa is still on the client's screen).
+        if (token != null && gastados.repetido(u, token)) return
         val usa = usaV3(p)
-        if (usa && token != null && gastados.repetido(u, token)) return
         val g = gastado[u]
         if (token != null && g != null && g.first == token && System.currentTimeMillis() - g.second < 3000) return // double click
+        // Codex r3 #1: from here on the payment answers (but for the silent «another purchase» branch of today's path),
+        // so it is a newer step: a Ranked list still being read must not open over its answer. The command mixin
+        // leaves this command to us so that the silent returns above drop nothing.
         val v = vales[u]
         // only decides which list the result goes back to: the voucher's origin when the token is this player's
         // voucher, else the player's last way into the shop. Looked at before the voucher is taken.
         val deV3 = if (token != null && v != null && v.token == token) v.v3 else vistas3.containsKey(u)
         if (token == null || v == null || v.token != token || !vales.remove(u, v)) {
+            adelanta(u)
             return sale(p, deV3, false to "Esa compra ya no es válida.%n%No se te ha cobrado nada.")
         }
         gastado[u] = token to System.currentTimeMillis()
-        if (deV3 && usa) gastados.gasta(u, token)
-        if (System.currentTimeMillis() > v.hasta) return sale(p, deV3, false to "La confirmación ha caducado.%n%No se te ha cobrado nada.")
+        if (deV3) gastados.gasta(u, token)
+        if (System.currentTimeMillis() > v.hasta) {
+            adelanta(u)
+            return sale(p, deV3, false to "La confirmación ha caducado.%n%No se te ha cobrado nada.")
+        }
         val e = efecto(v.id)
-        if (e == null || e.priceScc != v.precio) return sale(p, deV3, false to "El precio ha cambiado.%n%No se te ha cobrado nada.")
+        if (e == null || e.priceScc != v.precio) {
+            adelanta(u)
+            return sale(p, deV3, false to "El precio ha cambiado.%n%No se te ha cobrado nada.")
+        }
         if (!pagando.add(u)) {
             // Another purchase of this player is still running, so this voucher is a different one (cancelled dialog,
             // new quote, confirm). Today: silence. On v3 the dialog would stay on «Comprando…» and then show the
@@ -343,10 +361,12 @@ object RankedExtra {
             // A v3 voucher (sc_revisa on screen) is always answered, even if the switch went off meanwhile (Codex r2
             // #2): `sale` then picks today's list or just closes.
             if (deV3 || TiendaV3.v3Ahora(deV3, usa, Fm.tieneFancyMenu(p))) {
+                adelanta(u)
                 sale(p, deV3, false to "Hay otra compra en curso.%n%Esta no se ha cobrado: espera a que termine.")
             }
             return
         }
+        adelanta(u) // the purchase runs: its result (published by `sale` when it arrives) is what the player waits for
         ServiceLocator.modScope.launch(Dispatchers.IO) {
             var puesto = false
             val r = try {
@@ -386,21 +406,21 @@ object RankedExtra {
     fun usaV3(p: ServerPlayerEntity): Boolean =
         Fm.fancy(p) && Tienda3.usa(tienda3.activa(), p.commandTags, TiendaV3.PANTALLA, Tienda3.REVISA, Tienda3.AVISO)
 
+    /** The client has the three v3 screens, whatever the switch says (Codex r3 #2: payments of a v3 dialog). */
+    private fun pantallasV3(p: ServerPlayerEntity): Boolean =
+        Fm.fancy(p) && Tienda3.usa(true, p.commandTags, TiendaV3.PANTALLA, Tienda3.REVISA, Tienda3.AVISO)
+
     /**
      * `/ranked menu …` from a client that cannot show today's screens (Fm.tieneFancyMenu false). The v3 path asks
      * only for its own screens (§6.2): such a client gets the v3 list for the entry command, its `t3` commands and
      * the payment of sc_revisa. Any other command cannot have come from a screen it has: false, and the caller opens
-     * the chest as before 2.2.0. With the switch off, only the payment of a v3 quote already on its screen still ends.
+     * the chest as before 2.2.0. With the switch off, a payment still reaches [pagar] (Codex r3 #2: a repeated click
+     * on a spent v3 voucher must get its silence, not a chest over the result); entry and `t3` commands get the chest.
      */
     fun soloV3(p: ServerPlayerEntity, args: List<String>): Boolean {
         val a = args.map { it.lowercase() }
         val pago = a.getOrNull(0) == "cosmeticos" && a.getOrNull(1) == "pagar"
-        if (!usaV3(p)) {
-            val v = vales[p.uuid]
-            if (!pago || !Fm.fancy(p) || v == null || !v.v3 || v.token != args.getOrNull(2)) return false
-        }
-        val entrada = a.getOrNull(0) == "cosmeticos" && a.size == 1
-        if (a.getOrNull(0) != "t3" && !pago && !entrada) return false
+        if (!TiendaV3.atiendeSinHoy(usaV3(p), pantallasV3(p), a)) return false
         if (!ServiceLocator.permissionService.hasPermission(p, com.gashi.cobbleranked.integration.permission.Permissions.Player.USE)) return false
         when {
             a[0] == "t3" -> t3(p, args.drop(1))

@@ -210,4 +210,38 @@ class TiendaV3Test {
         assertTrue(cmds.contains("fmvariable set sc_rv_saldo false Te faltan 200 SCC"));
         assertEquals("openguiscreen sc_revisa @s", cmds.get(cmds.size() - 1));
     }
+
+    @Test
+    void elPagoNoAdelantaLaNavegacionEnElMixin() {
+        // Codex r3 #1: the payment command is left to the payment itself (silent repeats drop nothing)
+        assertTrue(TiendaV3.esPago("ranked menu cosmeticos pagar abc234"));
+        assertTrue(TiendaV3.esPago("/Ranked  MENU cosmeticos PAGAR abc234"));
+        assertTrue(TiendaV3.esPago(TiendaV3.PAGAR.trim() + " x"));
+        assertFalse(TiendaV3.esPago("ranked menu cosmeticos comprar rayo_azul"));
+        assertFalse(TiendaV3.esPago("ranked menu t3 comprar rayo_azul"));
+        assertFalse(TiendaV3.esPago("futbol tienda pagar abc234"));
+        assertFalse(TiendaV3.esPago("ranked menu cosmeticos"));
+        assertFalse(TiendaV3.esPago(""));
+        assertFalse(TiendaV3.esPago(null));
+    }
+
+    @Test
+    void sinPantallasDeHoyElPagoSiempreLlegaAlValidador() {
+        // Codex r3 #2: switch off, client with only the v3 screens, spent voucher: the payment check answers, no chest
+        List<String> pago = List.of("cosmeticos", "pagar", "abc234");
+        assertTrue(TiendaV3.atiendeSinHoy(false, true, pago));
+        assertTrue(TiendaV3.atiendeSinHoy(true, true, pago));
+        assertTrue(TiendaV3.atiendeSinHoy(false, true, List.of("cosmeticos", "pagar")));
+        // a client without the v3 screens gets the chest, as before 2.2.0
+        assertFalse(TiendaV3.atiendeSinHoy(false, false, pago));
+        // entry and t3 commands only while v3 is on
+        assertFalse(TiendaV3.atiendeSinHoy(false, true, List.of("cosmeticos")));
+        assertFalse(TiendaV3.atiendeSinHoy(false, true, List.of("t3", "comprar", "rayo_azul")));
+        assertTrue(TiendaV3.atiendeSinHoy(true, true, List.of("cosmeticos")));
+        assertTrue(TiendaV3.atiendeSinHoy(true, true, List.of("t3")));
+        // anything else is never answered here
+        assertFalse(TiendaV3.atiendeSinHoy(true, true, List.of("cosmeticos", "comprar", "rayo_azul")));
+        assertFalse(TiendaV3.atiendeSinHoy(true, true, List.of("cola", "casual")));
+        assertFalse(TiendaV3.atiendeSinHoy(true, true, List.of()));
+    }
 }
