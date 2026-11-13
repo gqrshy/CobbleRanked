@@ -1,5 +1,8 @@
 # historial · CobbleRanked
 
+## 2026-11-12 · 2.2.0 EN PRUEBAS (Hetzner) con la tienda v3 encendida (hora RD ~21:50)
+- Desplegado cobbleranked-2.2.0.jar (commit `561c1cd`, md5 acef1f3f) con `mc-deploy.sh … pruebas` (2.1.18 → 2.2.0, mod: reinicio de Pruebas 01:44-01:48 UTC, «Done» a las 01:48:37, jar viejo en replaced-jars; los avisos de luckperms.yaml/resetTimezone ya existían); `tienda3.yml` `activa: true` solo en Pruebas; pantalla en `pantallas-version.txt` a 171. Kanto y Kalos intactos. Log sin excepciones propias (las `SCEconomia connection adder` de la ventana son del núcleo de economía, no suyas). Guiones de compra en la copia local ya en verde (ver historial de RESOURCE-MC, «lote B5 (2b)»).
+
 ## 2026-11-12 · 2.2.0 · PokéNav v3, fase 7b lote B5: tienda de efectos v3 detrás de `tienda3.activa` (rama `feat/tienda3`, compilada y con tests, SIN desplegar)
 - **Pedido:** lote B5 de la fase 7b (`E:/RESOURCE-MC/menus-fancymenu/rework-pokenav-v3/PLAN-TECNICO.md` §9.6 «Lote B5»; ficha de
   contrato `E:/tmp/pokenav-v3-fase6/contratos/E-futbol-escondite-ranked.md`): un segundo camino de la tienda, «v3» (pantalla
