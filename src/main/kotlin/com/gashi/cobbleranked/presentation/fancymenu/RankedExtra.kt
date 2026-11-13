@@ -96,7 +96,13 @@ object RankedExtra {
      * only when it answers: a repeated payment that ends in silence must not drop the result still on its way.
      */
     fun comando(u: UUID, comando: String?) {
-        if (!TiendaV3.esPago(comando)) adelanta(u)
+        if (TiendaV3.esPago(comando)) return
+        // B5-2b: the mixin runs at the HEAD of the packet handler, which can be the network thread (Arclight runs it
+        // there only), before the commands reach the server thread. Moving the step there let a later command of
+        // another shop move it BEFORE Ranked's own command took its step, so the Ranked list still opened on top.
+        // Queued on the server thread, the move keeps the order in which the commands arrive.
+        val server = ServiceLocator.server
+        if (server == null || server.isOnThread) adelanta(u) else server.execute { adelanta(u) }
     }
 
     /** Moves the step on without creating a counter: drops a publication still pending, if there is one. */
