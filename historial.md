@@ -1,5 +1,28 @@
 # historial · CobbleRanked
 
+## 2026-11-16 · 2.2.1 · ranked rota por estar de espectador en otro combate
+- **Pedido (Felix, ticket):** AndresJoestar46 (Kalos) miraba el combate de unos amigos mientras esperaba ranked; al
+  empezar la suya no podía elegir ataques y perdió 18 de ELO.
+- **Causa:** Cobblemon 1.8.3 solo quita a un espectador de `PokemonBattle.spectators` cuando su cliente manda
+  `RemoveSpectatorPacket`. Su ranked (16-11 20:53 UTC vs mrossini08, combate 572f715b) le mandó su propio
+  `BattleInitializePacket`, pero seguía apuntado como espectador del otro combate, que le siguió mandando paquetes y su fin
+  le cerró la pantalla («no estoy viendo mi propio combate»). El temporizador jugó por él (`Forced switch timed out`
+  20:57:42), salió y perdió −18 por DISCONNECT (match 24f822ee).
+- **Arreglo:** `SpectatorCleanup` (lee `BattleRegistry.battleMap` por reflexión, no hay getter público) saca a los dos
+  jugadores de cualquier lista de espectadores en `startBattleOnMainThread`, justo antes de crear la ranked; log
+  `[Spectate] … removed before the ranked battle`. Hecho encima de 2.2.0 (`561c1cd`, lo que corre en las 3 regiones).
+  Ojo: la carpeta `CobbleRanked` (rama feat/menu-fancymenu, 2.1.x) quedó por detrás; allí hay el mismo arreglo como 2.1.19
+  (`9b65660`), que no se despliega.
+- **Verificado:** build + tests (nuevo `SpectatorCleanupTest`); Pruebas Hetzner arranca con 2.2.1 sin errores suyos.
+  No probado en juego (hacen falta 3 jugadores).
+- **ELO:** +18 a AndresJoestar46 (1465 → 1483, BD comprobada), apuntado en `COMPENSACIONES.md`.
+- **Codex** (high, diff `561c1cd...HEAD`): «Sin hallazgos».
+- **Armado** 23:15 UTC en Kanto y KalosFabric (`_pendiente-reinicio/plan-ranked221-<servidor>.txt`,
+  `arma-ranked221-*.out` = ARMADO, md5 `c9d7e99e…`) para el reinicio del 17-11 07:30 / 07:40 UTC.
+- **Pendiente tras el reinicio:** `aplica-<región>.log` OK con cobbleranked-2.2.1; `mc-logs.sh kalos grep "\[Spectate\]"`
+  (que no salga «battleMap not found»); luego `bash ~/.claude/tools/git-a-main.sh E:/PROYECTOS-MC/Ranked/CobbleRanked
+  --rama feat/tienda3 --tag prod-2.2.1`.
+
 ## 2026-11-12 · 2.2.0 EN PRUEBAS (Hetzner) con la tienda v3 encendida (hora RD ~21:50)
 - Desplegado cobbleranked-2.2.0.jar (commit `561c1cd`, md5 acef1f3f) con `mc-deploy.sh … pruebas` (2.1.18 → 2.2.0, mod: reinicio de Pruebas 01:44-01:48 UTC, «Done» a las 01:48:37, jar viejo en replaced-jars; los avisos de luckperms.yaml/resetTimezone ya existían); `tienda3.yml` `activa: true` solo en Pruebas; pantalla en `pantallas-version.txt` a 171. Kanto y Kalos intactos. Log sin excepciones propias (las `SCEconomia connection adder` de la ventana son del núcleo de economía, no suyas). Guiones de compra en la copia local ya en verde (ver historial de RESOURCE-MC, «lote B5 (2b)»).
 
