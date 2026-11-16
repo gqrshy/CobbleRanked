@@ -55,6 +55,12 @@ class CobblemonBattleAdapter {
                 logger.warn("[BattleAdapter] Pre-start check failed (players not at their arena spots), battle not created")
                 return@awaitOnMainThread null
             }
+            // A player still spectating another battle would keep receiving its packets (and its
+            // end packet would close his own battle screen): take both out first.
+            SpectatorCleanup.removeFromAllSpectating(
+                listOf(player1.uuid, player2.uuid),
+                mapOf(player1.uuid to player1.name.string, player2.uuid to player2.name.string)
+            )
             val battleId = startBattle(player1, player2, team1, team2, format, levelCap, formatConfig)
                 ?: return@awaitOnMainThread null
             // Same server tick as the battle's creation, before Showdown's first request is
