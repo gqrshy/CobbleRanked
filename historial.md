@@ -10,7 +10,13 @@
   CobbleRanked 2.2.14 (copias de ranked con la habilidad base, validación en el hilo del servidor).
 - **Verificado:** 5 autopruebas OK en Pruebas (`genesis habilidadmegatest|formaforzadatest`, `evofix habilidadtest`,
   `cobblebuilder habilidadforzadatest|carritotest`), CARRITO TESTS OK, Ranked JUnit OK. Codex cierre xhigh: 26 rondas,
-  todo lo encontrado arreglado; **falta «Sin hallazgos»** (ronda 27 sin lanzar). Nada armado en Kanto/Kalos aún.
+  todo lo encontrado arreglado; **ronda 27 (13:41 UTC) = «Sin hallazgos»**.
+- **Armado 13:55 UTC para el reinicio diario del 21-11 (Kanto 07:30, Kalos 07:40 UTC; 03:30/03:40 hora RD):** Builder
+  2.22 y EvoFix 1.67 con `mc-deploy.sh prod --no-reload`; GenesisForms sc39 y Ranked 2.2.14 con `aplica_al_reiniciar.sh`,
+  planes `/home/ubuntu/_pendiente-reinicio/plan-habforz-<región>.txt`, almacén `habforz/<región>/`, salida `habforz-<región>.out`.
+  Los 4 jars = md5 de los probados en Pruebas. Nada reiniciado.
+- **Tras el reinicio:** `aplica-<región>.log` OK, arranque sin errores de los 4, líneas `[HabilidadForzada]`/`[HabilidadMega]`,
+  Sableye de YioKM sin AbilityForced, `git-a-main.sh` de los 4, respuesta al ticket #0035.
 - **Siguiente:** E:/tmp/relevos/2026-11-20-habilidades-forzadas.md (briefs y resultados: E:/tmp/habforz/codex-cierre*/).
 
 ## 2026-11-16 · 2.2.1 · ranked rota por estar de espectador en otro combate
