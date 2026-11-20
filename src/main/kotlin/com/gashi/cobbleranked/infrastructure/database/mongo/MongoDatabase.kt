@@ -65,9 +65,7 @@ class MongoDatabase(private val config: MongoDbConfig) : Database {
 
     /**
      * One document per (uuid, format, season_name): upserts (save, incrementFleeCount) racing on a
-     * non-unique index could create two. Duplicates left by older versions are collapsed first
-     * (the most played, then highest-ELO document stays), then the old non-unique index on the same
-     * keys is replaced by a unique one.
+     * non-unique index could create two. Adds a unique index on those keys when the data allows it.
      */
     private fun ensureUniqueFormatStats(coll: com.gashi.shaded.mongodb.client.MongoCollection<com.gashi.shaded.bson.Document>) {
         val keyNames = listOf("uuid", "format", "season_name")
@@ -78,42 +76,19 @@ class MongoDatabase(private val config: MongoDbConfig) : Database {
             }
             if (uniqueThere) return
 
-            val groups = coll.aggregate(
-                listOf(
-                    com.gashi.shaded.bson.Document(
-                        "\$group",
-                        com.gashi.shaded.bson.Document(
-                            "_id",
-                            com.gashi.shaded.bson.Document("u", "\$uuid").append("f", "\$format").append("s", "\$season_name")
-                        )
-                            .append("docs", com.gashi.shaded.bson.Document("\$push",
-                                com.gashi.shaded.bson.Document("id", "\$_id").append("m", "\$matches").append("e", "\$elo")))
-                            .append("n", com.gashi.shaded.bson.Document("\$sum", 1))
-                    ),
-                    com.gashi.shaded.bson.Document("\$match", com.gashi.shaded.bson.Document("n", com.gashi.shaded.bson.Document("\$gt", 1)))
-                )
-            ).allowDiskUse(true)
-            var removed = 0L
-            for (g in groups) {
-                val docs = g.getList("docs", com.gashi.shaded.bson.Document::class.java)
-                    .sortedWith(
-                        compareByDescending<com.gashi.shaded.bson.Document> { (it.get("m") as? Number)?.toInt() ?: 0 }
-                            .thenByDescending { (it.get("e") as? Number)?.toInt() ?: 0 }
-                    )
-                val drop = docs.drop(1).map { it.get("id") }
-                if (drop.isNotEmpty()) {
-                    removed += coll.deleteMany(com.gashi.shaded.mongodb.client.model.Filters.`in`("_id", drop)).deletedCount
-                }
-            }
-            if (removed > 0) logger.warn("format_stats: removed $removed duplicate document(s) before adding the unique index")
-
+            val keys = com.gashi.shaded.bson.Document("uuid", 1).append("format", 1).append("season_name", 1)
+            // Never deletes data. MongoDB refuses two indexes on the same keys that differ only in
+            // `unique`, so the old one is swapped out; if duplicates already exist the unique build
+            // fails, the plain index is put back and an admin must merge them by hand (logged).
             existing.filter { ix ->
                 (ix.get("key") as? com.gashi.shaded.bson.Document)?.keys?.toList() == keyNames
             }.forEach { ix -> coll.dropIndex(ix.getString("name")) }
-            coll.createIndex(
-                com.gashi.shaded.bson.Document("uuid", 1).append("format", 1).append("season_name", 1),
-                IndexOptions().unique(true)
-            )
+            try {
+                coll.createIndex(keys, IndexOptions().unique(true))
+            } catch (e: Exception) {
+                logger.error("format_stats: duplicate (uuid, format, season_name) documents exist, unique index not created; merge them by hand (${e.message})")
+                coll.createIndex(keys)
+            }
         } catch (e: Exception) {
             logger.error("format_stats: unique (uuid, format, season_name) index not applied: ${e.message}")
         }

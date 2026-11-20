@@ -11,6 +11,12 @@ class SqlSeasonRepository(private val db: SqlDatabase) : SeasonRepository {
     override suspend fun findCurrent(): Season? =
         db.queryOne("SELECT * FROM seasons WHERE is_active = TRUE ORDER BY id DESC LIMIT 1") { it.toSeason() }
 
+    override suspend fun isClosedByName(name: String): Boolean =
+        db.queryOne(
+            "SELECT COUNT(*) AS n, SUM(CASE WHEN is_active = TRUE THEN 1 ELSE 0 END) AS act FROM seasons WHERE name = ?",
+            name
+        ) { it.getInt("n") > 0 && it.getInt("act") == 0 } ?: false
+
     override suspend fun find(seasonId: Int): Season? =
         db.queryOne("SELECT * FROM seasons WHERE id = ?", seasonId) { it.toSeason() }
 

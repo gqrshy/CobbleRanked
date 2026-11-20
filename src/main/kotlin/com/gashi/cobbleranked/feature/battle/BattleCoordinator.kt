@@ -57,10 +57,6 @@ class BattleCoordinator(
 
     // Cooldown for arena availability notifications (5 minutes)
     private val NOTIFICATION_COOLDOWN = 300000L
-
-    // WinTradeGuard.evaluate is bounded internally (5 s decision + 6 s commit wait + 3.5 s read +
-    // 2 s notice data); this outer budget only guards against a bug there.
-    private val WIN_TRADE_BUDGET_MS = 20_000L
     private var lastNoArenaNotification = 0L
 
     // Accurate reason for the last teleport/countdown failure, so cancelMatch stops blaming a
@@ -356,15 +352,12 @@ class BattleCoordinator(
 
         scope.launch {
             try {
-                // Anti win-trading verdict first, on its own budget (internally bounded to ~17 s), so
-                // its database waits never shorten the 30 s that apply the result and pay rewards.
-                // A verdict that cannot be had in time pays the match (the guard's fail-open rule).
+                // Anti win-trading verdict first, outside the 30 s budget that applies the result
+                // and pays rewards. No outer timeout: WinTradeGuard.evaluate bounds itself (~17 s
+                // worst case) and always returns the verdict that matches what was stored, so it is
+                // never overridden here by a payout while a void may be stored or committing.
                 val winTrade = try {
-                    withTimeoutOrNull(WIN_TRADE_BUDGET_MS) { endHandler.evaluateWinTrade(match, result) }
-                        ?: run {
-                            CobbleRankedMod.logger.error("[BattleCoordinator] win-trade evaluation timed out for match ${match.id}; paid")
-                            com.gashi.cobbleranked.feature.battle.WinTradeGuard.Verdict.ALLOW
-                        }
+                    endHandler.evaluateWinTrade(match, result)
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {

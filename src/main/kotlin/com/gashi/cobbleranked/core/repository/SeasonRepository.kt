@@ -18,6 +18,9 @@ interface SeasonRepository {
      */
     suspend fun markEndedIfActiveByName(name: String): Boolean
 
+    /** True when at least one row named [name] exists and none of them is active (legacy duplicates too). */
+    suspend fun isClosedByName(name: String): Boolean
+
     /**
      * True once this season's rewards have been fully distributed.
      *

@@ -14,6 +14,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import net.minecraft.server.network.ServerPlayerEntity
 import net.minecraft.text.Text
 import java.sql.Connection
+import java.util.Optional
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -198,11 +199,18 @@ object WinTradeGuard {
         }
     }
 
+    /** One DDL statement, refused once the caller was cancelled (no new locks after a give-up). */
+    private fun ddl(st: java.sql.Statement, job: kotlinx.coroutines.Job?, sql: String) {
+        if (job != null && !job.isActive) throw kotlinx.coroutines.CancellationException("win-trade schema migration cancelled")
+        st.execute(sql)
+    }
+
     private suspend fun createSchema(db: SqlDatabase, scope: String) {
+        val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
         boundedRead(db, SCHEMA_NETWORK_TIMEOUT_MS) { conn ->
             conn.createStatement().use { st ->
                 st.queryTimeout = SCHEMA_STATEMENT_TIMEOUT_S
-                st.execute(
+                ddl(st, job, 
                     """
                     CREATE TABLE IF NOT EXISTS ${logT(scope)} (
                         match_id VARCHAR(64) PRIMARY KEY,
@@ -220,19 +228,19 @@ object WinTradeGuard {
                 // Plain CREATE INDEX (MySQL 8.4 has no IF NOT EXISTS). Only "already exists" is
                 // ignored; any other error (timeout, lost connection) fails the migration so it is
                 // retried later instead of marking the schema ready without its indexes.
-                for (ddl in listOf(
+                for (indexSql in listOf(
                     "CREATE INDEX idx_${scope}_wt_pair ON ${logT(scope)}(uuid_a, uuid_b, created_at)",
                     "CREATE INDEX idx_${scope}_wt_season ON ${logT(scope)}(season_name, voided)"
                 )) {
-                    try { st.execute(ddl) } catch (e: java.sql.SQLException) {
+                    try { ddl(st, job, indexSql) } catch (e: java.sql.SQLException) {
                         if (!isIndexAlreadyThere(e)) throw e
                     }
                 }
-                st.execute(
+                ddl(st, job, 
                     "CREATE TABLE IF NOT EXISTS ${pairT(scope)} (uuid_a VARCHAR(36) NOT NULL, uuid_b VARCHAR(36) NOT NULL, " +
                         "PRIMARY KEY (uuid_a, uuid_b))"
                 )
-                st.execute(
+                ddl(st, job, 
                     """
                     CREATE TABLE IF NOT EXISTS ${retainedT(scope)} (
                         season_name VARCHAR(64) NOT NULL,
@@ -246,11 +254,11 @@ object WinTradeGuard {
                     )
                     """.trimIndent()
                 )
-                st.execute(
+                ddl(st, job, 
                     "CREATE TABLE IF NOT EXISTS ${snapT(scope)} (season_name VARCHAR(64) NOT NULL, uuid VARCHAR(36) NOT NULL, " +
                         "flags INT NOT NULL, PRIMARY KEY (season_name, uuid))"
                 )
-                st.execute(
+                ddl(st, job, 
                     "CREATE TABLE IF NOT EXISTS ${snapDoneT(scope)} (season_name VARCHAR(64) PRIMARY KEY, " +
                         "threshold INT NOT NULL, created_at BIGINT NOT NULL)"
                 )
@@ -426,10 +434,8 @@ object WinTradeGuard {
         val season = decided.season
         if (verdict.voided && season != null) {
             val flags = try {
-                withTimeoutOrNull(2_000) {
-                    ServiceLocator.modScope.async {
-                        mapOf(winner to seasonFlags(db, scope, season, winner), loser to seasonFlags(db, scope, season, loser))
-                    }.await()
+                awaitOrCancel(2_000) {
+                    mapOf(winner to seasonFlags(db, scope, season, winner), loser to seasonFlags(db, scope, season, loser))
                 }
             } catch (e: Exception) { null }
             if (flags != null) verdict = verdict.copy(seasonFlags = flags)
@@ -555,9 +561,24 @@ object WinTradeGuard {
         object Unknown : StoredRow()
     }
 
+    /**
+     * Run [block] in the mod scope and wait up to [timeoutMs]; when the wait ends without a result
+     * the work is cancelled, so it stops waiting for a pool connection (cancellable pool wait) and
+     * never competes with other matches' end handling after nobody needs its answer.
+     */
+    private suspend fun <T> awaitOrCancel(timeoutMs: Long, block: suspend () -> T): T? {
+        val work = ServiceLocator.modScope.async { block() }
+        return try {
+            withTimeoutOrNull(timeoutMs) { work.await() }
+        } finally {
+            if (!work.isCompleted) work.cancel()
+        }
+    }
+
     private suspend fun readStoredRow(db: SqlDatabase, scope: String, matchId: UUID): StoredRow = try {
-        withTimeoutOrNull(STORED_READ_TIMEOUT_MS + 500L) {
-            ServiceLocator.modScope.async {
+        val row = awaitOrCancel(STORED_READ_TIMEOUT_MS + 500L) {
+            // Wrapped so "read OK, no row" (Absent) is told apart from "no answer in time" (null).
+            Optional.ofNullable(
                 boundedRead(db, STORED_READ_TIMEOUT_MS) { conn ->
                     conn.listWithin("SELECT voided, reason FROM ${logT(scope)} WHERE match_id = ?", STORED_READ_TIMEOUT_MS / 1000, matchId.toString()) { rs ->
                         val voided = rs.getInt("voided") == 1
@@ -565,8 +586,13 @@ object WinTradeGuard {
                         Verdict(voided, if (voided) reason else Reason.NONE, 0, false)
                     }.firstOrNull()
                 }
-            }.await()?.let { StoredRow.Found(it) } ?: StoredRow.Absent
-        } ?: StoredRow.Unknown
+            )
+        }
+        when {
+            row == null -> StoredRow.Unknown
+            row.isPresent -> StoredRow.Found(row.get())
+            else -> StoredRow.Absent
+        }
     } catch (_: Exception) { StoredRow.Unknown }
 
     /** The stored decision of [matchId], or null if there is none or it cannot be read in time. */
@@ -615,8 +641,7 @@ object WinTradeGuard {
             // Non-SQL storage has no marks (nothing is retained), but the payout gates still hold
             // on every backend: only a closed season, only from the season authority.
             if (forPayout) {
-                val current = ServiceLocator.seasonRepository.findCurrent()
-                if (current != null && current.name == seasonName) throw IllegalStateException("season '$seasonName' is not closed: refusing to pay its rewards")
+                if (!ServiceLocator.seasonRepository.isClosedByName(seasonName)) throw IllegalStateException("season '$seasonName' is not closed: refusing to pay its rewards")
                 if (!isRetentionAuthority(seasonAuthority)) throw IllegalStateException("only the '${retentionScope()}' servers may pay season rewards")
             }
             return emptyMap()

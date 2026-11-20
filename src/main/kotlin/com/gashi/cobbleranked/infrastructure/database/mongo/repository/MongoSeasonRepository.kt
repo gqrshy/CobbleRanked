@@ -23,6 +23,11 @@ class MongoSeasonRepository(private val database: MongoDatabase) : SeasonReposit
             ?.toSeason()
     }
 
+    override suspend fun isClosedByName(name: String): Boolean = withContext(Dispatchers.IO) {
+        collection.countDocuments(Filters.eq("name", name)) > 0 &&
+            collection.countDocuments(Filters.and(Filters.eq("name", name), Filters.eq("is_active", true))) == 0L
+    }
+
     override suspend fun find(seasonId: Int): Season? = withContext(Dispatchers.IO) {
         collection.find(Filters.eq("id", seasonId)).first()?.toSeason()
     }
