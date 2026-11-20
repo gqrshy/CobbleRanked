@@ -472,7 +472,9 @@ class SeasonManager(
         raw.forEachIndexed { index, stats ->
             val flags = retained[stats.uuid]
             if (flags != null) {
-                if (recordRetentions && index < limit) {
+                // Only a place that really had a prize (same rule as addSeasonReward) gets a
+                // "you lost your reward" notice.
+                if (recordRetentions && index < limit && rewardManager?.hasSeasonReward(format, index + 1) == true) {
                     com.gashi.cobbleranked.feature.battle.WinTradeGuard.recordRetention(seasonName, stats.uuid, format, index + 1, flags)
                 }
             } else if (kept.size < limit) {

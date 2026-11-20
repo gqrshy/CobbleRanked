@@ -193,6 +193,10 @@ class RewardManager(
         }
     }
 
+    /** True when [rank] in [format] has a season reward that [addSeasonReward] would actually pay. */
+    fun hasSeasonReward(format: BattleFormat, rank: Int): Boolean =
+        config.seasonRewards[format.name]?.find { it.appliesTo(rank) }?.hasRewards() == true
+
     suspend fun addSeasonReward(uuid: UUID, format: BattleFormat, rank: Int, seasonName: String) {
         val formatRewards = config.seasonRewards[format.name] ?: return
         val rewardData = formatRewards.find { it.appliesTo(rank) } ?: return

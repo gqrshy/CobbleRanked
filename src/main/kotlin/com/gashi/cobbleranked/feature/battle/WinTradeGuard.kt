@@ -455,13 +455,19 @@ object WinTradeGuard {
         committing: AtomicReference<Verdict?> = AtomicReference(null)
     ): Decided {
         ensureSchema(db, scope)
+        val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
         val my = isMySql(db)
         val shareLock = if (my) " LOCK IN SHARE MODE" else ""
         return tx(db) { conn ->
             // The caller may have given up while this waited for the pool: take no lock at all.
             // The caller may give up at any moment: stop before each statement, so an abandoned
             // evaluation never goes on to take the season lock (the tx rolls back on the throw).
-            fun alive() { if (state.get() == ABANDONED) throw IllegalStateException("abandoned") }
+            // Both the caller's give-up (ABANDONED) and a cancelled coroutine (server stopping,
+            // mod scope cancelled) count.
+            fun alive() {
+                if (state.get() == ABANDONED) throw IllegalStateException("abandoned")
+                if (job != null && !job.isActive) throw kotlinx.coroutines.CancellationException("win-trade evaluation cancelled")
+            }
             alive()
             // 1) Serialise every decision of this pair (Kanto and Kalos share the DB).
             //    The upsert itself takes the exclusive row lock (INSERT IGNORE on an existing row only
@@ -520,6 +526,7 @@ object WinTradeGuard {
                 verdict = verdict.copy(msUntilReset = msUntilRewarded(times, now, windowMs, c.maxMatchesPerPair))
             }
             // Claim the commit; if the caller already gave up, roll back (nothing kept, match paid).
+            alive()
             committing.set(verdict)
             if (!state.compareAndSet(PENDING, COMMITTING)) throw IllegalStateException("abandoned")
             Decided(verdict, bookedSeason)
@@ -716,7 +723,8 @@ object WinTradeGuard {
     private const val JOIN_NOTICE_TIMEOUT_MS = 5_000
 
     suspend fun notifyRetentionOnJoin(uuid: UUID) {
-        if (!cfg.enabled) return
+        // No `enabled` check: a retention frozen while the guard was on still holds after it is
+        // turned off, so its pending notice is still sent.
         val db = sqlDb() ?: return
         val server = ServiceLocator.server ?: return
         val scope = retentionScope()
