@@ -108,8 +108,13 @@ object WinTradeGuard {
     internal fun retentionScope(): String = cleanScope(cfg.retentionScope) ?: "red"
 
     /** Only the server writing to the retention scope (production) may freeze a retention list. */
-    private fun isRetentionAuthority(): Boolean =
-        ServiceLocator.seasonManager?.isSeasonAuthority == true && logScope() == retentionScope()
+    /**
+     * [seasonAuthority] = the caller's own season-authority flag (SeasonManager passes it, as it
+     * may run before it is published in ServiceLocator); null = ask the published one.
+     */
+    private fun isRetentionAuthority(seasonAuthority: Boolean? = null): Boolean =
+        (seasonAuthority ?: (ServiceLocator.seasonManager?.isSeasonAuthority == true)) &&
+            logScope() == retentionScope()
 
     private fun logT(scope: String) = "wt_${scope}_log"
     private fun pairT(scope: String) = "wt_${scope}_pair"
@@ -236,6 +241,10 @@ object WinTradeGuard {
     /** Run [block] in one transaction on a pooled connection (rolled back on any error). */
     private suspend fun <T> tx(db: SqlDatabase, block: (Connection) -> T): T = db.withConnection { conn ->
         val oldAuto = conn.autoCommit
+        // A hung COMMIT or socket must not hold this pooled connection (and the season-close CAS
+        // waiting on its locks) for long: the driver aborts after 10 s and the tx rolls back.
+        val oldNet = try { conn.networkTimeout } catch (_: Exception) { null }
+        try { conn.setNetworkTimeout(Runnable::run, TX_NETWORK_TIMEOUT_MS) } catch (_: Exception) {}
         conn.autoCommit = false
         try {
             val r = block(conn)
@@ -246,14 +255,23 @@ object WinTradeGuard {
             throw e
         } finally {
             try { conn.autoCommit = oldAuto } catch (_: Exception) {}
+            if (oldNet != null) try { conn.setNetworkTimeout(Runnable::run, oldNet) } catch (_: Exception) {}
         }
     }
 
+    private const val TX_NETWORK_TIMEOUT_MS = 10_000
+    private const val STATEMENT_TIMEOUT_S = 5
+
     private fun Connection.update(sql: String, vararg args: Any?): Int =
-        prepareStatement(sql).use { st -> args.forEachIndexed { i, a -> st.setObject(i + 1, a) }; st.executeUpdate() }
+        prepareStatement(sql).use { st ->
+            st.queryTimeout = STATEMENT_TIMEOUT_S
+            args.forEachIndexed { i, a -> st.setObject(i + 1, a) }
+            st.executeUpdate()
+        }
 
     private fun <T> Connection.list(sql: String, vararg args: Any?, map: (java.sql.ResultSet) -> T): List<T> =
         prepareStatement(sql).use { st ->
+            st.queryTimeout = STATEMENT_TIMEOUT_S
             args.forEachIndexed { i, a -> st.setObject(i + 1, a) }
             st.executeQuery().use { rs -> buildList { while (rs.next()) add(map(rs)) } }
         }
@@ -423,6 +441,24 @@ object WinTradeGuard {
         }
     }
 
+    /**
+     * A forfeit in a voided ranked match still feeds the queue-ban escalation: +1 flee_count in one
+     * atomic UPDATE (no read-modify-write over concurrent stat changes), creating the row if the
+     * player had none for this format.
+     */
+    suspend fun recordVoidedForfeit(uuid: UUID, format: BattleFormat, seasonName: String) {
+        val db = sqlDb() ?: return
+        val n = db.execute(
+            "UPDATE format_stats SET flee_count = flee_count + 1 WHERE uuid = ? AND format = ? AND season_name = ?",
+            uuid.toString(), format.name, seasonName
+        )
+        if (n == 0) {
+            ServiceLocator.formatStatsRepository.save(
+                com.gashi.cobbleranked.core.model.player.FormatStats(uuid, format, seasonName).copy(fleeCount = 1)
+            )
+        }
+    }
+
     /** The stored decision of [matchId], or null if there is none or it cannot be read within 3 s. */
     private suspend fun storedVerdict(db: SqlDatabase, scope: String, matchId: UUID): Verdict? = try {
         withTimeoutOrNull(3_000) {
@@ -457,7 +493,7 @@ object WinTradeGuard {
      * the list is computed once and frozen (snapshot), so every distribution / redistribution /
      * reconcile run uses the same list even if the threshold changes. Throws on database errors.
      */
-    suspend fun retainedPlayers(seasonName: String, forPayout: Boolean): Map<UUID, Int> {
+    suspend fun retainedPlayers(seasonName: String, forPayout: Boolean, seasonAuthority: Boolean? = null): Map<UUID, Int> {
         val db = sqlDb() ?: return emptyMap()
         val scope = retentionScope()
         ensureSchema(db, scope)
@@ -469,7 +505,7 @@ object WinTradeGuard {
         if (forPayout) {
             // Every payout path: only production, only for a closed season, whatever the config.
             if (!closed) throw IllegalStateException("season '$seasonName' is not closed: refusing to pay its rewards")
-            if (!isRetentionAuthority()) throw IllegalStateException("only the '${retentionScope()}' servers may pay season rewards")
+            if (!isRetentionAuthority(seasonAuthority)) throw IllegalStateException("only the '${retentionScope()}' servers may pay season rewards")
         }
         // A frozen list always wins, whatever the config says now.
         readSnapshot(db, scope, seasonName)?.let { return it }

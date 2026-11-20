@@ -119,9 +119,7 @@ class EndHandler(
         // (fleeCount), so voiding can never be used to dodge flee penalties.
         if (isRanked && winTrade.voided && result.reason == EndReason.FORFEIT) {
             try {
-                formatStatsRepo.find(loserUuid, match.format, seasonName)?.let { s ->
-                    formatStatsRepo.save(s.copy(fleeCount = s.fleeCount + 1))
-                }
+                com.gashi.cobbleranked.feature.battle.WinTradeGuard.recordVoidedForfeit(loserUuid, match.format, seasonName)
             } catch (e: Exception) {
                 CobbleRankedMod.logger.warn("[EndHandler] Could not record the forfeit of voided match ${match.id}: ${e.message}")
             }

@@ -461,7 +461,7 @@ class SeasonManager(
         // Anti win-trading: players with too many voided matches this season lose the season reward
         // and the places below move up. A DB error here propagates so the format is retried later
         // instead of paying a win-trader.
-        val retained = com.gashi.cobbleranked.feature.battle.WinTradeGuard.retainedPlayers(seasonName, forPayout = recordRetentions)
+        val retained = com.gashi.cobbleranked.feature.battle.WinTradeGuard.retainedPlayers(seasonName, forPayout = recordRetentions, seasonAuthority = isBattleServer)
         val fetchLimit = if (retained.isEmpty() || limit == Int.MAX_VALUE) limit else limit + retained.size
         val raw = formatStatsRepo.findTopEligibleByFormat(
             format, seasonName, fetchLimit,
@@ -780,7 +780,7 @@ class SeasonManager(
         // redistribution use the same list. Not allowed here (not the production authority) or
         // DB error: leave the season unsettled for the authority's next boot.
         try {
-            com.gashi.cobbleranked.feature.battle.WinTradeGuard.retainedPlayers(lastEnded.name, forPayout = true)
+            com.gashi.cobbleranked.feature.battle.WinTradeGuard.retainedPlayers(lastEnded.name, forPayout = true, seasonAuthority = isBattleServer)
         } catch (e: Exception) {
             logger.warn("[Reconcile] Season '${lastEnded.name}': retention list not frozen here (${e.message}); not settling")
             return
