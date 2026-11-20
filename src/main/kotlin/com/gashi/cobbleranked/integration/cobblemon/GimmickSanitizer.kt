@@ -40,6 +40,36 @@ object GimmickSanitizer {
         }
     }
 
+    /** GenesisForms' HabilidadMega.revertirCopia(Pokemon) (sc39+), looked up once (null = older GenesisForms). */
+    private val revertirCopiaGenesis: java.lang.reflect.Method? by lazy {
+        try {
+            Class.forName("me.unariginal.genesisforms.utils.HabilidadMega").getMethod("revertirCopia", Pokemon::class.java)
+        } catch (e: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * 2.2.13 (Codex): takes a battle COPY out of its outside-battle mega with GenesisForms' own logic (an ability edited
+     * while mega is kept, else the saved base ability comes back), so the simulation and the final copy agree with what
+     * GenesisForms does on the real Pokémon. Older GenesisForms: the 2.2.2 steps. True when the copy was mega.
+     */
+    fun revertirCopia(copia: Pokemon): Boolean {
+        revertirCopiaGenesis?.let { m ->
+            return try {
+                m.invoke(null, copia) as? Boolean ?: false
+            } catch (e: Throwable) {
+                logger.warn("[Gimmick] GenesisForms no pudo revertir la copia ${copia.uuid}: ${e.message}")
+                false
+            }
+        }
+        if (!copia.features.removeIf { it.name.equals("mega_evolution", ignoreCase = true) }) return false
+        copia.updateAspects()
+        copia.updateForm()
+        restauraHabilidadBase(copia)
+        return true
+    }
+
     private val FORMAS_COMBATE = setOf("mega", "mega_x", "mega-x", "mega_y", "mega-y", "mega_z", "mega-z", "primal")
 
     /**
@@ -68,10 +98,7 @@ object GimmickSanitizer {
         return try {
             if (pokemon.features.none { it.name.equals("mega_evolution", ignoreCase = true) }) return null
             val c = pokemon.clone()
-            c.features.removeIf { it.name.equals("mega_evolution", ignoreCase = true) }
-            c.updateAspects()
-            c.updateForm()
-            restauraHabilidadBase(c)
+            revertirCopia(c)
             c
         } catch (e: Throwable) {
             logger.warn("[Gimmick] no se pudo simular la copia de ${pokemon.uuid}: ${e.message}")
@@ -90,7 +117,8 @@ object GimmickSanitizer {
     fun habilidadEfectiva(pokemon: Pokemon): Simulacion? {
         return try {
             if (pokemon.features.none { it.name.equals("mega_evolution", ignoreCase = true) }) {
-                Simulacion(pokemon.ability.name, false)
+                // 2.2.13 (Codex): in this same server task, a record or forced battle aspect left on a non-mega one
+                Simulacion(pokemon.ability.name, necesitaReentrar(pokemon))
             } else {
                 val c = copiaFinal(pokemon) ?: return null
                 Simulacion(c.ability.name, c.persistentData.contains("sc_hab_base"))
@@ -178,14 +206,10 @@ object GimmickSanitizer {
             // con un Garchomp. Al devolverlo a su forma base, si lleva la megapiedra Showdown pone
             // `canMegaEvo` y la regla normal vuelve a aplicarse: o Mega o Tera, nunca las dos.
             // Mismos pasos que `CobblemonEventHandler.revertMega` de GenesisForms. Solo toca el clon.
-            if (clone.features.removeIf { it.name.equals("mega_evolution", ignoreCase = true) }) {
-                clone.updateAspects()
-                clone.updateForm()
-                // 2.2.2 (ticket #0035, GenesisForms sc18+): the mega ability is no longer forced, so the plain removal
-                // above would leave the base form with what Cobblemon maps the mega ability to (Sableye: Keen Eye
-                // instead of Prankster). GenesisForms' saved base ability is put back on the CLONE, exactly as its own
-                // revertMega does. Optional: an older GenesisForms without HabilidadMega leaves it as before.
-                if (restauraHabilidadBase(clone)) changes += "habilidad-base"
+            // 2.2.2/2.2.13 (ticket #0035, GenesisForms sc18+): the mega ability is no longer forced, so a plain removal
+            // would leave the base form with what Cobblemon maps the mega ability to (Sableye: Keen Eye instead of
+            // Prankster). GenesisForms' own copy revert is used on the CLONE (an edit made while mega is kept).
+            if (revertirCopia(clone)) {
                 changes += "mega-fuera-de-combate"
             }
             // 2.2.5: the validator refuses the cases where this can happen; a clone still owing its base ability here is logged
