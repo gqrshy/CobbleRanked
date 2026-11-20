@@ -30,6 +30,27 @@ object GimmickSanitizer {
 
     private val logger = LoggerFactory.getLogger("CobbleRanked-GimmickSanitizer")
 
+    /** GenesisForms' HabilidadMega.restaurar(Pokemon), looked up once (null = not installed / older version). */
+    private val restaurarHabilidad: java.lang.reflect.Method? by lazy {
+        try {
+            Class.forName("me.unariginal.genesisforms.utils.HabilidadMega").getMethod("restaurar", Pokemon::class.java)
+        } catch (e: Throwable) {
+            logger.info("[Gimmick] GenesisForms sin HabilidadMega: la copia mega no recupera su habilidad base")
+            null
+        }
+    }
+
+    /** 2.2.2: puts GenesisForms' saved pre-mega ability back on a clone that was just taken out of its mega. */
+    internal fun restauraHabilidadBase(clone: Pokemon): Boolean {
+        val m = restaurarHabilidad ?: return false
+        return try {
+            m.invoke(null, clone) as? Boolean ?: false
+        } catch (e: Throwable) {
+            logger.warn("[Gimmick] no se pudo restaurar la habilidad base de la copia ${clone.uuid}: ${e.message}")
+            false
+        }
+    }
+
     private val MEGA_DEVICES = setOf("key_stone", "mega_ring", "mega_bracelet", "mega_cuff", "mega_charm")
     private val Z_DEVICES = setOf("z_ring", "z_power_ring", "sparkling_stone")
 
@@ -99,6 +120,11 @@ object GimmickSanitizer {
             if (clone.features.removeIf { it.name.equals("mega_evolution", ignoreCase = true) }) {
                 clone.updateAspects()
                 clone.updateForm()
+                // 2.2.2 (ticket #0035, GenesisForms sc18+): the mega ability is no longer forced, so the plain removal
+                // above would leave the base form with what Cobblemon maps the mega ability to (Sableye: Keen Eye
+                // instead of Prankster). GenesisForms' saved base ability is put back on the CLONE, exactly as its own
+                // revertMega does. Optional: an older GenesisForms without HabilidadMega leaves it as before.
+                if (restauraHabilidadBase(clone)) changes += "habilidad-base"
                 changes += "mega-fuera-de-combate"
             }
 
