@@ -134,7 +134,14 @@ object TeamValidator {
             errors.add(ValidationError(pokemon, ValidationErrorType.FORMAT_VIOLATION,
                 "§c$speciesName tiene pendiente volver a su habilidad o forma normal. Vuelve a entrar al servidor e inténtalo de nuevo."))
         }
-        val habilidades = linkedSetOf(pokemon.ability.name)
+        // 2.2.9 (Codex): a Pokémon mega evolved outside battle enters with its BASE ability (the copy is taken out of its
+        // mega), so its temporary mega ability is not checked: only the copy's (below, server thread; else the adapter)
+        val esMega = try {
+            pokemon.features.any { it.name.equals("mega_evolution", ignoreCase = true) }
+        } catch (_: Throwable) {
+            false
+        }
+        val habilidades = if (esMega) linkedSetOf<String>() else linkedSetOf(pokemon.ability.name)
         // 2.2.8 (Codex): on the server thread, the ability the battle copy will REALLY have (a throwaway clone out of its
         // mega, exactly as GimmickSanitizer does: GenesisForms may land on another form's slot, so the saved name alone
         // could refuse a team for an ability it will never have). Off the server thread nothing is cloned; the battle
