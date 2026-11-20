@@ -124,7 +124,9 @@ class MongoFormatStatsRepository(
                     "\$set", Document()
                         .append("flee_count", Document("\$add", listOf(keep("flee_count", 0), 1)))
                         .append("elo", keep("elo", d.elo))
-                        .append("highest_elo", keep("highest_elo", d.highestElo))
+                        // Migrated docs may lack highest_elo: fall back to their own elo, and to the
+                        // default only when elo is missing too.
+                        .append("highest_elo", Document("\$ifNull", listOf("\$highest_elo", keep("elo", d.highestElo))))
                         .append("rd", keep("rd", d.rd))
                         .append("volatility", keep("volatility", d.volatility))
                         .append("matches", keep("matches", d.matches))
