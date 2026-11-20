@@ -49,7 +49,9 @@ class EndHandler(
     suspend fun evaluateWinTrade(
         match: Match,
         result: MatchResult,
-        battleCreated: Boolean = true
+        battleCreated: Boolean = true,
+        /** Active season when the battle closed (pinned by the caller before any DB wait). */
+        seasonAtClose: String? = null
     ): com.gashi.cobbleranked.feature.battle.WinTradeGuard.Verdict {
         val endWinner = result.winnerUuids.firstOrNull()
         val endLoser = result.loserUuids.firstOrNull()
@@ -61,6 +63,11 @@ class EndHandler(
             // counts for the pair limit, but is stored seasonless so it never becomes a season
             // mark that could cost either player the season reward.
             !battleCreated -> com.gashi.cobbleranked.feature.battle.WinTradeGuard.Booking.NoSeason
+            // Non-ranked: booked in the season active when the battle CLOSED (InSeason re-checks it
+            // is still active in the DB under the share lock), so a close just before a season
+            // change never lands as a mark in the new season.
+            match.type != MatchType.RANKED && seasonAtClose != null ->
+                com.gashi.cobbleranked.feature.battle.WinTradeGuard.Booking.InSeason(seasonAtClose)
             match.type != MatchType.RANKED -> com.gashi.cobbleranked.feature.battle.WinTradeGuard.Booking.ActiveSeason
             match.seasonName != null -> com.gashi.cobbleranked.feature.battle.WinTradeGuard.Booking.InSeason(match.seasonName)
             else -> com.gashi.cobbleranked.feature.battle.WinTradeGuard.Booking.NoSeason

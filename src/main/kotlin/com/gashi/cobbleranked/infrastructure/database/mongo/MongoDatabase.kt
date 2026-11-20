@@ -23,8 +23,11 @@ class MongoDatabase(private val config: MongoDbConfig) : Database {
         MongoPlayerStatsRepository(database!!)
     }
 
+    /** True once the unique (uuid, format, season_name) index is verified; gates upserting increments. */
+    @Volatile private var formatStatsUnique = false
+
     override val formatStatsRepository: FormatStatsRepository by lazy {
-        MongoFormatStatsRepository(database!!)
+        MongoFormatStatsRepository(database!!) { formatStatsUnique }
     }
 
     override val seasonRepository: SeasonRepository by lazy {
@@ -76,7 +79,7 @@ class MongoDatabase(private val config: MongoDbConfig) : Database {
             val uniqueThere = existing.any { ix ->
                 (ix.get("key") as? com.gashi.shaded.bson.Document)?.keys?.toList() == keyNames && ix.getBoolean("unique", false)
             }
-            if (uniqueThere) return
+            if (uniqueThere) { formatStatsUnique = true; return }
 
             val keys = com.gashi.shaded.bson.Document("uuid", 1).append("format", 1).append("season_name", 1)
             // Never deletes data. MongoDB refuses two indexes on the same keys that differ only in
@@ -92,6 +95,7 @@ class MongoDatabase(private val config: MongoDbConfig) : Database {
             }.forEach { ix -> try { coll.dropIndex(ix.getString("name")) } catch (_: Exception) {} }
             try {
                 coll.createIndex(keys, IndexOptions().unique(true).name(UNIQUE_FORMAT_STATS_INDEX))
+                formatStatsUnique = true
             } catch (e: Exception) {
                 logger.error("format_stats: duplicate (uuid, format, season_name) documents exist, unique index not created; merge them by hand (${e.message})")
                 try { coll.createIndex(keys) } catch (_: Exception) {}

@@ -13,7 +13,11 @@ import kotlinx.coroutines.withContext
 import com.gashi.shaded.bson.Document
 import java.util.UUID
 
-class MongoFormatStatsRepository(private val database: MongoDatabase) : FormatStatsRepository {
+class MongoFormatStatsRepository(
+    private val database: MongoDatabase,
+    /** True once the unique (uuid, format, season_name) index exists (MongoDatabase verifies it). */
+    private val uniqueIndexReady: () -> Boolean = { false }
+) : FormatStatsRepository {
 
     private val collection get() = database.getCollection("format_stats")
 
@@ -107,13 +111,20 @@ class MongoFormatStatsRepository(private val database: MongoDatabase) : FormatSt
     override suspend fun incrementFleeCount(uuid: UUID, format: BattleFormat, seasonName: String): Unit =
         withContext(Dispatchers.IO) {
             val d = FormatStats(uuid, format, seasonName)
+            val filter = Filters.and(
+                Filters.eq("uuid", uuid.toString()),
+                Filters.eq("format", format.name),
+                Filters.eq("season_name", seasonName)
+            )
+            if (!uniqueIndexReady()) {
+                // Without the unique index an upsert racing a save could create a second document:
+                // only increment an existing one (a player with no stats row loses this one flee).
+                collection.updateOne(filter, Document("\$inc", Document("flee_count", 1)))
+                return@withContext
+            }
             // One atomic upsert: $inc on an existing document, defaults only when it is created.
             collection.updateOne(
-                Filters.and(
-                    Filters.eq("uuid", uuid.toString()),
-                    Filters.eq("format", format.name),
-                    Filters.eq("season_name", seasonName)
-                ),
+                filter,
                 Document("\$inc", Document("flee_count", 1)).append(
                     "\$setOnInsert", Document()
                         .append("elo", d.elo)

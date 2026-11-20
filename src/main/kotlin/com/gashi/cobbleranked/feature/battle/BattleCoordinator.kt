@@ -339,6 +339,8 @@ class BattleCoordinator(
                 "state=${currentState::class.simpleName}"
         )
         val teams = matchTeams[matchId] ?: emptyMap()
+        // Season the battle closed in, pinned now (before any DB wait) for the win-trade booking.
+        val seasonAtClose = ServiceLocator.seasonManager?.currentSeason?.name
 
         // Stop every clock NOW, not after EndHandler's 5+ seconds of delays: until then the battle
         // may still be live, and a turn timer, the chess clock or the match clock firing into a
@@ -357,7 +359,11 @@ class BattleCoordinator(
                 // worst case) and always returns the verdict that matches what was stored, so it is
                 // never overridden here by a payout while a void may be stored or committing.
                 val winTrade = try {
-                    endHandler.evaluateWinTrade(match, result, battleCreated = currentState is MatchState.InProgress)
+                    endHandler.evaluateWinTrade(
+                        match, result,
+                        battleCreated = currentState is MatchState.InProgress,
+                        seasonAtClose = seasonAtClose
+                    )
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
