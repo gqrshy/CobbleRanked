@@ -11,6 +11,14 @@
   enganche en `EndHandler` (sin ELO/stats/misiones/comandos de premio, chat + subtítulo), retención en
   `SeasonManager.eligibleTop` (los de debajo suben), aviso al entrar, `/rankedadmin wintrade [jugador|prueba]`.
   2.2.16: también cuenta casual/random (la cola casual paga los mismos comandos de victoria).
+- **Codex:** 9 rondas (2.2.15→2.2.24), todo lo encontrado arreglado. Clave: tablas por ámbito `wt_<scope>_*` (prod
+  `red`, Pruebas `pruebas`: Pruebas COMPARTE la BD `cobbleranked` con producción), una transacción por partida (bloqueo
+  de pareja + bloqueo compartido de la fila de temporada), lista de retenidos congelada al cerrar la temporada, solo la
+  autoridad de temporada de `red` paga. Fuera de alcance (acordado): pago solo a jugador conectado dentro de 30 s (diseño previo).
+- **Verificado:** 79 tests JUnit; `/rankedadmin wintrade prueba` = «autoprueba OK» en Pruebas en cada versión hasta 2.2.23
+  (2.2.24 en Pruebas, autoprueba y ronda 10 de Codex en curso al relevo).
+- **Pendiente:** ronda 10 → «Sin hallazgos»; revisión de Codex del diff contra lo vivo; armar para Kanto+Kalos en el
+  reinicio del **22-11** (el 21-11 ya lleva 2.2.14); novedad para jugadores (con OK de Felix). Season 4 acaba hoy: aplica a Season 5.
 
 ## 2026-11-20 12:00 UTC · 2.2.2-2.2.14 · copias de ranked con la habilidad base (ticket #0035)
 - **Pedido (Felix, ticket #0035 YioKM):** 2 Sableye no sacaban Espejo Mágico al megaevolucionar; «de raíz» y quitar el
