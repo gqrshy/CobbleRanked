@@ -59,9 +59,12 @@ class EndHandler(
         val endWinner = result.winnerUuids.firstOrNull()
         val endLoser = result.loserUuids.firstOrNull()
         val winTrade = if (endWinner != null && endLoser != null && endWinner != endLoser) {
-            com.gashi.cobbleranked.feature.battle.WinTradeGuard.evaluate(
-                match.id, if (match.type == MatchType.RANKED) match.seasonName else null, match.format, endWinner, endLoser
-            )
+            val booking = when {
+                match.type != MatchType.RANKED -> com.gashi.cobbleranked.feature.battle.WinTradeGuard.Booking.ActiveSeason
+                match.seasonName != null -> com.gashi.cobbleranked.feature.battle.WinTradeGuard.Booking.InSeason(match.seasonName)
+                else -> com.gashi.cobbleranked.feature.battle.WinTradeGuard.Booking.NoSeason
+            }
+            com.gashi.cobbleranked.feature.battle.WinTradeGuard.evaluate(match.id, booking, match.format, endWinner, endLoser)
         } else {
             com.gashi.cobbleranked.feature.battle.WinTradeGuard.Verdict.ALLOW
         }

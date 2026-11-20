@@ -24,7 +24,11 @@ data class AntiWinTradeConfig(
     /** Two accounts on the same IP never get ELO or rewards against each other. */
     val sameIpNeverCounts: Boolean = true,
     /** Voided matches in a season that cost the season-end reward. 0 = never retain. */
-    val seasonRewardRetainAt: Int = 5
+    val seasonRewardRetainAt: Int = 5,
+    /** Tables this server writes to (wt_<scope>_*). Empty = the global-queue group ("red" / "pruebas"). */
+    val scope: String = "",
+    /** Scope whose marks decide season retention, on every server (production's). */
+    val retentionScope: String = "red"
 )
 
 @Serializable

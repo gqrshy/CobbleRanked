@@ -69,3 +69,8 @@ antiWinTrade:
   windowHours: 24
   sameIpNeverCounts: true
   seasonRewardRetainAt: 5
+  # Tables this server writes to (wt_<scope>_*); empty = globalQueue.group, so Pruebas
+  # ("pruebas") never marks production players ("red").
+  scope: ""
+  # Marks that decide season retention, on every server (production's).
+  retentionScope: "red"
