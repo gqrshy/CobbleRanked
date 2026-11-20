@@ -109,7 +109,7 @@ object WinTradeGuard {
 
     /** Only the server writing to the retention scope (production) may freeze a retention list. */
     private fun isRetentionAuthority(): Boolean =
-        ServiceLocator.config.main.seasonAuthority && logScope() == retentionScope()
+        ServiceLocator.seasonManager?.isSeasonAuthority == true && logScope() == retentionScope()
 
     private fun logT(scope: String) = "wt_${scope}_log"
     private fun pairT(scope: String) = "wt_${scope}_pair"
@@ -260,6 +260,9 @@ object WinTradeGuard {
 
     // Worst case 5 + 2 s of the end handler's 30 s budget; with a healthy DB a few ms.
     private const val EVAL_TIMEOUT_MS = 5_000L
+    private const val COMMIT_WAIT_MS = 6_000L
+
+    @Volatile private var warnedNoSql = false
 
     private class Decided(val verdict: Verdict, val season: String?)
 
@@ -284,7 +287,13 @@ object WinTradeGuard {
         val sameIp = c.sameIpNeverCounts && ipW != null && ipW == ipL
         // Same IP needs no database: it is voided even when the DB is down or slow.
         val offline = if (sameIp) Verdict(true, Reason.SAME_IP, 0, false) else Verdict.ALLOW
-        val db = sqlDb() ?: return offline
+        val db = sqlDb() ?: run {
+            if (!warnedNoSql) {
+                warnedNoSql = true
+                CobbleRankedMod.logger.error("[WinTrade] antiWinTrade needs a SQL database (MariaDB/MySQL/SQLite); with this storage only the same-IP rule applies and season retention is OFF")
+            }
+            return offline
+        }
         val (a, b) = if (winner.toString() < loser.toString()) winner to loser else loser to winner
 
         // state: PENDING -> COMMITTING (the transaction claims it right before its commit) or
@@ -300,8 +309,14 @@ object WinTradeGuard {
                     CobbleRankedMod.logger.warn("[WinTrade] Match $matchId: evaluation over $EVAL_TIMEOUT_MS ms; ${if (sameIp) "same IP: voided" else "paid"}, nothing stored")
                     return offline
                 }
-                // Already committing: its outcome is the truth, so wait for it.
-                job.await()
+                // Already committing: its outcome is the truth, so wait for it (bounded too: a stuck
+                // COMMIT must not eat the end handler budget). Unknown -> stored row, else the
+                // decision being committed.
+                withTimeoutOrNull(COMMIT_WAIT_MS) { job.await() } ?: run {
+                    val chosen = storedVerdict(db, scope, matchId) ?: committing.get() ?: offline
+                    CobbleRankedMod.logger.warn("[WinTrade] Match $matchId: commit still running after ${COMMIT_WAIT_MS} ms; using anulada=${chosen.voided}")
+                    return chosen
+                }
             }
         } catch (e: Exception) {
             // Usually a rollback (nothing stored). But a COMMIT whose reply was lost may have

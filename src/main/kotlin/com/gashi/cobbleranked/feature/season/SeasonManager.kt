@@ -56,6 +56,9 @@ class SeasonManager(
     private val isBattleServer: Boolean
         get() = seasonAuthority && (!crossServerConfig.enabled || crossServerConfig.isBattleServer())
 
+    /** Same authority check as season rotation (anti win-trading payouts reuse it). */
+    val isSeasonAuthority: Boolean get() = isBattleServer
+
     var currentSeason: Season? = null
         private set
 
