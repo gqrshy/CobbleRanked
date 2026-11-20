@@ -439,9 +439,11 @@ object WinTradeGuard {
         }
         var verdict = decided.verdict
 
-        // Notice data only: bounded and optional, never changes the verdict.
+        // Notice data only: bounded and optional, never changes the verdict. Only where this
+        // server's marks are the ones the season payout counts (production): Pruebas' own marks
+        // never decide a retention, so it must not warn about one.
         val season = decided.season
-        if (verdict.voided && season != null) {
+        if (verdict.voided && season != null && scope == retentionScope()) {
             val flags = try {
                 awaitOrCancel(2_000) {
                     mapOf(winner to seasonFlags(db, scope, season, winner), loser to seasonFlags(db, scope, season, loser))

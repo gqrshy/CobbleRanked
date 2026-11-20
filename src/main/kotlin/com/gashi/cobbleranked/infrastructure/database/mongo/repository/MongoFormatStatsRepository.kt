@@ -116,28 +116,30 @@ class MongoFormatStatsRepository(
                 Filters.eq("format", format.name),
                 Filters.eq("season_name", seasonName)
             )
-            if (!uniqueIndexReady()) {
-                // Without the unique index an upsert racing a save could create a second document:
-                // only increment an existing one (a player with no stats row loses this one flee).
-                collection.updateOne(filter, Document("\$inc", Document("flee_count", 1)))
-                return@withContext
-            }
-            // One atomic upsert: $inc on an existing document, defaults only when it is created.
+            fun keep(field: String, default: Any?) = Document("\$ifNull", listOf("\$$field", default))
+            // Pipeline update (one atomic write): a null/missing flee_count counts as 0, existing
+            // fields are kept, defaults only fill a document this upsert creates.
+            val pipeline = listOf(
+                Document(
+                    "\$set", Document()
+                        .append("flee_count", Document("\$add", listOf(keep("flee_count", 0), 1)))
+                        .append("elo", keep("elo", d.elo))
+                        .append("highest_elo", keep("highest_elo", d.highestElo))
+                        .append("rd", keep("rd", d.rd))
+                        .append("volatility", keep("volatility", d.volatility))
+                        .append("matches", keep("matches", d.matches))
+                        .append("wins", keep("wins", d.wins))
+                        .append("current_streak", keep("current_streak", d.currentStreak))
+                        .append("best_streak", keep("best_streak", d.bestStreak))
+                        .append("last_match_at", keep("last_match_at", d.lastMatchAt))
+                )
+            )
+            // Without the verified unique index an upsert racing a save could create a second
+            // document, so then only an existing document is updated.
             collection.updateOne(
                 filter,
-                Document("\$inc", Document("flee_count", 1)).append(
-                    "\$setOnInsert", Document()
-                        .append("elo", d.elo)
-                        .append("highest_elo", d.highestElo)
-                        .append("rd", d.rd)
-                        .append("volatility", d.volatility)
-                        .append("matches", d.matches)
-                        .append("wins", d.wins)
-                        .append("current_streak", d.currentStreak)
-                        .append("best_streak", d.bestStreak)
-                        .append("last_match_at", d.lastMatchAt)
-                ),
-                com.gashi.shaded.mongodb.client.model.UpdateOptions().upsert(true)
+                pipeline,
+                com.gashi.shaded.mongodb.client.model.UpdateOptions().upsert(uniqueIndexReady())
             )
             Unit
         }
