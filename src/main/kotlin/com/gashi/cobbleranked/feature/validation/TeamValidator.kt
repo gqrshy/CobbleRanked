@@ -125,10 +125,21 @@ object TeamValidator {
             }
         }
 
-        val abilityNormalized = normalizeMoveName(pokemon.ability.name)
-        if (config.abilities.any { normalizeBlacklistEntry(it) == abilityNormalized }) {
-            errors.add(ValidationError(pokemon, ValidationErrorType.BLACKLISTED_ABILITY,
-                LangService.getColored("validation_blacklisted_ability", "{pokemon}" to speciesName, "{ability}" to pokemon.ability.name)))
+        // 2.2.3 (Codex, ticket #0035): a Pokémon mega evolved outside battle carries its mega ability now, but it enters
+        // the battle with GenesisForms' saved base ability (GimmickSanitizer puts it back on the clone), so both count
+        val habilidades = linkedSetOf(pokemon.ability.name)
+        try {
+            val base = pokemon.persistentData.getCompound("sc_hab_base").getString("name")
+            if (base.isNotBlank()) habilidades += base
+        } catch (_: Throwable) {
+        }
+        for (habilidad in habilidades) {
+            val abilityNormalized = normalizeMoveName(habilidad)
+            if (config.abilities.any { normalizeBlacklistEntry(it) == abilityNormalized }) {
+                errors.add(ValidationError(pokemon, ValidationErrorType.BLACKLISTED_ABILITY,
+                    LangService.getColored("validation_blacklisted_ability", "{pokemon}" to speciesName, "{ability}" to habilidad)))
+                break
+            }
         }
 
         val heldItem = pokemon.heldItem()
