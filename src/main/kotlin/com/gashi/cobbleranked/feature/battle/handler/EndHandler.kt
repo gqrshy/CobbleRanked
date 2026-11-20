@@ -68,7 +68,9 @@ class EndHandler(
             // change never lands as a mark in the new season.
             match.type != MatchType.RANKED && seasonAtClose != null ->
                 com.gashi.cobbleranked.feature.battle.WinTradeGuard.Booking.InSeason(seasonAtClose)
-            match.type != MatchType.RANKED -> com.gashi.cobbleranked.feature.battle.WinTradeGuard.Booking.ActiveSeason
+            // No season active when it closed (between seasons): counts for the pair limit only,
+            // never a mark in a season that opens afterwards.
+            match.type != MatchType.RANKED -> com.gashi.cobbleranked.feature.battle.WinTradeGuard.Booking.NoSeason
             match.seasonName != null -> com.gashi.cobbleranked.feature.battle.WinTradeGuard.Booking.InSeason(match.seasonName)
             else -> com.gashi.cobbleranked.feature.battle.WinTradeGuard.Booking.NoSeason
         }

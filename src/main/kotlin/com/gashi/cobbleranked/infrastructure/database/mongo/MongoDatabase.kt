@@ -76,8 +76,10 @@ class MongoDatabase(private val config: MongoDbConfig) : Database {
         val keyNames = listOf("uuid", "format", "season_name")
         try {
             val existing = coll.listIndexes().toList()
+            // Only a FULL unique index counts: a partial one allows duplicates outside its filter.
             val uniqueThere = existing.any { ix ->
-                (ix.get("key") as? com.gashi.shaded.bson.Document)?.keys?.toList() == keyNames && ix.getBoolean("unique", false)
+                (ix.get("key") as? com.gashi.shaded.bson.Document)?.keys?.toList() == keyNames &&
+                    ix.getBoolean("unique", false) && !ix.containsKey("partialFilterExpression")
             }
             if (uniqueThere) { formatStatsUnique = true; return }
 
