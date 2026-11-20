@@ -54,4 +54,15 @@ class WinTradeGuardTest {
         assertEquals("2 h", WinTradeMessages.duration(2 * 3_600_000L))
         assertEquals("3 h 5 min", WinTradeMessages.duration(3 * 3_600_000L + 5 * 60_000L))
     }
+
+    @Test
+    fun rewardsComeBackWhenTheWindowDropsBelowTheLimit() {
+        val h = 3_600_000L
+        // 3 earlier matches + this one, limit 3: the 2nd oldest must expire.
+        assertEquals(8_000L, WinTradeGuard.msUntilRewarded(listOf(1_000L, 2_000L, 3_000L), 4_000L, 10_000L, 3))
+        // 6 earlier in a 24 h window (one per hour from t=0), now t=6h, limit 3: 5th oldest (t=4h) must expire.
+        val prior = (0L until 6L).map { it * h }
+        assertEquals(22 * h, WinTradeGuard.msUntilRewarded(prior, 6 * h, 24 * h, 3))
+        assertEquals(0L, WinTradeGuard.msUntilRewarded(emptyList(), 0L, 24 * h, 0))
+    }
 }

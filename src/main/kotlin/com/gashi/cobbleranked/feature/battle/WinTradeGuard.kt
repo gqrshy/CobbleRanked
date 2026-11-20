@@ -146,12 +146,18 @@ object WinTradeGuard {
 
     /**
      * Decide and record the match. Call once per finished match with a winner and a loser.
-     * Returns [Verdict.ALLOW] when the guard is off, the database is unavailable or slower than
-     * [EVAL_TIMEOUT_MS] (the end handler has a 30 s budget and must still pay honest players).
+     *
+     * [seasonName] = the season a ranked match is rated in; null = book it in the season active in
+     * the shared DB right now (casual/random, or a ranked match whose season already closed), or in
+     * no season when none is active (the pair limit and the IP rule still apply).
+     *
+     * One verdict decides both the payout and the stored row: the read phase is bounded by
+     * [EVAL_TIMEOUT_MS] and writes nothing, so a timeout pays the match and leaves no trace; once a
+     * verdict exists it is honoured even if storing it is slow or fails.
      */
     suspend fun evaluate(
         matchId: UUID,
-        seasonName: String,
+        seasonName: String?,
         format: BattleFormat,
         winner: UUID,
         loser: UUID
@@ -163,85 +169,137 @@ object WinTradeGuard {
         val ipW = ips?.get(winner) ?: ipOf(matchId, winner)
         val ipL = ips?.get(loser) ?: ipOf(matchId, loser)
         val sameIp = c.sameIpNeverCounts && ipW != null && ipW == ipL
-        // await() is cancellable even when the JDBC call inside is not: a stuck query can never
-        // hold the end handler past the timeout.
-        val job = ServiceLocator.modScope.async { evaluateInDb(db, c, matchId, seasonName, format, winner, loser, sameIp) }
-        return try {
-            withTimeoutOrNull(EVAL_TIMEOUT_MS) { job.await() } ?: run {
-                CobbleRankedMod.logger.warn("[WinTrade] Evaluation of match $matchId took over ${EVAL_TIMEOUT_MS} ms, rating it normally")
-                Verdict.ALLOW
-            }
+        val (a, b) = if (winner.toString() < loser.toString()) winner to loser else loser to winner
+
+        // 1) Read phase (no writes). await() is cancellable even when JDBC is not.
+        val read = ServiceLocator.modScope.async { readPhase(db, c, matchId, seasonName, a, b, sameIp) }
+        val decided = try {
+            withTimeoutOrNull(EVAL_TIMEOUT_MS) { read.await() }
         } catch (e: Exception) {
             CobbleRankedMod.logger.warn("[WinTrade] Could not evaluate match $matchId, rating it normally: ${e.message}")
-            Verdict.ALLOW
+            return Verdict.ALLOW
         }
-    }
-
-    private const val EVAL_TIMEOUT_MS = 8_000L
-
-    private suspend fun evaluateInDb(
-        db: SqlDatabase,
-        c: com.gashi.cobbleranked.infrastructure.config.model.AntiWinTradeConfig,
-        matchId: UUID,
-        seasonName: String,
-        format: BattleFormat,
-        winner: UUID,
-        loser: UUID,
-        sameIp: Boolean
-    ): Verdict {
-        ensureSchema(db)
-        val (a, b) = if (winner.toString() < loser.toString()) winner to loser else loser to winner
-        val now = System.currentTimeMillis()
-        val windowMs = c.windowHours.coerceAtLeast(1) * 3_600_000L
-        val since = now - windowMs
-
-        // A pair can never be in two matches at once (each player is in one match), so count-then-
-        // insert cannot race for the same pair.
-        val prior = db.queryOne(
-            "SELECT COUNT(*) AS n, MIN(created_at) AS oldest FROM wintrade_log " +
-                "WHERE uuid_a = ? AND uuid_b = ? AND created_at > ? AND match_id <> ?",
-            a.toString(), b.toString(), since, matchId.toString()
-        ) { rs -> rs.getInt("n") to rs.getLong("oldest") } ?: (0 to 0L)
-
-        var verdict = decide(prior.first, sameIp, c.maxMatchesPerPair)
-
-        // Idempotent: a re-run of the same match keeps its first, stored decision.
-        val stored = db.queryOne(
-            "SELECT voided, reason FROM wintrade_log WHERE match_id = ?", matchId.toString()
-        ) { rs -> (rs.getInt("voided") == 1) to rs.getString("reason") }
-        if (stored != null) {
-            val reason = runCatching { Reason.valueOf(stored.second) }.getOrDefault(Reason.NONE)
-            verdict = verdict.copy(voided = stored.first, reason = if (stored.first) reason else Reason.NONE,
-                lastRewarded = false)
-        } else {
-            db.execute(
-                "${insertIgnore(db)} wintrade_log (match_id, season_name, uuid_a, uuid_b, winner_uuid, format, created_at, voided, reason) " +
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                matchId.toString(), seasonName, a.toString(), b.toString(), winner.toString(), format.name, now,
-                if (verdict.voided) 1 else 0, verdict.reason.name
-            )
+        if (decided == null) {
+            read.cancel()
+            CobbleRankedMod.logger.warn("[WinTrade] Evaluation of match $matchId took over $EVAL_TIMEOUT_MS ms, rating it normally (nothing stored)")
+            return Verdict.ALLOW
         }
+        var verdict = decided.verdict
 
-        if (verdict.voided) {
-            // Only for the notice: once the void is stored, a failure here must not turn it back
-            // into a paid match.
-            val flags = try {
-                mapOf(winner to seasonFlags(db, seasonName, winner), loser to seasonFlags(db, seasonName, loser))
-            } catch (e: Exception) {
-                CobbleRankedMod.logger.warn("[WinTrade] Could not count season flags for match $matchId: ${e.message}")
-                emptyMap()
+        // 2) Store it, tied to the season row (INSERT ... SELECT FROM seasons WHERE is_active): the
+        //    season-close CAS on that row serialises with this insert, so a void lands either before
+        //    the close (and the distribution, which runs after the close, sees it) or not in that
+        //    season at all. The verdict above is final whatever happens here.
+        if (!decided.alreadyStored) {
+            val store = ServiceLocator.modScope.async {
+                storeVerdict(db, matchId, decided.season, a, b, winner, format, verdict)
             }
-            // The pair gets rewards again when the oldest match of the window expires (conservative).
-            val reset = if (verdict.reason == Reason.REPEAT && prior.second > 0) (prior.second + windowMs - now).coerceAtLeast(0) else 0
-            verdict = verdict.copy(seasonFlags = flags, msUntilReset = reset)
+            try {
+                withTimeoutOrNull(EVAL_TIMEOUT_MS) { store.await() }
+                    ?: CobbleRankedMod.logger.warn("[WinTrade] Storing match $matchId is slow; verdict applied anyway")
+            } catch (e: Exception) {
+                CobbleRankedMod.logger.warn("[WinTrade] Could not store match $matchId (verdict applied anyway): ${e.message}")
+            }
+        }
+
+        // 3) Notice data only: bounded, optional.
+        val season = decided.season
+        if (verdict.voided && season != null) {
+            val flags = try {
+                withTimeoutOrNull(3_000) {
+                    ServiceLocator.modScope.async {
+                        mapOf(winner to seasonFlags(db, season, winner), loser to seasonFlags(db, season, loser))
+                    }.await()
+                }
+            } catch (e: Exception) { null }
+            if (flags != null) verdict = verdict.copy(seasonFlags = flags)
         }
 
         CobbleRankedMod.logger.info(
-            "[WinTrade] match=$matchId formato=${format.name} ganador=$winner perdedor=$loser " +
+            "[WinTrade] match=$matchId temporada=${season ?: "-"} formato=${format.name} ganador=$winner perdedor=$loser " +
                 "partidasPareja=${verdict.pairMatches} mismaIp=$sameIp anulada=${verdict.voided} motivo=${verdict.reason}" +
                 if (verdict.voided) " marcasTemporada=${verdict.seasonFlags.values.joinToString("/")}" else ""
         )
         return verdict
+    }
+
+    private const val EVAL_TIMEOUT_MS = 8_000L
+
+    private class Decided(val verdict: Verdict, val season: String?, val alreadyStored: Boolean)
+
+    private suspend fun readPhase(
+        db: SqlDatabase,
+        c: com.gashi.cobbleranked.infrastructure.config.model.AntiWinTradeConfig,
+        matchId: UUID,
+        seasonName: String?,
+        a: UUID,
+        b: UUID,
+        sameIp: Boolean
+    ): Decided {
+        ensureSchema(db)
+        val season = seasonName ?: db.queryOne(
+            "SELECT name FROM seasons WHERE is_active = TRUE ORDER BY id DESC LIMIT 1"
+        ) { it.getString("name") }
+
+        // Re-run of the same match: its first, stored decision stands.
+        val stored = db.queryOne(
+            "SELECT voided, reason FROM wintrade_log WHERE match_id = ?", matchId.toString()
+        ) { rs -> (rs.getInt("voided") == 1) to rs.getString("reason") }
+
+        val now = System.currentTimeMillis()
+        val windowMs = c.windowHours.coerceAtLeast(1) * 3_600_000L
+        // A pair can never be in two matches at once (each player is in one match), so this
+        // count cannot race with another insert for the same pair.
+        val times = db.queryList(
+            "SELECT created_at FROM wintrade_log WHERE uuid_a = ? AND uuid_b = ? AND created_at > ? AND match_id <> ? " +
+                "ORDER BY created_at ASC",
+            a.toString(), b.toString(), now - windowMs, matchId.toString()
+        ) { it.getLong("created_at") }
+
+        var verdict = decide(times.size, sameIp, c.maxMatchesPerPair)
+        if (stored != null) {
+            val reason = runCatching { Reason.valueOf(stored.second) }.getOrDefault(Reason.NONE)
+            verdict = verdict.copy(voided = stored.first, reason = if (stored.first) reason else Reason.NONE, lastRewarded = false)
+        }
+        if (verdict.voided && verdict.reason == Reason.REPEAT) {
+            verdict = verdict.copy(msUntilReset = msUntilRewarded(times, now, windowMs, c.maxMatchesPerPair))
+        }
+        return Decided(verdict, season, stored != null)
+    }
+
+    /**
+     * Time until the pair may play a rewarded match again: when the matches still inside the window
+     * (the earlier ones in [priorTimes] plus this one, played [now]) drop to max - 1.
+     */
+    internal fun msUntilRewarded(priorTimes: List<Long>, now: Long, windowMs: Long, max: Int): Long {
+        if (max <= 0) return 0
+        val all = priorTimes.sorted() + now
+        val mustExpire = all.size - (max - 1)
+        if (mustExpire <= 0) return 0
+        return (all[mustExpire - 1] + windowMs - now).coerceAtLeast(0)
+    }
+
+    private suspend fun storeVerdict(
+        db: SqlDatabase, matchId: UUID, season: String?, a: UUID, b: UUID, winner: UUID,
+        format: BattleFormat, v: Verdict
+    ) {
+        val now = System.currentTimeMillis()
+        val cols = "(match_id, season_name, uuid_a, uuid_b, winner_uuid, format, created_at, voided, reason)"
+        val args = arrayOf<Any?>(matchId.toString(), season ?: "", a.toString(), b.toString(), winner.toString(),
+            format.name, now, if (v.voided) 1 else 0, v.reason.name)
+        val inserted = if (season != null) {
+            db.execute(
+                "${insertIgnore(db)} wintrade_log $cols SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? FROM seasons " +
+                    "WHERE name = ? AND is_active = TRUE",
+                *args, season
+            )
+        } else 0
+        if (inserted == 0) {
+            // No active season (or it closed a moment ago): keep the pair history without a season,
+            // so the pair limit still holds but no season count changes.
+            args[1] = ""
+            db.execute("${insertIgnore(db)} wintrade_log $cols VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", *args)
+        }
     }
 
     private suspend fun seasonFlags(db: SqlDatabase, seasonName: String, uuid: UUID): Int =
@@ -354,7 +412,9 @@ object WinTradeGuard {
     suspend fun selfTest(): List<String> {
         val db = sqlDb() ?: return listOf("no SQL database")
         ensureSchema(db)
-        val season = "WinTradeTest-${System.currentTimeMillis()}"
+        // The real active season: marks are only stored against an active season row.
+        val season = db.queryOne("SELECT name FROM seasons WHERE is_active = TRUE ORDER BY id DESC LIMIT 1") { it.getString("name") }
+            ?: return listOf("no hay temporada activa en la BD")
         val p1 = UUID.randomUUID()
         val p2 = UUID.randomUUID()
         val fails = mutableListOf<String>()
@@ -377,8 +437,16 @@ object WinTradeGuard {
             val dup = UUID.randomUUID()
             evaluate(dup, season, BattleFormat.SINGLES, p1, p2)
             evaluate(dup, season, BattleFormat.SINGLES, p1, p2)
-            val rows = db.queryOne("SELECT COUNT(*) AS n FROM wintrade_log WHERE season_name = ?", season) { it.getInt("n") } ?: -1
+            val rows = db.queryOne("SELECT COUNT(*) AS n FROM wintrade_log WHERE uuid_a IN (?, ?)", p1.toString(), p2.toString()) { it.getInt("n") } ?: -1
             if (rows != 7) fails += "filas en wintrade_log=$rows, esperado 7 (repetir una partida no debe duplicar)"
+            // A season that is not the active one never gains a mark (stored with no season).
+            val closedMatch = UUID.randomUUID()
+            evaluate(closedMatch, "WinTradeTest-cerrada", BattleFormat.SINGLES, p1, p2)
+            val closedSeason = db.queryOne("SELECT season_name FROM wintrade_log WHERE match_id = ?", closedMatch.toString()) { it.getString("season_name") }
+            if (closedSeason != "") fails += "partida de temporada cerrada guardada en '$closedSeason', esperado sin temporada"
+            if (seasonFlags(db, "WinTradeTest-cerrada", p1) != 0) fails += "la temporada cerrada ganó marcas"
+            val reset = msUntilRewarded(listOf(1_000L, 2_000L, 3_000L), 4_000L, 10_000L, 3)
+            if (reset != 8_000L) fails += "tiempo hasta volver a contar=$reset, esperado 8000"
             val retained = retainedPlayers(season)
             val shouldRetain = saved.seasonRewardRetainAt in 1..seasonFlags(db, season, p1)
             if ((p1 in retained) != shouldRetain) fails += "retención p1=${p1 in retained}, esperado $shouldRetain"
@@ -391,8 +459,8 @@ object WinTradeGuard {
             fails += "excepción: ${e.message}"
         } finally {
             try {
-                db.execute("DELETE FROM wintrade_log WHERE season_name = ?", season)
-                db.execute("DELETE FROM wintrade_retained WHERE season_name = ?", season)
+                db.execute("DELETE FROM wintrade_log WHERE uuid_a IN (?, ?) OR uuid_b IN (?, ?)", p1.toString(), p2.toString(), p1.toString(), p2.toString())
+                db.execute("DELETE FROM wintrade_retained WHERE uuid IN (?, ?)", p1.toString(), p2.toString())
             } catch (e: Exception) {
                 fails += "no se pudo limpiar $season: ${e.message}"
             }

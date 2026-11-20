@@ -788,6 +788,17 @@ class SeasonManager(
             } else {
                 logger.info("[Reconcile] Season '${lastEnded.name}' reward delivery is complete (eligible=$eligible, queued=$queued, claimed=$claimed)")
             }
+            // Anti win-trading: make sure every retained reward has its notice row before settling
+            // (idempotent). If one cannot be stored, do not settle: the next boot retries.
+            val retentionLimit = rewardRankLimit()
+            for (format in BattleFormat.entries.filter { !it.isRandomBattle }) {
+                try {
+                    eligibleTop(format, lastEnded.name, retentionLimit, recordRetentions = true)
+                } catch (e: Exception) {
+                    logger.warn("[Reconcile] Season '${lastEnded.name}': retention notices for $format not stored (${e.message}); will retry on next boot")
+                    return
+                }
+            }
             // Either way this season is settled — never recompute it again on a later boot.
             seasonRepo.markRewardsDistributed(lastEnded.name)
         } catch (e: Exception) {

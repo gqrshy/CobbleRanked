@@ -475,9 +475,27 @@ object AdminCommand {
                     .then(argument("player", StringArgumentType.word())
                         .suggests(playerSuggestions)
                         .executes { ctx ->
-                            val (uuid, name) = resolvePlayer(ctx.source, StringArgumentType.getString(ctx, "player"))
-                                ?: return@executes 0
-                            executeWinTrade(ctx.source, uuid, name)
+                            // Name resolution may hit Mojang when the name is not cached: never on
+                            // the server thread.
+                            val source = ctx.source
+                            val input = StringArgumentType.getString(ctx, "player")
+                            val online = source.server.playerManager.getPlayer(input)
+                            if (online != null) return@executes executeWinTrade(source, online.uuid, online.name.string)
+                            ServiceLocator.modScope.launch {
+                                val profile = try {
+                                    runCatching { UUID.fromString(input) }.getOrNull()
+                                        ?.let { u -> com.mojang.authlib.GameProfile(u, source.server.userCache?.getByUuid(u)?.orElse(null)?.name ?: input) }
+                                        ?: source.server.userCache?.findByName(input)?.orElse(null)
+                                } catch (e: Exception) { null }
+                                source.server.execute {
+                                    if (profile == null) {
+                                        source.sendError(LangService.getText("admin_player_not_found", "{player_name}" to input))
+                                    } else {
+                                        executeWinTrade(source, profile.id, profile.name)
+                                    }
+                                }
+                            }
+                            Command.SINGLE_SUCCESS
                         }
                     )
                 )

@@ -95,20 +95,12 @@ class EndHandler(
 
         // Anti win-trading: a pair over its daily limit, or two accounts on one IP, play a voided
         // match — no ELO, stats, missions or reward commands for either player (WinTradeGuard).
-        // Every match type pays victory commands (money, key), so all share the pair limit. A match
-        // is booked only in the season that is ACTIVE now (a ranked match ending after its season
-        // closed goes to the new one): once a season closes nothing more is written to it, so the
-        // retained set read by the season-end distribution can no longer change.
-        val guardSeason = if (isRanked) seasonName else try {
-            ServiceLocator.seasonRepository.findCurrent()?.name // the shared DB, not the in-memory copy
-        } catch (e: Exception) {
-            null // DB down: the guard would fail open anyway
-        }
-        val winTrade = if (guardSeason != null) {
-            com.gashi.cobbleranked.feature.battle.WinTradeGuard.evaluate(match.id, guardSeason, match.format, winnerUuid, loserUuid)
-        } else {
-            com.gashi.cobbleranked.feature.battle.WinTradeGuard.Verdict.ALLOW
-        }
+        // Every match type pays victory commands (money, key), so all share the pair limit and the IP
+        // rule. A rated match is booked in its season; any other in the season active in the DB at
+        // that moment (or none), tied to the season row so a closed season never gains a mark.
+        val winTrade = com.gashi.cobbleranked.feature.battle.WinTradeGuard.evaluate(
+            match.id, if (isRanked) seasonName else null, match.format, winnerUuid, loserUuid
+        )
         val rated = isRanked && !winTrade.voided
 
         // Store ELO changes for result display after teleport
