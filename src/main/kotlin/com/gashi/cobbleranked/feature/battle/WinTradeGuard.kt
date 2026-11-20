@@ -195,7 +195,7 @@ object WinTradeGuard {
                 storeVerdict(db, matchId, decided.season, a, b, winner, format, verdict)
             }
             try {
-                withTimeoutOrNull(EVAL_TIMEOUT_MS) { store.await() }
+                withTimeoutOrNull(STORE_TIMEOUT_MS) { store.await() }
                     ?: CobbleRankedMod.logger.warn("[WinTrade] Storing match $matchId is slow; verdict applied anyway")
             } catch (e: Exception) {
                 CobbleRankedMod.logger.warn("[WinTrade] Could not store match $matchId (verdict applied anyway): ${e.message}")
@@ -206,7 +206,7 @@ object WinTradeGuard {
         val season = decided.season
         if (verdict.voided && season != null) {
             val flags = try {
-                withTimeoutOrNull(3_000) {
+                withTimeoutOrNull(2_000) {
                     ServiceLocator.modScope.async {
                         mapOf(winner to seasonFlags(db, season, winner), loser to seasonFlags(db, season, loser))
                     }.await()
@@ -223,7 +223,9 @@ object WinTradeGuard {
         return verdict
     }
 
-    private const val EVAL_TIMEOUT_MS = 8_000L
+    // Worst case 4 + 3 + 2 s of the end handler's 30 s budget; with a healthy DB a few ms.
+    private const val EVAL_TIMEOUT_MS = 4_000L
+    private const val STORE_TIMEOUT_MS = 3_000L
 
     private class Decided(val verdict: Verdict, val season: String?, val alreadyStored: Boolean)
 

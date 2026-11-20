@@ -48,6 +48,23 @@ class EndHandler(
         // a default 1000 ELO — 8 such rows exist from the Season 2 -> 3 rollover.
         val activeSeason = ServiceLocator.seasonManager?.currentSeason?.name
         val seasonName = match.seasonName ?: ServiceLocator.getCurrentSeasonName()
+
+        // Anti win-trading (WinTradeGuard): a pair over its daily limit, or two accounts on one IP,
+        // play a voided match — no ELO, stats, missions or reward commands for either player. Every
+        // match type pays victory commands (money, key), so all share the pair limit and the IP rule.
+        // Evaluated BEFORE the season checks below, so its DB time never widens the gap between
+        // "season still open" and the ELO write. A ranked match is booked in the season it started
+        // in, anything else in the season active in the DB; the insert is tied to that season row
+        // being active, so a season that already closed never gains a mark (stored seasonless).
+        val endWinner = result.winnerUuids.firstOrNull()
+        val endLoser = result.loserUuids.firstOrNull()
+        val winTrade = if (endWinner != null && endLoser != null && endWinner != endLoser) {
+            com.gashi.cobbleranked.feature.battle.WinTradeGuard.evaluate(
+                match.id, if (match.type == MatchType.RANKED) match.seasonName else null, match.format, endWinner, endLoser
+            )
+        } else {
+            com.gashi.cobbleranked.feature.battle.WinTradeGuard.Verdict.ALLOW
+        }
         val seasonEndedMidMatch = match.type == MatchType.RANKED &&
             match.seasonName != null && match.seasonName != activeSeason
         if (seasonEndedMidMatch) {
@@ -93,14 +110,6 @@ class EndHandler(
             return
         }
 
-        // Anti win-trading: a pair over its daily limit, or two accounts on one IP, play a voided
-        // match — no ELO, stats, missions or reward commands for either player (WinTradeGuard).
-        // Every match type pays victory commands (money, key), so all share the pair limit and the IP
-        // rule. A rated match is booked in its season; any other in the season active in the DB at
-        // that moment (or none), tied to the season row so a closed season never gains a mark.
-        val winTrade = com.gashi.cobbleranked.feature.battle.WinTradeGuard.evaluate(
-            match.id, if (isRanked) seasonName else null, match.format, winnerUuid, loserUuid
-        )
         val rated = isRanked && !winTrade.voided
 
         // Store ELO changes for result display after teleport
