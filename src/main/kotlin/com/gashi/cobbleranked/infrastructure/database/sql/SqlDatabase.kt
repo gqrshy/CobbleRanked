@@ -61,7 +61,16 @@ abstract class SqlDatabase : Database {
      */
     suspend fun <T> withConnectionCancellable(block: suspend (Connection) -> T): T =
         withContext(Dispatchers.IO) {
-            kotlinx.coroutines.runInterruptible { dataSource.connection }.use { block(it) }
+            // The connection is stored INSIDE the interruptible block, so if the cancellation lands
+            // right as the pool hands it over (runInterruptible throws after the assignment), the
+            // outer finally still gives it back instead of leaking it.
+            var conn: Connection? = null
+            try {
+                kotlinx.coroutines.runInterruptible { conn = dataSource.connection }
+                block(conn!!)
+            } finally {
+                try { conn?.close() } catch (_: Exception) {}
+            }
         }
 
     suspend fun <T> queryOne(
