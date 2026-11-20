@@ -14,7 +14,7 @@ import net.minecraft.text.Text
 import java.sql.Connection
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Anti win-trading (Felix 2026-11-20).
@@ -78,18 +78,31 @@ object WinTradeGuard {
 
     private val SCOPE_RX = Regex("[a-z0-9_]{1,16}")
 
-    private fun cleanScope(s: String?): String? = s?.lowercase()?.takeIf { SCOPE_RX.matches(it) }
+    /** Valid real scope, or null. Names starting with "zz" are reserved for the self-test. */
+    private fun cleanScope(s: String?): String? =
+        s?.lowercase()?.takeIf { SCOPE_RX.matches(it) && !it.startsWith("zz") }
 
-    /** Scope this server writes to and reads pair history from. */
-    internal fun logScope(): String {
-        val c = cfg
-        cleanScope(c.scope)?.let { return it }
-        val gq = ServiceLocator.config.main.globalQueue
-        return (if (gq.enabled) cleanScope(gq.group) else null) ?: "red"
+    /**
+     * Scope this server writes to and reads pair history from: the explicit scope, else the
+     * global-queue group (also when the queue is disabled), else "red". An explicit but invalid
+     * scope disables the guard (null) instead of silently writing into another scope.
+     */
+    internal fun logScope(): String? {
+        val explicit = cfg.scope
+        if (explicit.isNotBlank()) {
+            return cleanScope(explicit) ?: run {
+                CobbleRankedMod.logger.warn("[WinTrade] Invalid antiWinTrade.scope '$explicit': guard disabled")
+                null
+            }
+        }
+        return cleanScope(ServiceLocator.config.main.globalQueue.group) ?: "red"
     }
 
     /** Scope whose marks decide season retention (production's, on every server). */
     internal fun retentionScope(): String = cleanScope(cfg.retentionScope) ?: "red"
+
+    /** Only the server writing to the retention scope (production) may freeze a retention list. */
+    private fun isRetentionAuthority(): Boolean = logScope() == retentionScope()
 
     private fun logT(scope: String) = "wt_${scope}_log"
     private fun pairT(scope: String) = "wt_${scope}_pair"
@@ -259,23 +272,27 @@ object WinTradeGuard {
         // Same IP needs no database: it is voided even when the DB is down or slow.
         val offline = if (sameIp) Verdict(true, Reason.SAME_IP, 0, false) else Verdict.ALLOW
         val db = sqlDb() ?: return offline
-        val scope = logScope()
+        val scope = logScope() ?: return offline
         val (a, b) = if (winner.toString() < loser.toString()) winner to loser else loser to winner
 
-        val abandoned = AtomicBoolean(false)
+        // state: PENDING -> COMMITTING (the transaction claims it right before its commit) or
+        // PENDING -> ABANDONED (the caller gave up first; the transaction then rolls back).
+        val state = AtomicInteger(PENDING)
         val job = ServiceLocator.modScope.async {
-            decideAndStore(db, scope, c, matchId, booking, format, a, b, winner, sameIp, abandoned)
+            decideAndStore(db, scope, c, matchId, booking, format, a, b, winner, sameIp, state)
         }
         val decided = try {
-            withTimeoutOrNull(EVAL_TIMEOUT_MS) { job.await() }
+            withTimeoutOrNull(EVAL_TIMEOUT_MS) { job.await() } ?: run {
+                if (state.compareAndSet(PENDING, ABANDONED)) {
+                    CobbleRankedMod.logger.warn("[WinTrade] Match $matchId: evaluation over $EVAL_TIMEOUT_MS ms; ${if (sameIp) "same IP: voided" else "paid"}, nothing stored")
+                    return offline
+                }
+                // Already committing: its outcome is the truth, so wait for it.
+                job.await()
+            }
         } catch (e: Exception) {
+            // The transaction failed or rolled back: nothing was stored.
             CobbleRankedMod.logger.warn("[WinTrade] Could not evaluate match $matchId (${e.message}); ${if (sameIp) "same IP: voided" else "paid"}")
-            abandoned.set(true)
-            return offline
-        }
-        if (decided == null) {
-            abandoned.set(true) // the transaction rolls back, or deletes its row if it already committed
-            CobbleRankedMod.logger.warn("[WinTrade] Match $matchId: evaluation over $EVAL_TIMEOUT_MS ms; ${if (sameIp) "same IP: voided" else "paid"}, nothing kept")
             return offline
         }
         var verdict = decided.verdict
@@ -303,17 +320,20 @@ object WinTradeGuard {
 
     private suspend fun decideAndStore(
         db: SqlDatabase, scope: String, c: AntiWinTradeConfig, matchId: UUID, booking: Booking,
-        format: BattleFormat, a: UUID, b: UUID, winner: UUID, sameIp: Boolean, abandoned: AtomicBoolean
+        format: BattleFormat, a: UUID, b: UUID, winner: UUID, sameIp: Boolean, state: AtomicInteger
     ): Decided {
         ensureSchema(db, scope)
         val my = isMySql(db)
-        val forUpdate = if (my) " FOR UPDATE" else ""
         val shareLock = if (my) " LOCK IN SHARE MODE" else ""
-        var inserted = false
-        val decided = tx(db) { conn ->
+        return tx(db) { conn ->
             // 1) Serialise every decision of this pair (Kanto and Kalos share the DB).
-            conn.update("${insertIgnore(db)} ${pairT(scope)} (uuid_a, uuid_b) VALUES (?, ?)", a.toString(), b.toString())
-            conn.list("SELECT uuid_a FROM ${pairT(scope)} WHERE uuid_a = ? AND uuid_b = ?$forUpdate", a.toString(), b.toString()) { 1 }
+            //    The upsert itself takes the exclusive row lock (INSERT IGNORE on an existing row only
+            //    takes a shared one, and two of those upgrading to FOR UPDATE deadlock).
+            if (my) {
+                conn.update("INSERT INTO ${pairT(scope)} (uuid_a, uuid_b) VALUES (?, ?) ON DUPLICATE KEY UPDATE uuid_a = uuid_a", a.toString(), b.toString())
+            } else {
+                conn.update("INSERT OR IGNORE INTO ${pairT(scope)} (uuid_a, uuid_b) VALUES (?, ?)", a.toString(), b.toString())
+            }
 
             // 2) The season, share-locked: the season-close CAS (UPDATE ... is_active = FALSE) waits
             //    for this commit, and the distribution only reads after that CAS.
@@ -353,26 +373,20 @@ object WinTradeGuard {
                     matchId.toString(), season ?: "", a.toString(), b.toString(), winner.toString(), format.name, now,
                     if (verdict.voided) 1 else 0, verdict.reason.name
                 )
-                inserted = true
                 bookedSeason = season
             }
             if (verdict.voided && verdict.reason == Reason.REPEAT) {
                 verdict = verdict.copy(msUntilReset = msUntilRewarded(times, now, windowMs, c.maxMatchesPerPair))
             }
-            // The caller gave up waiting: roll back so nothing is kept for a match that gets paid.
-            if (abandoned.get()) throw IllegalStateException("abandoned")
+            // Claim the commit; if the caller already gave up, roll back (nothing kept, match paid).
+            if (!state.compareAndSet(PENDING, COMMITTING)) throw IllegalStateException("abandoned")
             Decided(verdict, bookedSeason)
         }
-        // Committed, but the caller may have given up in the meantime: undo our row.
-        if (inserted && abandoned.get()) {
-            try {
-                db.execute("DELETE FROM ${logT(scope)} WHERE match_id = ?", matchId.toString())
-            } catch (e: Exception) {
-                CobbleRankedMod.logger.warn("[WinTrade] Could not undo abandoned match $matchId: ${e.message}")
-            }
-        }
-        return decided
     }
+
+    private const val PENDING = 0
+    private const val COMMITTING = 1
+    private const val ABANDONED = 2
 
     private suspend fun seasonFlags(db: SqlDatabase, scope: String, seasonName: String, uuid: UUID): Int =
         db.queryOne(
@@ -391,20 +405,39 @@ object WinTradeGuard {
      * the list is computed once and frozen (snapshot), so every distribution / redistribution /
      * reconcile run uses the same list even if the threshold changes. Throws on database errors.
      */
-    suspend fun retainedPlayers(seasonName: String): Map<UUID, Int> {
-        val c = cfg
-        if (!c.enabled || c.seasonRewardRetainAt <= 0) return emptyMap()
+    suspend fun retainedPlayers(seasonName: String, forPayout: Boolean): Map<UUID, Int> {
         val db = sqlDb() ?: return emptyMap()
         val scope = retentionScope()
         ensureSchema(db, scope)
-        val active = db.queryOne("SELECT name FROM seasons WHERE name = ? AND is_active = TRUE", seasonName) { it.getString("name") } != null
-        if (active) {
-            // Mid-season (e.g. /rankedadmin season verify): live view, nothing frozen.
-            return db.queryList(countFlagsSql(scope), seasonName, seasonName) { rs ->
-                UUID.fromString(rs.getString("u")) to rs.getInt("n")
-            }.filter { it.second >= c.seasonRewardRetainAt }.toMap()
+        // A frozen list always wins, whatever the config says now.
+        readSnapshot(db, scope, seasonName)?.let { return it }
+        val c = cfg
+        if (!c.enabled || c.seasonRewardRetainAt <= 0) return emptyMap()
+        val isActive = db.queryOne("SELECT is_active FROM seasons WHERE name = ?", seasonName) { it.getBoolean("is_active") }
+        if (isActive != false) {
+            // Active, future or unknown season: never pay from it, and never freeze anything.
+            if (forPayout) throw IllegalStateException("season '$seasonName' is not closed: refusing to pay its rewards")
+            return liveRetained(db, scope, seasonName, c.seasonRewardRetainAt)
+        }
+        if (!isRetentionAuthority()) {
+            // Pruebas and co. may look but not freeze or pay; production reconciles on its next boot.
+            if (forPayout) throw IllegalStateException("only the '${retentionScope()}' servers may pay season rewards")
+            return liveRetained(db, scope, seasonName, c.seasonRewardRetainAt)
         }
         return retainedIn(db, scope, seasonName, c.seasonRewardRetainAt)
+    }
+
+    private suspend fun liveRetained(db: SqlDatabase, scope: String, seasonName: String, threshold: Int): Map<UUID, Int> =
+        db.queryList(countFlagsSql(scope), seasonName, seasonName) { rs ->
+            UUID.fromString(rs.getString("u")) to rs.getInt("n")
+        }.filter { it.second >= threshold }.toMap()
+
+    private suspend fun readSnapshot(db: SqlDatabase, scope: String, seasonName: String): Map<UUID, Int>? {
+        db.queryOne("SELECT season_name FROM ${snapDoneT(scope)} WHERE season_name = ?", seasonName) { it.getString(1) }
+            ?: return null
+        return db.queryList("SELECT uuid, flags FROM ${snapT(scope)} WHERE season_name = ?", seasonName) { rs ->
+            UUID.fromString(rs.getString("uuid")) to rs.getInt("flags")
+        }.toMap()
     }
 
     /**
@@ -461,7 +494,7 @@ object WinTradeGuard {
     /** Staff view: voided matches per player in a season (this server's scope), most first. */
     suspend fun topFlagged(seasonName: String, limit: Int): List<Pair<UUID, Int>> {
         val db = sqlDb() ?: return emptyList()
-        val scope = logScope()
+        val scope = logScope() ?: return emptyList()
         ensureSchema(db, scope)
         return db.queryList(countFlagsSql(scope) + " ORDER BY n DESC LIMIT ${limit.coerceIn(1, 100)}", seasonName, seasonName) { rs ->
             UUID.fromString(rs.getString("u")) to rs.getInt("n")
@@ -471,7 +504,7 @@ object WinTradeGuard {
     /** Staff view: one player's voided matches in a season (newest first). */
     suspend fun playerFlags(seasonName: String, uuid: UUID, limit: Int): List<Array<String>> {
         val db = sqlDb() ?: return emptyList()
-        val scope = logScope()
+        val scope = logScope() ?: return emptyList()
         ensureSchema(db, scope)
         return db.queryList(
             "SELECT uuid_a, uuid_b, winner_uuid, format, created_at, reason FROM ${logT(scope)} " +
@@ -492,7 +525,8 @@ object WinTradeGuard {
     suspend fun selfTest(): List<String> {
         val db = sqlDb() ?: return listOf("no SQL database")
         val c = cfg
-        val scope = (logScope() + "_t").take(16)
+        // Reserved namespace: real scopes can never start with "zz".
+        val scope = "zz" + UUID.randomUUID().toString().replace("-", "").take(8)
         ensureSchema(db, scope)
         val season = db.queryOne("SELECT name FROM seasons WHERE is_active = TRUE ORDER BY id DESC LIMIT 1") { it.getString("name") }
             ?: return listOf("no hay temporada activa en la BD")
@@ -502,7 +536,7 @@ object WinTradeGuard {
         val fails = mutableListOf<String>()
         val closedSeason = "WinTradeTest-${System.currentTimeMillis()}"
         suspend fun play(id: UUID, booking: Booking) =
-            decideAndStore(db, scope, c, id, booking, BattleFormat.SINGLES, a, b, p1, false, AtomicBoolean(false))
+            decideAndStore(db, scope, c, id, booking, BattleFormat.SINGLES, a, b, p1, false, AtomicInteger(PENDING))
         try {
             val verdicts = (1..6).map { play(UUID.randomUUID(), Booking.InSeason(season)).verdict }
             val max = c.maxMatchesPerPair
@@ -530,7 +564,7 @@ object WinTradeGuard {
             // Abandoned decisions leave no row.
             val gone = UUID.randomUUID()
             try {
-                decideAndStore(db, scope, c, gone, Booking.InSeason(season), BattleFormat.SINGLES, a, b, p1, false, AtomicBoolean(true))
+                decideAndStore(db, scope, c, gone, Booking.InSeason(season), BattleFormat.SINGLES, a, b, p1, false, AtomicInteger(ABANDONED))
                 fails += "una decisión abandonada no se deshizo"
             } catch (_: IllegalStateException) {}
             val goneRows = db.queryOne("SELECT COUNT(*) AS n FROM ${logT(scope)} WHERE match_id = ?", gone.toString()) { it.getInt("n") } ?: -1
