@@ -121,7 +121,8 @@ object GimmickSanitizer {
                 Simulacion(pokemon.ability.name, necesitaReentrar(pokemon))
             } else {
                 val c = copiaFinal(pokemon) ?: return null
-                Simulacion(c.ability.name, c.persistentData.contains("sc_hab_base"))
+                Simulacion(c.ability.name, c.persistentData.contains("sc_hab_base")
+                    || pokemon.forcedAspects.any { it.lowercase() in FORMAS_COMBATE })
             }
         } catch (e: Throwable) {
             logger.warn("[Gimmick] habilidad efectiva no calculada para ${pokemon.uuid}: ${e.message}")

@@ -127,13 +127,7 @@ object TeamValidator {
 
         // 2.2.3 (Codex, ticket #0035): a Pokémon mega evolved outside battle carries its mega ability now, but it enters
         // the battle with GenesisForms' saved base ability (GimmickSanitizer puts it back on the clone), so both count
-        // 2.2.5 (Codex): read-only (this can run off the server thread): a saved base ability left pending on a Pokémon
-        // already back in its base form, or a mega kept by a forced battle aspect (its clone could not get its base
-        // ability back), refuse the team; GenesisForms fixes both at the next join
-        if (com.gashi.cobbleranked.integration.cobblemon.GimmickSanitizer.necesitaReentrar(pokemon)) {
-            errors.add(ValidationError(pokemon, ValidationErrorType.FORMAT_VIOLATION,
-                "§c$speciesName tiene pendiente volver a su habilidad o forma normal. Vuelve a entrar al servidor e inténtalo de nuevo."))
-        }
+        // 2.2.14 (Codex): the pending record / forced battle aspect check lives in habilidadEfectiva (same server task)
         // 2.2.12 (Codex): the ability the battle copy will REALLY have, decided in ONE task on the server thread: not mega =
         // its current ability; mega evolved outside battle = a throwaway clone taken out of its mega exactly as
         // GimmickSanitizer does (GenesisForms may land on another form's slot). Off the server thread (chest menus) that
