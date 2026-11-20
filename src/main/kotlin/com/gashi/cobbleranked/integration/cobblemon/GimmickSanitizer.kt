@@ -40,24 +40,19 @@ object GimmickSanitizer {
         }
     }
 
-    /** GenesisForms' HabilidadMega.pendiente(Pokemon) (sc32+), looked up once (null = older GenesisForms). */
-    private val pendienteHabilidad: java.lang.reflect.Method? by lazy {
-        try {
-            Class.forName("me.unariginal.genesisforms.utils.HabilidadMega").getMethod("pendiente", Pokemon::class.java)
-        } catch (e: Throwable) {
-            null
-        }
-    }
+    private val FORMAS_COMBATE = setOf("mega", "mega_x", "mega-x", "mega_y", "mega-y", "mega_z", "mega-z", "primal")
 
     /**
-     * 2.2.4 (Codex): for a Pokémon NOT mega evolved: GenesisForms settles a saved base ability left pending (a revert cut
-     * halfway); true when one is still pending. A mega evolved one is handled by [sanitizeClone] on the clone.
+     * 2.2.5 (Codex): READ-ONLY (the validator may run off the server thread). True when the Pokémon would enter with the
+     * wrong ability: GenesisForms' saved base ability is pending on a Pokémon already out of its mega (a revert cut
+     * halfway), or a forced battle aspect keeps it mega (its clone cannot get the base ability back). GenesisForms
+     * fixes both at the next join.
      */
-    fun habilidadBasePendiente(pokemon: Pokemon): Boolean {
-        if (pokemon.features.any { it.name.equals("mega_evolution", ignoreCase = true) }) return false
-        val m = pendienteHabilidad ?: return false
+    fun necesitaReentrar(pokemon: Pokemon): Boolean {
         return try {
-            m.invoke(null, pokemon) as? Boolean ?: false
+            val mega = pokemon.features.any { it.name.equals("mega_evolution", ignoreCase = true) }
+            (!mega && pokemon.persistentData.contains("sc_hab_base"))
+                || pokemon.forcedAspects.any { it.lowercase() in FORMAS_COMBATE }
         } catch (e: Throwable) {
             logger.warn("[Gimmick] comprobacion de habilidad pendiente fallida para ${pokemon.uuid}: ${e.message}")
             true
@@ -150,8 +145,9 @@ object GimmickSanitizer {
                 // revertMega does. Optional: an older GenesisForms without HabilidadMega leaves it as before.
                 if (restauraHabilidadBase(clone)) changes += "habilidad-base"
                 changes += "mega-fuera-de-combate"
-            } else if (habilidadBasePendiente(clone)) {
-                // 2.2.4: the team validator already settled and refused the real Pokémon; a clone still pending is logged
+            }
+            // 2.2.5: the validator refuses the cases where this can happen; a clone still owing its base ability here is logged
+            if (clone.persistentData.contains("sc_hab_base")) {
                 logger.warn("[Gimmick] la copia ${clone.uuid} sigue con la habilidad base pendiente")
             }
 
