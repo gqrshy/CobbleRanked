@@ -8,6 +8,7 @@ import com.gashi.cobbleranked.infrastructure.database.sql.MySqlDialect
 import com.gashi.cobbleranked.infrastructure.database.sql.SqlDatabase
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import net.minecraft.server.network.ServerPlayerEntity
@@ -216,12 +217,16 @@ object WinTradeGuard {
                     )
                     """.trimIndent()
                 )
-                // Plain CREATE INDEX (MySQL 8.4 has no IF NOT EXISTS); "already exists" is ignored.
+                // Plain CREATE INDEX (MySQL 8.4 has no IF NOT EXISTS). Only "already exists" is
+                // ignored; any other error (timeout, lost connection) fails the migration so it is
+                // retried later instead of marking the schema ready without its indexes.
                 for (ddl in listOf(
                     "CREATE INDEX idx_${scope}_wt_pair ON ${logT(scope)}(uuid_a, uuid_b, created_at)",
                     "CREATE INDEX idx_${scope}_wt_season ON ${logT(scope)}(season_name, voided)"
                 )) {
-                    try { st.execute(ddl) } catch (_: java.sql.SQLException) {}
+                    try { st.execute(ddl) } catch (e: java.sql.SQLException) {
+                        if (!isIndexAlreadyThere(e)) throw e
+                    }
                 }
                 st.execute(
                     "CREATE TABLE IF NOT EXISTS ${pairT(scope)} (uuid_a VARCHAR(36) NOT NULL, uuid_b VARCHAR(36) NOT NULL, " +
@@ -253,14 +258,26 @@ object WinTradeGuard {
         }
     }
 
+    /** MySQL/MariaDB 1061 "Duplicate key name", or SQLite "index ... already exists". */
+    private fun isIndexAlreadyThere(e: java.sql.SQLException): Boolean =
+        e.errorCode == 1061 ||
+            (e.message ?: "").let { it.contains("already exists", true) || it.contains("Duplicate key name", true) }
+
     /** Run [block] in one transaction on a pooled connection (rolled back on any error). */
     private suspend fun <T> tx(db: SqlDatabase, block: (Connection) -> T): T = db.withConnection { conn ->
+        // A cancelled caller (abandoned evaluation) must not start taking locks once the pool
+        // finally hands it a connection.
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
         val oldAuto = conn.autoCommit
         // A hung COMMIT or socket must not hold this pooled connection (and the season-close CAS
         // waiting on its locks) for long: the driver aborts after 10 s and the tx rolls back.
         val oldNet = try { conn.networkTimeout } catch (_: Exception) { null }
         try { conn.setNetworkTimeout(Runnable::run, TX_NETWORK_TIMEOUT_MS) } catch (_: Exception) {}
         conn.autoCommit = false
+        // Set when the transaction could not be closed cleanly (rollback failed): the connection is
+        // thrown away and autoCommit is NOT restored, since setAutoCommit(true) commits whatever the
+        // open transaction still holds (an abandoned verdict, a partial retention list).
+        var discard = false
         try {
             val r = block(conn)
             try {
@@ -271,17 +288,24 @@ object WinTradeGuard {
                 // fails the rollback too, and then the outcome stays unknown.
                 val rolledBack = try { conn.rollback(); !conn.isClosed } catch (_: Exception) { false }
                 if (rolledBack) throw CommitRolledBack(e)
+                discard = true
                 throw e
             }
             r
         } catch (e: CommitRolledBack) {
             throw e
         } catch (e: Throwable) {
-            try { conn.rollback() } catch (_: Exception) {}
+            if (!discard) {
+                discard = try { conn.rollback(); conn.isClosed } catch (_: Exception) { true }
+            }
             throw e
         } finally {
-            try { conn.autoCommit = oldAuto } catch (_: Exception) {}
-            if (oldNet != null) try { conn.setNetworkTimeout(Runnable::run, oldNet) } catch (_: Exception) {}
+            if (discard) {
+                db.discard(conn)
+            } else {
+                try { conn.autoCommit = oldAuto } catch (_: Exception) {}
+                if (oldNet != null) try { conn.setNetworkTimeout(Runnable::run, oldNet) } catch (_: Exception) {}
+            }
         }
     }
 
@@ -353,6 +377,9 @@ object WinTradeGuard {
         val decided = try {
             withTimeoutOrNull(EVAL_TIMEOUT_MS) { job.await() } ?: run {
                 if (state.compareAndSet(PENDING, ABANDONED)) {
+                    // Stop the abandoned work: it must not keep waiting for a connection or take
+                    // pair / season locks that make the next matches time out too.
+                    job.cancel()
                     CobbleRankedMod.logger.warn("[WinTrade] Match $matchId: evaluation over $EVAL_TIMEOUT_MS ms; ${if (sameIp) "same IP: voided" else "paid"}, nothing stored")
                     return offline
                 }
@@ -425,6 +452,8 @@ object WinTradeGuard {
         val my = isMySql(db)
         val shareLock = if (my) " LOCK IN SHARE MODE" else ""
         return tx(db) { conn ->
+            // The caller may have given up while this waited for the pool: take no lock at all.
+            if (state.get() == ABANDONED) throw IllegalStateException("abandoned")
             // 1) Serialise every decision of this pair (Kanto and Kalos share the DB).
             //    The upsert itself takes the exclusive row lock (INSERT IGNORE on an existing row only
             //    takes a shared one, and two of those upgrading to FOR UPDATE deadlock).

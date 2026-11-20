@@ -41,6 +41,15 @@ class MySqlDatabase(private val config: MysqlConfig) : SqlDatabase() {
 
     override val dialect: SqlDialect = MySqlDialect
 
+    override fun discard(conn: java.sql.Connection) {
+        val pool = hikariDataSource
+        if (pool != null) {
+            // Evicts the pool entry and closes the physical connection (no rollback / autoCommit reset).
+            try { pool.evictConnection(conn); return } catch (_: Exception) {}
+        }
+        super.discard(conn)
+    }
+
     override suspend fun initialize() {
         withConnection { conn ->
             SchemaInitializer.initialize(conn, dialect)

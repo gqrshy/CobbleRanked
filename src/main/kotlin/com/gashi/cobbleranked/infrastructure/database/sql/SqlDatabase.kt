@@ -41,6 +41,14 @@ abstract class SqlDatabase : Database {
         com.gashi.cobbleranked.infrastructure.database.sql.repository.SqlCosmeticRepository(this)
     }
 
+    /**
+     * Throw away [conn] instead of giving it back to the pool (e.g. a transaction whose rollback
+     * failed: its state is unknown and resetting autoCommit on it could commit half of it).
+     */
+    open fun discard(conn: Connection) {
+        try { conn.abort(Runnable::run) } catch (_: Exception) {}
+    }
+
     suspend fun <T> withConnection(block: suspend (Connection) -> T): T =
         withContext(Dispatchers.IO) {
             dataSource.connection.use { block(it) }
