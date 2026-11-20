@@ -144,10 +144,23 @@ object TeamValidator {
         val habilidades = if (esMega) linkedSetOf<String>() else linkedSetOf(pokemon.ability.name)
         // 2.2.8 (Codex): on the server thread, the ability the battle copy will REALLY have (a throwaway clone out of its
         // mega, exactly as GimmickSanitizer does: GenesisForms may land on another form's slot, so the saved name alone
-        // could refuse a team for an ability it will never have). Off the server thread nothing is cloned; the battle
+        // could refuse a team for an ability it will never have). The clone is always made on the server thread; the battle
         // adapter checks the final copies on the server thread right before the battle anyway.
-        if (ServiceLocator.server?.isOnThread == true) {
-            val final = com.gashi.cobbleranked.integration.cobblemon.GimmickSanitizer.simulaCopia(pokemon)
+        // 2.2.11 (Codex): off the server thread (the chest menus validate from a coroutine) the simulation is asked to the
+        // server thread and waited for (at most 2 s); no answer = refused, never queued unchecked
+        val srv = ServiceLocator.server
+        if (esMega && srv != null) {
+            val final = if (srv.isOnThread) {
+                com.gashi.cobbleranked.integration.cobblemon.GimmickSanitizer.simulaCopia(pokemon)
+            } else try {
+                srv.submit(java.util.function.Supplier {
+                    com.gashi.cobbleranked.integration.cobblemon.GimmickSanitizer.simulaCopia(pokemon)
+                }).get(2, java.util.concurrent.TimeUnit.SECONDS)
+            } catch (_: Throwable) {
+                errors.add(ValidationError(pokemon, ValidationErrorType.FORMAT_VIOLATION,
+                    "§c$speciesName: no se pudo comprobar su habilidad ahora mismo. Inténtalo de nuevo."))
+                null
+            }
             if (final != null) {
                 habilidades += final.habilidad
                 if (final.pendiente) {

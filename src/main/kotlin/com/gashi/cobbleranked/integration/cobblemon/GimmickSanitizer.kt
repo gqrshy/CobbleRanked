@@ -83,7 +83,12 @@ object GimmickSanitizer {
     data class Simulacion(val habilidad: String, val pendiente: Boolean)
 
     /** Same Pokémon instance, same validation burst (the menu validates up to three formats in a row). */
-    private val simulaciones = java.util.WeakHashMap<Pokemon, Pair<Long, Simulacion>>()
+    private val simulaciones = java.util.WeakHashMap<Pokemon, Triple<Long, String, Simulacion>>()
+
+    /** 2.2.11 (Codex): what the result depends on; any change (form, ability, features, saved record) misses the cache. */
+    private fun huella(pokemon: Pokemon): String =
+        pokemon.ability.name + "|" + pokemon.ability.priority + "|" + pokemon.ability.index + "|" + pokemon.form.name + "|" +
+            pokemon.features.joinToString(",") { it.name } + "|" + pokemon.persistentData.getCompound("sc_hab_base")
 
     /**
      * 2.2.10 (Codex): [copiaFinal] reduced to its result and remembered for 1 s per Pokémon instance, so opening the
@@ -91,10 +96,11 @@ object GimmickSanitizer {
      */
     fun simulaCopia(pokemon: Pokemon): Simulacion? {
         val ahora = System.nanoTime()
-        simulaciones[pokemon]?.let { (t, s) -> if (ahora - t < 1_000_000_000L) return s }
+        val h = try { huella(pokemon) } catch (_: Throwable) { null }
+        if (h != null) simulaciones[pokemon]?.let { (t, hv, s) -> if (ahora - t < 1_000_000_000L && hv == h) return s }
         val c = copiaFinal(pokemon) ?: return null
         val s = Simulacion(c.ability.name, c.persistentData.contains("sc_hab_base"))
-        simulaciones[pokemon] = ahora to s
+        if (h != null) simulaciones[pokemon] = Triple(ahora, h, s)
         return s
     }
 
