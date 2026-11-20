@@ -135,13 +135,20 @@ object TeamValidator {
                 "§c$speciesName tiene pendiente volver a su habilidad o forma normal. Vuelve a entrar al servidor e inténtalo de nuevo."))
         }
         val habilidades = linkedSetOf(pokemon.ability.name)
-        try {
-            val base = pokemon.persistentData.getCompound("sc_hab_base").getString("name")
-            if (base.isNotBlank()) habilidades += base
-        } catch (_: Throwable) {
+        // 2.2.8 (Codex): on the server thread, the ability the battle copy will REALLY have (a throwaway clone out of its
+        // mega, exactly as GimmickSanitizer does: GenesisForms may land on another form's slot, so the saved name alone
+        // could refuse a team for an ability it will never have). Off the server thread nothing is cloned; the battle
+        // adapter checks the final copies on the server thread right before the battle anyway.
+        if (ServiceLocator.server?.isOnThread == true) {
+            val final = com.gashi.cobbleranked.integration.cobblemon.GimmickSanitizer.copiaFinal(pokemon)
+            if (final != null) {
+                habilidades += final.ability.name
+                if (final.persistentData.contains("sc_hab_base")) {
+                    errors.add(ValidationError(pokemon, ValidationErrorType.FORMAT_VIOLATION,
+                        "§c$speciesName tiene pendiente volver a su habilidad o forma normal. Vuelve a entrar al servidor e inténtalo de nuevo."))
+                }
+            }
         }
-        // 2.2.7 (Codex): the ability the battle copy REALLY ends with is checked on the final copies by the battle adapter,
-        // on the server thread, right before the battle (a third ability, or a team changed since this check)
         for (habilidad in habilidades) {
             val abilityNormalized = normalizeMoveName(habilidad)
             if (config.abilities.any { normalizeBlacklistEntry(it) == abilityNormalized }) {
