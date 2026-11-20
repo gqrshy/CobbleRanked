@@ -1,5 +1,18 @@
 # historial · CobbleRanked
 
+## 2026-11-20 12:00 UTC · 2.2.2-2.2.14 · copias de ranked con la habilidad base (ticket #0035)
+- **Pedido (Felix, ticket #0035 YioKM):** 2 Sableye no sacaban Espejo Mágico al megaevolucionar; «de raíz» y quitar el
+  bloqueo a todos. **Causa:** habilidades guardadas FORZADAS (tienda del Builder ≤2.01, CustomCrianza ≤1.58, EvoFix ≤1.55)
+  que Cobblemon nunca cambia en megas ni evoluciones. Escaneo 20-11: 409.990 forzadas (18.856 jugadores).
+- **Arreglo (4 repos, todo en Pruebas):** GenesisForms sc39 (guarda/restaura la habilidad base en cada mega, migra megas
+  viejas, cura al entrar/sacar/combate), CustomBuilderCobble 2.22 (cura al entrar por UUID en tandas de 40, compras no
+  forzadas salvo formas sin ese hueco, ranura común/oculta en carrito y menús), CustomEvoFix 1.67 (evolución por hueco),
+  CobbleRanked 2.2.14 (copias de ranked con la habilidad base, validación en el hilo del servidor).
+- **Verificado:** 5 autopruebas OK en Pruebas (`genesis habilidadmegatest|formaforzadatest`, `evofix habilidadtest`,
+  `cobblebuilder habilidadforzadatest|carritotest`), CARRITO TESTS OK, Ranked JUnit OK. Codex cierre xhigh: 26 rondas,
+  todo lo encontrado arreglado; **falta «Sin hallazgos»** (ronda 27 sin lanzar). Nada armado en Kanto/Kalos aún.
+- **Siguiente:** E:/tmp/relevos/2026-11-20-habilidades-forzadas.md (briefs y resultados: E:/tmp/habforz/codex-cierre*/).
+
 ## 2026-11-16 · 2.2.1 · ranked rota por estar de espectador en otro combate
 - **Pedido (Felix, ticket):** AndresJoestar46 (Kalos) miraba el combate de unos amigos mientras esperaba ranked; al
   empezar la suya no podía elegir ataques y perdió 18 de ELO.
