@@ -134,39 +134,30 @@ object TeamValidator {
             errors.add(ValidationError(pokemon, ValidationErrorType.FORMAT_VIOLATION,
                 "§c$speciesName tiene pendiente volver a su habilidad o forma normal. Vuelve a entrar al servidor e inténtalo de nuevo."))
         }
-        // 2.2.9 (Codex): a Pokémon mega evolved outside battle enters with its BASE ability (the copy is taken out of its
-        // mega), so its temporary mega ability is not checked: only the copy's (below, server thread; else the adapter)
-        val esMega = try {
-            pokemon.features.any { it.name.equals("mega_evolution", ignoreCase = true) }
-        } catch (_: Throwable) {
-            false
-        }
-        val habilidades = if (esMega) linkedSetOf<String>() else linkedSetOf(pokemon.ability.name)
-        // 2.2.8 (Codex): on the server thread, the ability the battle copy will REALLY have (a throwaway clone out of its
-        // mega, exactly as GimmickSanitizer does: GenesisForms may land on another form's slot, so the saved name alone
-        // could refuse a team for an ability it will never have). The clone is always made on the server thread; the battle
-        // adapter checks the final copies on the server thread right before the battle anyway.
-        // 2.2.11 (Codex): off the server thread (the chest menus validate from a coroutine) the simulation is asked to the
-        // server thread and waited for (at most 2 s); no answer = refused, never queued unchecked
+        // 2.2.12 (Codex): the ability the battle copy will REALLY have, decided in ONE task on the server thread: not mega =
+        // its current ability; mega evolved outside battle = a throwaway clone taken out of its mega exactly as
+        // GimmickSanitizer does (GenesisForms may land on another form's slot). Off the server thread (chest menus) that
+        // task is submitted and waited for (2 s); no answer = refused, never queued unchecked. The battle adapter checks
+        // the final copies again right before the battle.
         val srv = ServiceLocator.server
-        if (esMega && srv != null) {
-            val final = if (srv.isOnThread) {
-                com.gashi.cobbleranked.integration.cobblemon.GimmickSanitizer.simulaCopia(pokemon)
-            } else try {
-                srv.submit(java.util.function.Supplier {
-                    com.gashi.cobbleranked.integration.cobblemon.GimmickSanitizer.simulaCopia(pokemon)
-                }).get(2, java.util.concurrent.TimeUnit.SECONDS)
-            } catch (_: Throwable) {
+        val efectiva = if (srv == null || srv.isOnThread) {
+            com.gashi.cobbleranked.integration.cobblemon.GimmickSanitizer.habilidadEfectiva(pokemon)
+        } else try {
+            srv.submit(java.util.function.Supplier {
+                com.gashi.cobbleranked.integration.cobblemon.GimmickSanitizer.habilidadEfectiva(pokemon)
+            }).get(2, java.util.concurrent.TimeUnit.SECONDS)
+        } catch (_: Throwable) {
+            null
+        }
+        val habilidades = linkedSetOf<String>()
+        if (efectiva == null) {
+            errors.add(ValidationError(pokemon, ValidationErrorType.FORMAT_VIOLATION,
+                "§c$speciesName: no se pudo comprobar su habilidad ahora mismo. Inténtalo de nuevo."))
+        } else {
+            habilidades += efectiva.habilidad
+            if (efectiva.pendiente) {
                 errors.add(ValidationError(pokemon, ValidationErrorType.FORMAT_VIOLATION,
-                    "§c$speciesName: no se pudo comprobar su habilidad ahora mismo. Inténtalo de nuevo."))
-                null
-            }
-            if (final != null) {
-                habilidades += final.habilidad
-                if (final.pendiente) {
-                    errors.add(ValidationError(pokemon, ValidationErrorType.FORMAT_VIOLATION,
-                        "§c$speciesName tiene pendiente volver a su habilidad o forma normal. Vuelve a entrar al servidor e inténtalo de nuevo."))
-                }
+                    "§c$speciesName tiene pendiente volver a su habilidad o forma normal. Vuelve a entrar al servidor e inténtalo de nuevo."))
             }
         }
         for (habilidad in habilidades) {

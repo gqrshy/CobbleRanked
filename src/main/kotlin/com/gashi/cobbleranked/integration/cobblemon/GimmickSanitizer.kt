@@ -82,26 +82,23 @@ object GimmickSanitizer {
     /** 2.2.10: what the simulated battle copy ends with. */
     data class Simulacion(val habilidad: String, val pendiente: Boolean)
 
-    /** Same Pokémon instance, same validation burst (the menu validates up to three formats in a row). */
-    private val simulaciones = java.util.WeakHashMap<Pokemon, Triple<Long, String, Simulacion>>()
-
-    /** 2.2.11 (Codex): what the result depends on; any change (form, ability, features, saved record) misses the cache. */
-    private fun huella(pokemon: Pokemon): String =
-        pokemon.ability.name + "|" + pokemon.ability.priority + "|" + pokemon.ability.index + "|" + pokemon.form.name + "|" +
-            pokemon.features.joinToString(",") { it.name } + "|" + pokemon.persistentData.getCompound("sc_hab_base")
-
     /**
-     * 2.2.10 (Codex): [copiaFinal] reduced to its result and remembered for 1 s per Pokémon instance, so opening the
-     * ranked menu does not clone the same mega once per format. SERVER THREAD ONLY (like copiaFinal).
+     * 2.2.12 (Codex): SERVER THREAD. The ability a battle copy of this Pokémon would enter with: its current one when it
+     * is not mega evolved; else the result of [copiaFinal] (null when that simulation fails). No cache (the menu clones
+     * at most one copy per mega and format).
      */
-    fun simulaCopia(pokemon: Pokemon): Simulacion? {
-        val ahora = System.nanoTime()
-        val h = try { huella(pokemon) } catch (_: Throwable) { null }
-        if (h != null) simulaciones[pokemon]?.let { (t, hv, s) -> if (ahora - t < 1_000_000_000L && hv == h) return s }
-        val c = copiaFinal(pokemon) ?: return null
-        val s = Simulacion(c.ability.name, c.persistentData.contains("sc_hab_base"))
-        if (h != null) simulaciones[pokemon] = Triple(ahora, h, s)
-        return s
+    fun habilidadEfectiva(pokemon: Pokemon): Simulacion? {
+        return try {
+            if (pokemon.features.none { it.name.equals("mega_evolution", ignoreCase = true) }) {
+                Simulacion(pokemon.ability.name, false)
+            } else {
+                val c = copiaFinal(pokemon) ?: return null
+                Simulacion(c.ability.name, c.persistentData.contains("sc_hab_base"))
+            }
+        } catch (e: Throwable) {
+            logger.warn("[Gimmick] habilidad efectiva no calculada para ${pokemon.uuid}: ${e.message}")
+            null
+        }
     }
 
     /** 2.2.2: puts GenesisForms' saved pre-mega ability back on a clone that was just taken out of its mega. */
