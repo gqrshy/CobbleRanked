@@ -135,6 +135,47 @@ class CobblemonBattleAdapter {
         // Track battle party stores for adding to battle
         val battlePartyStores = mutableListOf<PlayerPartyStore>()
 
+        // 2.2.7 (Codex): the battle copies are built and sanitized HERE, before the battle exists (server thread), and the
+        // FINAL copies are checked: one still owing GenesisForms' base ability or ending on a banned ability (the team
+        // may have changed since it was validated) aborts the start
+        fun copias(team: List<com.cobblemon.mod.common.pokemon.Pokemon>, jugador: String): List<com.cobblemon.mod.common.pokemon.Pokemon?> =
+            team.map { pokemon ->
+                try {
+                    val clonedPokemon = pokemon.clone()
+                    clonedPokemon.storeCoordinates.set(null)
+                    if (levelCap != null && levelCap > 0) {
+                        clonedPokemon.level = levelCap
+                    }
+                    clonedPokemon.heal()
+                    // Fallback: other mods can cancel PokemonHealedEvent leaving HP at 0
+                    if (clonedPokemon.currentHealth <= 0) {
+                        clonedPokemon.currentHealth = clonedPokemon.maxHealth
+                    }
+                    // BANEO DE FORMAS (B): saneado del CLON (megapiedra, cristal Z, gmaxFactor).
+                    // Cierra lo que las clauses no pueden. Solo toca el clon, jamas la party real.
+                    GimmickSanitizer.sanitizeClone(clonedPokemon, formatConfig)?.let { saneado ->
+                        logger.info("[BattleAdapter] Saneado ${clonedPokemon.species.name}: $saneado")
+                    }
+                    clonedPokemon
+                } catch (e: Exception) {
+                    logger.error("[BattleAdapter] Failed to clone Pokemon ${pokemon.species.name} of $jugador: ${e.message}")
+                    // Skip slot — using the original Pokemon would let the battle modify the player's real party
+                    null
+                }
+            }
+        val copias1 = copias(team1, player1.name.string)
+        val copias2 = copias(team2, player2.name.string)
+        for (c in copias1 + copias2) {
+            if (c == null) continue
+            val pendiente = c.persistentData.contains("sc_hab_base")
+            val prohibida = com.gashi.cobbleranked.feature.validation.TeamValidator.habilidadProhibida(c, format)
+            if (pendiente || prohibida) {
+                logger.error("[BattleAdapter] Cannot start battle: copy ${c.species.name} ${c.uuid} ends with " +
+                    (if (pendiente) "a pending base ability" else "banned ability ${c.ability.name}"))
+                return null
+            }
+        }
+
         val result = BattleBuilder.pvp1v1(
             player1 = player1,
             player2 = player2,
@@ -150,28 +191,14 @@ class CobblemonBattleAdapter {
                     else -> emptyList()
                 }
                 val tempStore = PlayerPartyStore(player.uuid)
-                selectedTeam.forEachIndexed { index, pokemon ->
-                    try {
-                        val clonedPokemon = pokemon.clone()
-                        clonedPokemon.storeCoordinates.set(null)
-                        if (levelCap != null && levelCap > 0) {
-                            clonedPokemon.level = levelCap
-                        }
-                        clonedPokemon.heal()
-                        // Fallback: other mods can cancel PokemonHealedEvent leaving HP at 0
-                        if (clonedPokemon.currentHealth <= 0) {
-                            clonedPokemon.currentHealth = clonedPokemon.maxHealth
-                        }
-                        // BANEO DE FORMAS (B): saneado del CLON (megapiedra, cristal Z, gmaxFactor).
-                        // Cierra lo que las clauses no pueden. Solo toca el clon, jamas la party real.
-                        GimmickSanitizer.sanitizeClone(clonedPokemon, formatConfig)?.let { saneado ->
-                            logger.info("[BattleAdapter] Saneado ${clonedPokemon.species.name}: $saneado")
-                        }
-                        tempStore.set(index, clonedPokemon)
-                    } catch (e: Exception) {
-                        logger.error("[BattleAdapter] Failed to clone Pokemon ${pokemon.species.name}: ${e.message}")
-                        // Skip slot — using the original Pokemon would let the battle modify the player's real party
-                    }
+                // 2.2.7: the copies built and checked above
+                val preparadas = when (player.uuid) {
+                    player1.uuid -> copias1
+                    player2.uuid -> copias2
+                    else -> emptyList()
+                }
+                preparadas.forEachIndexed { index, clonedPokemon ->
+                    if (clonedPokemon != null) tempStore.set(index, clonedPokemon)
                 }
                 battlePartyStores.add(tempStore)
                 tempStore as PartyStore

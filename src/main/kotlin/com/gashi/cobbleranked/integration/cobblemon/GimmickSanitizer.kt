@@ -59,26 +59,6 @@ object GimmickSanitizer {
         }
     }
 
-    /**
-     * 2.2.6 (Codex): for the validator: a THROWAWAY clone of a Pokémon mega evolved outside battle, taken out of its mega
-     * with its base ability back, exactly as [sanitizeClone] will do; null when it is not mega (nothing changes). The
-     * real Pokémon is never touched.
-     */
-    fun copiaFinal(pokemon: Pokemon): Pokemon? {
-        if (pokemon.features.none { it.name.equals("mega_evolution", ignoreCase = true) }) return null
-        return try {
-            val c = pokemon.clone()
-            c.features.removeIf { it.name.equals("mega_evolution", ignoreCase = true) }
-            c.updateAspects()
-            c.updateForm()
-            restauraHabilidadBase(c)
-            c
-        } catch (e: Throwable) {
-            logger.warn("[Gimmick] no se pudo simular la copia de ${pokemon.uuid}: ${e.message}")
-            null
-        }
-    }
-
     /** 2.2.2: puts GenesisForms' saved pre-mega ability back on a clone that was just taken out of its mega. */
     internal fun restauraHabilidadBase(clone: Pokemon): Boolean {
         val m = restaurarHabilidad ?: return false

@@ -140,17 +140,8 @@ object TeamValidator {
             if (base.isNotBlank()) habilidades += base
         } catch (_: Throwable) {
         }
-        // 2.2.6 (Codex): the ability the battle copy will REALLY have (a throwaway clone taken out of its mega exactly as
-        // GimmickSanitizer does; GenesisForms may land on a third ability, e.g. another form's slot), and a clone that
-        // could not get its base ability back refuses the team
-        val final = com.gashi.cobbleranked.integration.cobblemon.GimmickSanitizer.copiaFinal(pokemon)
-        if (final != null) {
-            habilidades += final.ability.name
-            if (final.persistentData.contains("sc_hab_base")) {
-                errors.add(ValidationError(pokemon, ValidationErrorType.FORMAT_VIOLATION,
-                    "§c$speciesName tiene pendiente volver a su habilidad o forma normal. Vuelve a entrar al servidor e inténtalo de nuevo."))
-            }
-        }
+        // 2.2.7 (Codex): the ability the battle copy REALLY ends with is checked on the final copies by the battle adapter,
+        // on the server thread, right before the battle (a third ability, or a team changed since this check)
         for (habilidad in habilidades) {
             val abilityNormalized = normalizeMoveName(habilidad)
             if (config.abilities.any { normalizeBlacklistEntry(it) == abilityNormalized }) {
@@ -619,6 +610,12 @@ object TeamValidator {
     /**
      * Get blacklist for format from season preset.
      */
+    /** 2.2.7: whether this Pokémon's CURRENT ability is banned in the format (used on the final battle copies). */
+    fun habilidadProhibida(pokemon: Pokemon, format: BattleFormat): Boolean {
+        val n = normalizeMoveName(pokemon.ability.name)
+        return getBlacklist(format).abilities.any { normalizeBlacklistEntry(it) == n }
+    }
+
     fun getBlacklist(format: BattleFormat): BlacklistConfig {
         val seasonManager = ServiceLocator.seasonManager ?: return BlacklistConfig()
         return seasonManager.currentPreset.getFormat(format).blacklist
