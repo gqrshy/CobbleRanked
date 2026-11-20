@@ -54,6 +54,16 @@ abstract class SqlDatabase : Database {
             dataSource.connection.use { block(it) }
         }
 
+    /**
+     * Like [withConnection], but the pool wait is interruptible: a cancelled caller stops waiting
+     * for a free connection instead of blocking an IO thread until the pool's own timeout. Only for
+     * work that is safe to drop when its caller gives up (the win-trade guard).
+     */
+    suspend fun <T> withConnectionCancellable(block: suspend (Connection) -> T): T =
+        withContext(Dispatchers.IO) {
+            kotlinx.coroutines.runInterruptible { dataSource.connection }.use { block(it) }
+        }
+
     suspend fun <T> queryOne(
         sql: String,
         vararg params: Any?,

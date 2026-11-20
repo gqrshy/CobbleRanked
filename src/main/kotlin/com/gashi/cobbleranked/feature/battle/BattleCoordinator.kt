@@ -57,6 +57,10 @@ class BattleCoordinator(
 
     // Cooldown for arena availability notifications (5 minutes)
     private val NOTIFICATION_COOLDOWN = 300000L
+
+    // WinTradeGuard.evaluate is bounded internally (5 s decision + 6 s commit wait + 3.5 s read +
+    // 2 s notice data); this outer budget only guards against a bug there.
+    private val WIN_TRADE_BUDGET_MS = 20_000L
     private var lastNoArenaNotification = 0L
 
     // Accurate reason for the last teleport/countdown failure, so cancelMatch stops blaming a
@@ -352,9 +356,25 @@ class BattleCoordinator(
 
         scope.launch {
             try {
+                // Anti win-trading verdict first, on its own budget (internally bounded to ~17 s), so
+                // its database waits never shorten the 30 s that apply the result and pay rewards.
+                // A verdict that cannot be had in time pays the match (the guard's fail-open rule).
+                val winTrade = try {
+                    withTimeoutOrNull(WIN_TRADE_BUDGET_MS) { endHandler.evaluateWinTrade(match, result) }
+                        ?: run {
+                            CobbleRankedMod.logger.error("[BattleCoordinator] win-trade evaluation timed out for match ${match.id}; paid")
+                            com.gashi.cobbleranked.feature.battle.WinTradeGuard.Verdict.ALLOW
+                        }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    CobbleRankedMod.logger.error("[BattleCoordinator] win-trade evaluation failed for match ${match.id}: ${e.message}; paid")
+                    com.gashi.cobbleranked.feature.battle.WinTradeGuard.Verdict.ALLOW
+                }
+
                 // Timeout prevents hanging indefinitely if endHandler blocks (30s should be enough)
                 val handlerCompleted = withTimeoutOrNull(30_000L) {
-                    endHandler.handle(match, result, teams)
+                    endHandler.handle(match, result, teams, winTrade)
                     true
                 } ?: false
 

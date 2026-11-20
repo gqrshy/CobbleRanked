@@ -264,7 +264,7 @@ object WinTradeGuard {
             (e.message ?: "").let { it.contains("already exists", true) || it.contains("Duplicate key name", true) }
 
     /** Run [block] in one transaction on a pooled connection (rolled back on any error). */
-    private suspend fun <T> tx(db: SqlDatabase, block: (Connection) -> T): T = db.withConnection { conn ->
+    private suspend fun <T> tx(db: SqlDatabase, block: (Connection) -> T): T = db.withConnectionCancellable { conn ->
         // A cancelled caller (abandoned evaluation) must not start taking locks once the pool
         // finally hands it a connection.
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
@@ -528,7 +528,10 @@ object WinTradeGuard {
      * abandoned by a coroutine timeout.
      */
     private suspend fun <T> boundedRead(db: SqlDatabase, timeoutMs: Int, block: (Connection) -> T): T =
-        db.withConnection { conn ->
+        db.withConnectionCancellable { conn ->
+            // A cancelled caller (e.g. an abandoned evaluation running the migration) stops here,
+            // before any statement, once the pool hands it a connection.
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
             val oldNet = try { conn.networkTimeout } catch (_: Exception) { null }
             try { conn.setNetworkTimeout(Runnable::run, timeoutMs) } catch (_: Exception) {}
             try {
@@ -608,7 +611,16 @@ object WinTradeGuard {
      * reconcile run uses the same list even if the threshold changes. Throws on database errors.
      */
     suspend fun retainedPlayers(seasonName: String, forPayout: Boolean, seasonAuthority: Boolean? = null): Map<UUID, Int> {
-        val db = sqlDb() ?: return emptyMap()
+        val db = sqlDb() ?: run {
+            // Non-SQL storage has no marks (nothing is retained), but the payout gates still hold
+            // on every backend: only a closed season, only from the season authority.
+            if (forPayout) {
+                val current = ServiceLocator.seasonRepository.findCurrent()
+                if (current != null && current.name == seasonName) throw IllegalStateException("season '$seasonName' is not closed: refusing to pay its rewards")
+                if (!isRetentionAuthority(seasonAuthority)) throw IllegalStateException("only the '${retentionScope()}' servers may pay season rewards")
+            }
+            return emptyMap()
+        }
         val scope = retentionScope()
         ensureSchema(db, scope)
         // Closed = at least one row of that name and none of them active (legacy duplicates too).

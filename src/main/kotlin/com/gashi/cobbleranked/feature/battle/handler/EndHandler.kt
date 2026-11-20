@@ -41,7 +41,31 @@ class EndHandler(
 ) {
     private val config get() = ServiceLocator.config.battle
 
-    suspend fun handle(match: Match, result: MatchResult, teams: Map<UUID, List<Pokemon>> = emptyMap()) {
+    /**
+     * Anti win-trading verdict for this match (WinTradeGuard). BattleCoordinator runs it BEFORE
+     * [handle], on its own time budget, so the guard's database waits never eat into the budget
+     * that applies the result and pays the rewards.
+     */
+    suspend fun evaluateWinTrade(match: Match, result: MatchResult): com.gashi.cobbleranked.feature.battle.WinTradeGuard.Verdict {
+        val endWinner = result.winnerUuids.firstOrNull()
+        val endLoser = result.loserUuids.firstOrNull()
+        if (endWinner == null || endLoser == null || endWinner == endLoser) {
+            return com.gashi.cobbleranked.feature.battle.WinTradeGuard.Verdict.ALLOW
+        }
+        val booking = when {
+            match.type != MatchType.RANKED -> com.gashi.cobbleranked.feature.battle.WinTradeGuard.Booking.ActiveSeason
+            match.seasonName != null -> com.gashi.cobbleranked.feature.battle.WinTradeGuard.Booking.InSeason(match.seasonName)
+            else -> com.gashi.cobbleranked.feature.battle.WinTradeGuard.Booking.NoSeason
+        }
+        return com.gashi.cobbleranked.feature.battle.WinTradeGuard.evaluate(match.id, booking, match.format, endWinner, endLoser)
+    }
+
+    suspend fun handle(
+        match: Match,
+        result: MatchResult,
+        teams: Map<UUID, List<Pokemon>> = emptyMap(),
+        preEvaluated: com.gashi.cobbleranked.feature.battle.WinTradeGuard.Verdict? = null
+    ) {
         // A match is rated in the season it STARTED in, and only while that season is still the
         // active one. A match still running when the season closed used to be rated against
         // "Unknown" (no active season -> getCurrentSeasonName's fallback), creating ghost rows with
@@ -56,18 +80,8 @@ class EndHandler(
         // "season still open" and the ELO write. A ranked match is booked in the season it started
         // in, anything else in the season active in the DB; the insert is tied to that season row
         // being active, so a season that already closed never gains a mark (stored seasonless).
-        val endWinner = result.winnerUuids.firstOrNull()
-        val endLoser = result.loserUuids.firstOrNull()
-        val winTrade = if (endWinner != null && endLoser != null && endWinner != endLoser) {
-            val booking = when {
-                match.type != MatchType.RANKED -> com.gashi.cobbleranked.feature.battle.WinTradeGuard.Booking.ActiveSeason
-                match.seasonName != null -> com.gashi.cobbleranked.feature.battle.WinTradeGuard.Booking.InSeason(match.seasonName)
-                else -> com.gashi.cobbleranked.feature.battle.WinTradeGuard.Booking.NoSeason
-            }
-            com.gashi.cobbleranked.feature.battle.WinTradeGuard.evaluate(match.id, booking, match.format, endWinner, endLoser)
-        } else {
-            com.gashi.cobbleranked.feature.battle.WinTradeGuard.Verdict.ALLOW
-        }
+        // Normally evaluated by BattleCoordinator before this handler (see evaluateWinTrade).
+        val winTrade = preEvaluated ?: evaluateWinTrade(match, result)
         val seasonEndedMidMatch = match.type == MatchType.RANKED &&
             match.seasonName != null && match.seasonName != activeSeason
         if (seasonEndedMidMatch) {
