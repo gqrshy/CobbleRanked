@@ -127,6 +127,13 @@ object TeamValidator {
 
         // 2.2.3 (Codex, ticket #0035): a Pokémon mega evolved outside battle carries its mega ability now, but it enters
         // the battle with GenesisForms' saved base ability (GimmickSanitizer puts it back on the clone), so both count
+        // 2.2.4 (Codex): a saved base ability left pending on a Pokémon already back in its base form (a revert cut
+        // halfway) is settled by GenesisForms first; if it is still pending the team is refused (it would enter with the
+        // wrong ability)
+        if (com.gashi.cobbleranked.integration.cobblemon.GimmickSanitizer.habilidadBasePendiente(pokemon)) {
+            errors.add(ValidationError(pokemon, ValidationErrorType.FORMAT_VIOLATION,
+                "§c$speciesName tiene pendiente recuperar su habilidad. Vuelve a entrar al servidor e inténtalo de nuevo."))
+        }
         val habilidades = linkedSetOf(pokemon.ability.name)
         try {
             val base = pokemon.persistentData.getCompound("sc_hab_base").getString("name")
