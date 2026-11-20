@@ -147,10 +147,10 @@ object TeamValidator {
         // could refuse a team for an ability it will never have). Off the server thread nothing is cloned; the battle
         // adapter checks the final copies on the server thread right before the battle anyway.
         if (ServiceLocator.server?.isOnThread == true) {
-            val final = com.gashi.cobbleranked.integration.cobblemon.GimmickSanitizer.copiaFinal(pokemon)
+            val final = com.gashi.cobbleranked.integration.cobblemon.GimmickSanitizer.simulaCopia(pokemon)
             if (final != null) {
-                habilidades += final.ability.name
-                if (final.persistentData.contains("sc_hab_base")) {
+                habilidades += final.habilidad
+                if (final.pendiente) {
                     errors.add(ValidationError(pokemon, ValidationErrorType.FORMAT_VIOLATION,
                         "§c$speciesName tiene pendiente volver a su habilidad o forma normal. Vuelve a entrar al servidor e inténtalo de nuevo."))
                 }

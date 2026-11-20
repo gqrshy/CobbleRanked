@@ -79,6 +79,25 @@ object GimmickSanitizer {
         }
     }
 
+    /** 2.2.10: what the simulated battle copy ends with. */
+    data class Simulacion(val habilidad: String, val pendiente: Boolean)
+
+    /** Same Pokémon instance, same validation burst (the menu validates up to three formats in a row). */
+    private val simulaciones = java.util.WeakHashMap<Pokemon, Pair<Long, Simulacion>>()
+
+    /**
+     * 2.2.10 (Codex): [copiaFinal] reduced to its result and remembered for 1 s per Pokémon instance, so opening the
+     * ranked menu does not clone the same mega once per format. SERVER THREAD ONLY (like copiaFinal).
+     */
+    fun simulaCopia(pokemon: Pokemon): Simulacion? {
+        val ahora = System.nanoTime()
+        simulaciones[pokemon]?.let { (t, s) -> if (ahora - t < 1_000_000_000L) return s }
+        val c = copiaFinal(pokemon) ?: return null
+        val s = Simulacion(c.ability.name, c.persistentData.contains("sc_hab_base"))
+        simulaciones[pokemon] = ahora to s
+        return s
+    }
+
     /** 2.2.2: puts GenesisForms' saved pre-mega ability back on a clone that was just taken out of its mega. */
     internal fun restauraHabilidadBase(clone: Pokemon): Boolean {
         val m = restaurarHabilidad ?: return false
