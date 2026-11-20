@@ -140,6 +140,17 @@ object TeamValidator {
             if (base.isNotBlank()) habilidades += base
         } catch (_: Throwable) {
         }
+        // 2.2.6 (Codex): the ability the battle copy will REALLY have (a throwaway clone taken out of its mega exactly as
+        // GimmickSanitizer does; GenesisForms may land on a third ability, e.g. another form's slot), and a clone that
+        // could not get its base ability back refuses the team
+        val final = com.gashi.cobbleranked.integration.cobblemon.GimmickSanitizer.copiaFinal(pokemon)
+        if (final != null) {
+            habilidades += final.ability.name
+            if (final.persistentData.contains("sc_hab_base")) {
+                errors.add(ValidationError(pokemon, ValidationErrorType.FORMAT_VIOLATION,
+                    "§c$speciesName tiene pendiente volver a su habilidad o forma normal. Vuelve a entrar al servidor e inténtalo de nuevo."))
+            }
+        }
         for (habilidad in habilidades) {
             val abilityNormalized = normalizeMoveName(habilidad)
             if (config.abilities.any { normalizeBlacklistEntry(it) == abilityNormalized }) {
