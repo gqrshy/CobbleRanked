@@ -15,6 +15,7 @@ import java.sql.Connection
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Anti win-trading (Felix 2026-11-20).
@@ -107,7 +108,8 @@ object WinTradeGuard {
     internal fun retentionScope(): String = cleanScope(cfg.retentionScope) ?: "red"
 
     /** Only the server writing to the retention scope (production) may freeze a retention list. */
-    private fun isRetentionAuthority(): Boolean = logScope() == retentionScope()
+    private fun isRetentionAuthority(): Boolean =
+        ServiceLocator.config.main.seasonAuthority && logScope() == retentionScope()
 
     private fun logT(scope: String) = "wt_${scope}_log"
     private fun pairT(scope: String) = "wt_${scope}_pair"
@@ -193,8 +195,13 @@ object WinTradeGuard {
                     )
                     """.trimIndent()
                 )
-                st.execute("CREATE INDEX IF NOT EXISTS idx_${scope}_wt_pair ON ${logT(scope)}(uuid_a, uuid_b, created_at)")
-                st.execute("CREATE INDEX IF NOT EXISTS idx_${scope}_wt_season ON ${logT(scope)}(season_name, voided)")
+                // Plain CREATE INDEX (MySQL 8.4 has no IF NOT EXISTS); "already exists" is ignored.
+                for (ddl in listOf(
+                    "CREATE INDEX idx_${scope}_wt_pair ON ${logT(scope)}(uuid_a, uuid_b, created_at)",
+                    "CREATE INDEX idx_${scope}_wt_season ON ${logT(scope)}(season_name, voided)"
+                )) {
+                    try { st.execute(ddl) } catch (_: java.sql.SQLException) {}
+                }
                 st.execute(
                     "CREATE TABLE IF NOT EXISTS ${pairT(scope)} (uuid_a VARCHAR(36) NOT NULL, uuid_b VARCHAR(36) NOT NULL, " +
                         "PRIMARY KEY (uuid_a, uuid_b))"
@@ -283,8 +290,9 @@ object WinTradeGuard {
         // state: PENDING -> COMMITTING (the transaction claims it right before its commit) or
         // PENDING -> ABANDONED (the caller gave up first; the transaction then rolls back).
         val state = AtomicInteger(PENDING)
+        val committing = AtomicReference<Verdict?>(null)
         val job = ServiceLocator.modScope.async {
-            decideAndStore(db, scope, c, matchId, booking, format, a, b, winner, sameIp, state)
+            decideAndStore(db, scope, c, matchId, booking, format, a, b, winner, sameIp, state, committing)
         }
         val decided = try {
             withTimeoutOrNull(EVAL_TIMEOUT_MS) { job.await() } ?: run {
@@ -298,10 +306,13 @@ object WinTradeGuard {
         } catch (e: Exception) {
             // Usually a rollback (nothing stored). But a COMMIT whose reply was lost may have
             // landed: if this match's row exists, the stored decision is the truth.
-            val stored = if (state.get() == COMMITTING) storedVerdict(db, scope, matchId) else null
-            if (stored != null) {
-                CobbleRankedMod.logger.warn("[WinTrade] Match $matchId: commit reply lost but row found; using stored decision (anulada=${stored.voided})")
-                return stored
+            if (state.get() == COMMITTING) {
+                // The commit outcome is unknown: the stored row if readable, otherwise the decision
+                // that was being committed. Never pay a decision that may be stored as a void.
+                val stored = storedVerdict(db, scope, matchId)
+                val chosen = stored ?: committing.get() ?: offline
+                CobbleRankedMod.logger.warn("[WinTrade] Match $matchId: commit outcome unknown (${e.message}); using ${if (stored != null) "stored" else "pending"} decision (anulada=${chosen.voided})")
+                return chosen
             }
             CobbleRankedMod.logger.warn("[WinTrade] Could not evaluate match $matchId (${e.message}); ${if (sameIp) "same IP: voided" else "paid"}")
             return offline
@@ -331,7 +342,8 @@ object WinTradeGuard {
 
     private suspend fun decideAndStore(
         db: SqlDatabase, scope: String, c: AntiWinTradeConfig, matchId: UUID, booking: Booking,
-        format: BattleFormat, a: UUID, b: UUID, winner: UUID, sameIp: Boolean, state: AtomicInteger
+        format: BattleFormat, a: UUID, b: UUID, winner: UUID, sameIp: Boolean, state: AtomicInteger,
+        committing: AtomicReference<Verdict?> = AtomicReference(null)
     ): Decided {
         ensureSchema(db, scope)
         val my = isMySql(db)
@@ -390,6 +402,7 @@ object WinTradeGuard {
                 verdict = verdict.copy(msUntilReset = msUntilRewarded(times, now, windowMs, c.maxMatchesPerPair))
             }
             // Claim the commit; if the caller already gave up, roll back (nothing kept, match paid).
+            committing.set(verdict)
             if (!state.compareAndSet(PENDING, COMMITTING)) throw IllegalStateException("abandoned")
             Decided(verdict, bookedSeason)
         }
@@ -433,8 +446,11 @@ object WinTradeGuard {
         val db = sqlDb() ?: return emptyMap()
         val scope = retentionScope()
         ensureSchema(db, scope)
-        val isActive = db.queryOne("SELECT is_active FROM seasons WHERE name = ?", seasonName) { it.getBoolean("is_active") }
-        val closed = isActive == false
+        // Closed = at least one row of that name and none of them active (legacy duplicates too).
+        val closed = db.queryOne(
+            "SELECT COUNT(*) AS n, SUM(CASE WHEN is_active = TRUE THEN 1 ELSE 0 END) AS act FROM seasons WHERE name = ?",
+            seasonName
+        ) { it.getInt("n") > 0 && it.getInt("act") == 0 } ?: false
         if (forPayout) {
             // Every payout path: only production, only for a closed season, whatever the config.
             if (!closed) throw IllegalStateException("season '$seasonName' is not closed: refusing to pay its rewards")

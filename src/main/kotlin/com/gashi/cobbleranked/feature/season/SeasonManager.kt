@@ -773,6 +773,15 @@ class SeasonManager(
             logger.warn("[Reconcile] Could not read rewards_distributed for '${lastEnded.name}', skipping reconcile to stay safe: ${e.message}")
             return
         }
+        // Anti win-trading: freeze the retention list FIRST, so the count below and any
+        // redistribution use the same list. Not allowed here (not the production authority) or
+        // DB error: leave the season unsettled for the authority's next boot.
+        try {
+            com.gashi.cobbleranked.feature.battle.WinTradeGuard.retainedPlayers(lastEnded.name, forPayout = true)
+        } catch (e: Exception) {
+            logger.warn("[Reconcile] Season '${lastEnded.name}': retention list not frozen here (${e.message}); not settling")
+            return
+        }
         try {
             val (eligible, queued, claimed) = countDeliveredSeasonRewards(lastEnded.name)
             val missing = eligible - queued - claimed
