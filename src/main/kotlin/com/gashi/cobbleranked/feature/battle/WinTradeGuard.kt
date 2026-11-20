@@ -115,6 +115,12 @@ object WinTradeGuard {
      * [seasonAuthority] = the caller's own season-authority flag (SeasonManager passes it, as it
      * may run before it is published in ServiceLocator); null = ask the published one.
      */
+    /**
+     * Whether this server's scope may close and pay seasons: always with the guard off; with it on,
+     * only when its marks are the ones the payout counts (logScope == retentionScope).
+     */
+    fun scopeMayRunSeasons(): Boolean = !cfg.enabled || logScope() == retentionScope()
+
     private fun isRetentionAuthority(seasonAuthority: Boolean? = null): Boolean =
         (seasonAuthority ?: (ServiceLocator.seasonManager?.isSeasonAuthority == true)) &&
             logScope() == retentionScope()
