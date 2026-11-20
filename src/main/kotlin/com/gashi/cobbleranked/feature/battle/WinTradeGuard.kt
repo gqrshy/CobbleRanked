@@ -8,6 +8,7 @@ import com.gashi.cobbleranked.infrastructure.database.sql.MySqlDialect
 import com.gashi.cobbleranked.infrastructure.database.sql.SqlDatabase
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import net.minecraft.server.network.ServerPlayerEntity
 import net.minecraft.text.Text
@@ -181,10 +182,25 @@ object WinTradeGuard {
 
     private fun insertIgnore(db: SqlDatabase): String = if (isMySql(db)) "INSERT IGNORE INTO" else "INSERT OR IGNORE INTO"
 
+    // One migration at a time: concurrent logins / match ends wait for it instead of each taking a
+    // pooled connection to repeat the same DDL.
+    private val schemaLock = kotlinx.coroutines.sync.Mutex()
+    private const val SCHEMA_NETWORK_TIMEOUT_MS = 15_000
+    private const val SCHEMA_STATEMENT_TIMEOUT_S = 10
+
     private suspend fun ensureSchema(db: SqlDatabase, scope: String) {
         if (scope in schemaReady) return
-        db.withConnection { conn ->
+        schemaLock.withLock {
+            if (scope in schemaReady) return
+            createSchema(db, scope)
+            schemaReady += scope
+        }
+    }
+
+    private suspend fun createSchema(db: SqlDatabase, scope: String) {
+        boundedRead(db, SCHEMA_NETWORK_TIMEOUT_MS) { conn ->
             conn.createStatement().use { st ->
+                st.queryTimeout = SCHEMA_STATEMENT_TIMEOUT_S
                 st.execute(
                     """
                     CREATE TABLE IF NOT EXISTS ${logT(scope)} (
@@ -235,7 +251,6 @@ object WinTradeGuard {
                 )
             }
         }
-        schemaReady += scope
     }
 
     /** Run [block] in one transaction on a pooled connection (rolled back on any error). */
@@ -345,8 +360,16 @@ object WinTradeGuard {
                 // COMMIT must not eat the end handler budget). Unknown -> stored row, else the
                 // decision being committed.
                 withTimeoutOrNull(COMMIT_WAIT_MS) { job.await() } ?: run {
-                    val chosen = storedVerdict(db, scope, matchId) ?: committing.get() ?: offline
-                    CobbleRankedMod.logger.warn("[WinTrade] Match $matchId: commit still running after ${COMMIT_WAIT_MS} ms; using anulada=${chosen.voided}")
+                    val stored = storedVerdict(db, scope, matchId)
+                    // The transaction may have settled while the fallback read ran: a finished
+                    // outcome beats both the read and the pending decision (a confirmed rollback
+                    // stored nothing, so the normal fail-open policy applies).
+                    val settled: Verdict? = if (job.isCompleted) {
+                        try { job.await().verdict } catch (e: Exception) { if (e.isConfirmedRollback()) offline else null }
+                    } else null
+                    val chosen = settled ?: stored ?: committing.get() ?: offline
+                    val source = when { settled != null -> "settled"; stored != null -> "stored"; else -> "pending" }
+                    CobbleRankedMod.logger.warn("[WinTrade] Match $matchId: commit still running after ${COMMIT_WAIT_MS} ms; using $source decision (anulada=${chosen.voided})")
                     return chosen
                 }
             }
