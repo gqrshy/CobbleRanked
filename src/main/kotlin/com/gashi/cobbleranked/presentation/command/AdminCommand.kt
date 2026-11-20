@@ -457,6 +457,30 @@ object AdminCommand {
                         )
                     )
                 )
+                // wintrade [player] — anti win-trading: most flagged players, or one player's voided matches
+                .then(literal("wintrade")
+                    .executes { ctx -> executeWinTrade(ctx.source, null, null) }
+                    .then(literal("prueba")
+                        .executes { ctx ->
+                            val source = ctx.source
+                            ServiceLocator.modScope.launch {
+                                val fails = com.gashi.cobbleranked.feature.battle.WinTradeGuard.selfTest()
+                                val msg = if (fails.isEmpty()) "§a[WinTrade] AUTOPRUEBA OK"
+                                    else "§c[WinTrade] AUTOPRUEBA FALLA: " + fails.joinToString("; ")
+                                source.server.execute { source.sendFeedback({ Text.literal(msg) }, false) }
+                            }
+                            Command.SINGLE_SUCCESS
+                        }
+                    )
+                    .then(argument("player", StringArgumentType.word())
+                        .suggests(playerSuggestions)
+                        .executes { ctx ->
+                            val (uuid, name) = resolvePlayer(ctx.source, StringArgumentType.getString(ctx, "player"))
+                                ?: return@executes 0
+                            executeWinTrade(ctx.source, uuid, name)
+                        }
+                    )
+                )
                 // clearrestriction <player> — emergency clear of stale RestrictionLevel
                 // menuprueba <player> — 2.1.6: logs the rank cards of the FancyMenu rewards screen (first time / repeated)
                 .then(literal("menuprueba")
@@ -1105,6 +1129,42 @@ object AdminCommand {
                 if (all.size > 30) sb.append("  §7... and ${all.size - 30} more")
             }
             source.sendFeedback({ Text.literal(sb.toString().trimEnd()) }, false)
+        }
+        return Command.SINGLE_SUCCESS
+    }
+
+    /** `/rankedadmin wintrade [player]` — read-only staff view of WinTradeGuard's records (DB off the server thread). */
+    private fun executeWinTrade(source: ServerCommandSource, uuid: UUID?, playerName: String?): Int {
+        val server = source.server
+        val retainAt = ServiceLocator.config.battle.antiWinTrade.seasonRewardRetainAt
+        fun nameOf(u: UUID): String =
+            server.playerManager.getPlayer(u)?.name?.string
+                ?: server.userCache?.getByUuid(u)?.orElse(null)?.name
+                ?: u.toString().take(8)
+        ServiceLocator.modScope.launch {
+            val lines = mutableListOf<String>()
+            try {
+                val season = ServiceLocator.seasonManager?.currentSeason?.name ?: ServiceLocator.getCurrentSeasonName()
+                if (uuid == null) {
+                    val top = com.gashi.cobbleranked.feature.battle.WinTradeGuard.topFlagged(season, 15)
+                    lines += "§6[WinTrade] $season — partidas anuladas por jugador (retención con $retainAt):"
+                    if (top.isEmpty()) lines += "§7  (ninguna)"
+                    top.forEach { (u, n) -> lines += "  ${if (retainAt in 1..n) "§c" else "§e"}${nameOf(u)} §7$n" }
+                } else {
+                    val rows = com.gashi.cobbleranked.feature.battle.WinTradeGuard.playerFlags(season, uuid, 15)
+                    lines += "§6[WinTrade] $playerName — ${rows.size} anulada(s) recientes en $season:"
+                    val now = System.currentTimeMillis()
+                    rows.forEach { r ->
+                        val other = UUID.fromString(if (r[0] == uuid.toString()) r[1] else r[0])
+                        val won = r[2] == uuid.toString()
+                        val ago = com.gashi.cobbleranked.feature.battle.WinTradeMessages.duration(now - r[4].toLong())
+                        lines += "  §7hace $ago §f${if (won) "ganó a" else "perdió con"} §e${nameOf(other)} §7${r[3]} ${r[5]}"
+                    }
+                }
+            } catch (e: Exception) {
+                lines += "§c[WinTrade] Error leyendo la base de datos: ${e.message}"
+            }
+            server.execute { lines.forEach { l -> source.sendFeedback({ Text.literal(l) }, false) } }
         }
         return Command.SINGLE_SUCCESS
     }

@@ -10,7 +10,21 @@ data class BattleConfig(
     val dailyLimits: DailyLimitsConfig = DailyLimitsConfig(),
     val rewards: BattleRewardConfig = BattleRewardConfig(),
     val gui: BattleGuiConfig = BattleGuiConfig(),
-    val announcements: BattleAnnouncementConfig = BattleAnnouncementConfig()
+    val announcements: BattleAnnouncementConfig = BattleAnnouncementConfig(),
+    val antiWinTrade: AntiWinTradeConfig = AntiWinTradeConfig()
+)
+
+/** Anti win-trading (Felix 2026-11-20); see WinTradeGuard. */
+@Serializable
+data class AntiWinTradeConfig(
+    val enabled: Boolean = true,
+    /** Ranked matches with rewards per pair in the window; later ones are voided. 0 = no limit. */
+    val maxMatchesPerPair: Int = 3,
+    val windowHours: Int = 24,
+    /** Two accounts on the same IP never get ELO or rewards against each other. */
+    val sameIpNeverCounts: Boolean = true,
+    /** Voided matches in a season that cost the season-end reward. 0 = never retain. */
+    val seasonRewardRetainAt: Int = 5
 )
 
 @Serializable

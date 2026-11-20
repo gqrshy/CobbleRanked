@@ -32,6 +32,11 @@ object PlayerConnectionListener {
         }
 
         ServerPlayConnectionEvents.JOIN.register { handler, _, _ ->
+            com.gashi.cobbleranked.feature.battle.WinTradeGuard.rememberIp(handler.player)
+            val joinedUuid = handler.player.uuid
+            ServiceLocator.modScope.launch {
+                com.gashi.cobbleranked.feature.battle.WinTradeGuard.notifyRetentionOnJoin(joinedUuid)
+            }
             handleJoin(handler.player)
             com.gashi.cobbleranked.presentation.fancymenu.Fm.olvidar(handler.player.uuid)
         }

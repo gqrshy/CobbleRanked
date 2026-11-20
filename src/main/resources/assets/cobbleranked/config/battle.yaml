@@ -58,3 +58,14 @@ gui:
   statsRefreshCooldownMs: 5000
   leaderboardPageSize: 25
   blacklistPageSize: 45
+
+# Anti win-trading (2.2.15). A pair playing more than maxMatchesPerPair ranked matches in
+# windowHours gets the extra ones voided (no ELO, money, keys, candies or missions for either),
+# with a clear chat/title notice. Same-IP accounts never count. seasonRewardRetainAt voided
+# matches in a season cost the season-end reward. Staff view: /rankedadmin wintrade [player]
+antiWinTrade:
+  enabled: true
+  maxMatchesPerPair: 3
+  windowHours: 24
+  sameIpNeverCounts: true
+  seasonRewardRetainAt: 5

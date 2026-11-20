@@ -93,11 +93,20 @@ class EndHandler(
             return
         }
 
+        // Anti win-trading: a pair over its daily limit, or two accounts on one IP, play a voided
+        // match — no ELO, stats, missions or reward commands for either player (WinTradeGuard).
+        val winTrade = if (isRanked) {
+            com.gashi.cobbleranked.feature.battle.WinTradeGuard.evaluate(match.id, seasonName, match.format, winnerUuid, loserUuid)
+        } else {
+            com.gashi.cobbleranked.feature.battle.WinTradeGuard.Verdict.ALLOW
+        }
+        val rated = isRanked && !winTrade.voided
+
         // Store ELO changes for result display after teleport
         var winnerEloChange = 0
         var loserEloChange = 0
 
-        if (isRanked) {
+        if (rated) {
             // Ranked match: Calculate and apply ELO changes
             val winnerStats = formatStatsRepo.find(winnerUuid, match.format, seasonName)
                 ?: FormatStats(winnerUuid, match.format, seasonName)
@@ -173,7 +182,7 @@ class EndHandler(
                 val apiSync = ServiceLocator.apiSyncService
                 if (apiSync != null) {
                     val eloData = mutableMapOf<UUID, Pair<Int, Int>>()
-                    if (isRanked) {
+                    if (rated) {
                         val winnerEloBefore = formatStatsRepo.find(winnerUuid, match.format, seasonName)?.let { it.elo - winnerEloChange } ?: 1000
                         val loserEloBefore = formatStatsRepo.find(loserUuid, match.format, seasonName)?.let { it.elo - loserEloChange } ?: 1000
                         eloData[winnerUuid] = (winnerEloBefore to winnerEloChange)
@@ -211,15 +220,24 @@ class EndHandler(
         val winner = getPlayer(winnerUuid)
         val loser = getPlayer(loserUuid)
         sendVictoryDefeatTitles(winner, loser)
+        if (winTrade.voided) {
+            // Subtitle under VICTORIA/DERROTA so nobody misses that the match gave nothing.
+            val sub = net.minecraft.network.packet.s2c.play.SubtitleS2CPacket(
+                com.gashi.cobbleranked.feature.battle.WinTradeMessages.voidedTitle()
+            )
+            listOfNotNull(winner, loser).forEach { if (!it.isRemoved) it.networkHandler.sendPacket(sub) }
+        }
 
         // Record mission progress (use faintedCounts from battle actors, not team health which is pre-battle)
         val winnerDefeatedCount = result.faintedCounts[winnerUuid] ?: 0
         val loserDefeatedCount = result.faintedCounts[loserUuid] ?: 0
-        getPlayer(winnerUuid)?.let { player ->
-            ServiceLocator.missionService.recordMatch(player, won = true, match.format, teams[winnerUuid] ?: emptyList(), winnerDefeatedCount)
-        }
-        getPlayer(loserUuid)?.let { player ->
-            ServiceLocator.missionService.recordMatch(player, won = false, match.format, teams[loserUuid] ?: emptyList(), loserDefeatedCount)
+        if (!winTrade.voided) {
+            getPlayer(winnerUuid)?.let { player ->
+                ServiceLocator.missionService.recordMatch(player, won = true, match.format, teams[winnerUuid] ?: emptyList(), winnerDefeatedCount)
+            }
+            getPlayer(loserUuid)?.let { player ->
+                ServiceLocator.missionService.recordMatch(player, won = false, match.format, teams[loserUuid] ?: emptyList(), loserDefeatedCount)
+            }
         }
 
         // Cross-server: Save battle result to Redis for display on origin server
@@ -233,8 +251,8 @@ class EndHandler(
             val loserAlive = teamSize - winnerDefeatedCount
             val winnerTotalHp = result.hpRemaining[winnerUuid] ?: 0
             val loserTotalHp = result.hpRemaining[loserUuid] ?: 0
-            val winnerCommands = if (isRanked) config.rewards.victoryCommands else emptyList()
-            val loserCommands = if (isRanked) config.rewards.defeatCommands else emptyList()
+            val winnerCommands = if (rated) config.rewards.victoryCommands else emptyList()
+            val loserCommands = if (rated) config.rewards.defeatCommands else emptyList()
             saveBattleResultToRedis(winnerUuid, true, winnerEloChange, loserAlive, winnerAlive, loserTotalHp, winnerTotalHp, winnerCommands)
             saveBattleResultToRedis(loserUuid, false, loserEloChange, winnerAlive, loserAlive, winnerTotalHp, loserTotalHp, loserCommands)
         }
@@ -257,6 +275,7 @@ class EndHandler(
             if (player2Server.isEmpty()) {
                 CobbleRankedMod.logger.warn("[EndHandler] No origin server found for loser $loserUuid, player will remain on battle server")
             }
+            sendWinTradeNotices(winTrade, winner, loser)
             crossServerManager?.publishMatchEnded(winnerUuid, loserUuid, player1Server, player2Server)
             return
         }
@@ -269,7 +288,7 @@ class EndHandler(
         delay(2000)
 
         // Local mode: Send result messages AFTER teleport
-        if (isRanked) {
+        if (rated) {
             winner?.let { player ->
                 val eloChangeText = LangService.getColored("battle_result_elo_gain",
                     "{elo_change}" to winnerEloChange.toString())
@@ -298,9 +317,42 @@ class EndHandler(
             }
         }
 
-        // Execute reward commands
-        winner?.let { executeRewardCommands(it, config.rewards.victoryCommands) }
-        loser?.let { executeRewardCommands(it, config.rewards.defeatCommands) }
+        sendWinTradeNotices(winTrade, winner, loser)
+
+        // Execute reward commands (never for a voided win-trade match)
+        if (!winTrade.voided) {
+            winner?.let { executeRewardCommands(it, config.rewards.victoryCommands) }
+            loser?.let { executeRewardCommands(it, config.rewards.defeatCommands) }
+        }
+    }
+
+    /** Explain a voided match, or warn that this was the pair's last rewarded one (WinTradeGuard). */
+    private fun sendWinTradeNotices(
+        v: com.gashi.cobbleranked.feature.battle.WinTradeGuard.Verdict,
+        winner: ServerPlayerEntity?,
+        loser: ServerPlayerEntity?
+    ) {
+        val c = config.antiWinTrade
+        val server = ServiceLocator.server ?: return
+        val players = listOfNotNull(winner, loser)
+        if (v.voided) {
+            server.execute {
+                players.forEach { p ->
+                    if (p.isRemoved) return@forEach
+                    com.gashi.cobbleranked.feature.battle.WinTradeMessages
+                        .voided(v, p.uuid, c.maxMatchesPerPair, c.windowHours, c.seasonRewardRetainAt)
+                        .forEach { p.sendMessage(it) }
+                }
+            }
+        } else if (v.lastRewarded) {
+            server.execute {
+                players.forEach { p ->
+                    if (!p.isRemoved) p.sendMessage(
+                        com.gashi.cobbleranked.feature.battle.WinTradeMessages.lastRewarded(c.maxMatchesPerPair, c.windowHours)
+                    )
+                }
+            }
+        }
     }
 
     /**

@@ -448,12 +448,35 @@ class SeasonManager(
      * Leaderboard used for every season-reward path (distribute, redistribute, verify): only players
      * who meet the minimum matches / wins / different opponents of rewards.yaml, ranked among themselves.
      */
-    private suspend fun eligibleTop(format: BattleFormat, seasonName: String, limit: Int): List<FormatStats> {
+    private suspend fun eligibleTop(
+        format: BattleFormat,
+        seasonName: String,
+        limit: Int,
+        recordRetentions: Boolean = false
+    ): List<FormatStats> {
         val r = ServiceLocator.config.rewards
-        return formatStatsRepo.findTopEligibleByFormat(
-            format, seasonName, limit,
+        // Anti win-trading: players with too many voided matches this season lose the season reward
+        // and the places below move up. A DB error here propagates so the format is retried later
+        // instead of paying a win-trader.
+        val retained = com.gashi.cobbleranked.feature.battle.WinTradeGuard.retainedPlayers(seasonName)
+        val fetchLimit = if (retained.isEmpty() || limit == Int.MAX_VALUE) limit else limit + retained.size
+        val raw = formatStatsRepo.findTopEligibleByFormat(
+            format, seasonName, fetchLimit,
             r.seasonRewardMinMatches, r.seasonRewardMinWins, r.seasonRewardMinOpponents
         )
+        if (retained.isEmpty()) return raw
+        val kept = mutableListOf<FormatStats>()
+        raw.forEachIndexed { index, stats ->
+            val flags = retained[stats.uuid]
+            if (flags != null) {
+                if (recordRetentions && index < limit) {
+                    com.gashi.cobbleranked.feature.battle.WinTradeGuard.recordRetention(seasonName, stats.uuid, format, index + 1, flags)
+                }
+            } else if (kept.size < limit) {
+                kept += stats
+            }
+        }
+        return kept
     }
 
     /**
@@ -467,7 +490,7 @@ class SeasonManager(
         val rewardLimit = rewardRankLimit()
         for (format in BattleFormat.entries.filter { !it.isRandomBattle }) {
             try {
-                val topPlayers = eligibleTop(format, seasonName, rewardLimit)
+                val topPlayers = eligibleTop(format, seasonName, rewardLimit, recordRetentions = true)
                 topPlayers.forEachIndexed { index, stats ->
                     val rank = index + 1
                     try {
@@ -670,7 +693,7 @@ class SeasonManager(
         val rewardLimit = rewardRankLimit()
         for (format in BattleFormat.entries.filter { !it.isRandomBattle }) {
             try {
-                val topPlayers = eligibleTop(format, seasonName, rewardLimit)
+                val topPlayers = eligibleTop(format, seasonName, rewardLimit, recordRetentions = true)
                 topPlayers.forEachIndexed { index, stats ->
                     val rank = index + 1
                     try {
@@ -781,7 +804,7 @@ class SeasonManager(
         val rewardLimit = rewardRankLimit()
         for (format in BattleFormat.entries.filter { !it.isRandomBattle }) {
             try {
-                val topPlayers = eligibleTop(format, seasonName, rewardLimit)
+                val topPlayers = eligibleTop(format, seasonName, rewardLimit, recordRetentions = true)
                 topPlayers.forEachIndexed { index, stats ->
                     val rank = index + 1
                     try {
