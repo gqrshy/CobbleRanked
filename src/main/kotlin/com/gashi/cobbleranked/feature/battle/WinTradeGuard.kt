@@ -459,7 +459,10 @@ object WinTradeGuard {
         val shareLock = if (my) " LOCK IN SHARE MODE" else ""
         return tx(db) { conn ->
             // The caller may have given up while this waited for the pool: take no lock at all.
-            if (state.get() == ABANDONED) throw IllegalStateException("abandoned")
+            // The caller may give up at any moment: stop before each statement, so an abandoned
+            // evaluation never goes on to take the season lock (the tx rolls back on the throw).
+            fun alive() { if (state.get() == ABANDONED) throw IllegalStateException("abandoned") }
+            alive()
             // 1) Serialise every decision of this pair (Kanto and Kalos share the DB).
             //    The upsert itself takes the exclusive row lock (INSERT IGNORE on an existing row only
             //    takes a shared one, and two of those upgrading to FOR UPDATE deadlock).
@@ -469,6 +472,7 @@ object WinTradeGuard {
                 conn.update("INSERT OR IGNORE INTO ${pairT(scope)} (uuid_a, uuid_b) VALUES (?, ?)", a.toString(), b.toString())
             }
 
+            alive()
             // 2) The season, share-locked: the season-close CAS (UPDATE ... is_active = FALSE) waits
             //    for this commit, and the distribution only reads after that CAS.
             val season: String? = when (booking) {
@@ -481,6 +485,7 @@ object WinTradeGuard {
                 Booking.NoSeason -> null
             }
 
+            alive()
             // 3) Re-run of the same match: its stored decision stands.
             val stored = conn.list(
                 "SELECT voided, reason, season_name FROM ${logT(scope)} WHERE match_id = ?", matchId.toString()
@@ -488,6 +493,7 @@ object WinTradeGuard {
 
             val now = System.currentTimeMillis()
             val windowMs = c.windowHours.coerceAtLeast(1) * 3_600_000L
+            alive()
             val times = conn.list(
                 "SELECT created_at FROM ${logT(scope)} WHERE uuid_a = ? AND uuid_b = ? AND created_at > ? AND match_id <> ? " +
                     "ORDER BY created_at ASC",
@@ -501,6 +507,7 @@ object WinTradeGuard {
                 verdict = verdict.copy(voided = stored.first, reason = if (stored.first) reason else Reason.NONE, lastRewarded = false)
                 bookedSeason = stored.third.ifEmpty { null }
             } else {
+                alive()
                 conn.update(
                     "INSERT INTO ${logT(scope)} (match_id, season_name, uuid_a, uuid_b, winner_uuid, format, created_at, voided, reason) " +
                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -706,6 +713,8 @@ object WinTradeGuard {
      * after the message reached a player who is online on this server, so a quick region switch
      * just shows it on the next join instead of losing it.
      */
+    private const val JOIN_NOTICE_TIMEOUT_MS = 5_000
+
     suspend fun notifyRetentionOnJoin(uuid: UUID) {
         if (!cfg.enabled) return
         val db = sqlDb() ?: return
@@ -713,10 +722,14 @@ object WinTradeGuard {
         val scope = retentionScope()
         try {
             ensureSchema(db, scope)
-            val rows = db.queryList(
-                "SELECT season_name, format, lost_rank, flags FROM ${retainedT(scope)} WHERE uuid = ? AND notified = 0",
-                uuid.toString()
-            ) { rs -> listOf(rs.getString("season_name"), rs.getString("format"), rs.getInt("lost_rank").toString(), rs.getInt("flags").toString()) }
+            // JDBC-bounded (statement + socket timeout): a hung DB must not pin pool connections
+            // that saves and rewards need, one per joining player.
+            val rows = boundedRead(db, JOIN_NOTICE_TIMEOUT_MS) { conn ->
+                conn.listWithin(
+                    "SELECT season_name, format, lost_rank, flags FROM ${retainedT(scope)} WHERE uuid = ? AND notified = 0",
+                    JOIN_NOTICE_TIMEOUT_MS / 1000, uuid.toString()
+                ) { rs -> listOf(rs.getString("season_name"), rs.getString("format"), rs.getInt("lost_rank").toString(), rs.getInt("flags").toString()) }
+            }
             for (r in rows) {
                 val text = WinTradeMessages.retainedOnJoin(r[0], formatName(r[1]), r[2].toInt(), r[3].toInt())
                 val sent = CompletableDeferred<Boolean>()
@@ -725,10 +738,15 @@ object WinTradeGuard {
                     if (p != null && !p.isRemoved) { p.sendMessage(text); sent.complete(true) } else sent.complete(false)
                 }
                 if (withTimeoutOrNull(5_000) { sent.await() } != true) return
-                db.execute(
-                    "UPDATE ${retainedT(scope)} SET notified = 1 WHERE season_name = ? AND uuid = ? AND format = ?",
-                    r[0], uuid.toString(), r[1]
-                )
+                boundedRead(db, JOIN_NOTICE_TIMEOUT_MS) { conn ->
+                    conn.prepareStatement(
+                        "UPDATE ${retainedT(scope)} SET notified = 1 WHERE season_name = ? AND uuid = ? AND format = ?"
+                    ).use { st ->
+                        st.queryTimeout = JOIN_NOTICE_TIMEOUT_MS / 1000
+                        st.setString(1, r[0]); st.setString(2, uuid.toString()); st.setString(3, r[1])
+                        st.executeUpdate()
+                    }
+                }
             }
         } catch (e: Exception) {
             CobbleRankedMod.logger.warn("[WinTrade] Could not check retained rewards for $uuid: ${e.message}")

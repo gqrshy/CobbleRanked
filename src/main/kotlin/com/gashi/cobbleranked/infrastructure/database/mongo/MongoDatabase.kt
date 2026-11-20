@@ -67,6 +67,8 @@ class MongoDatabase(private val config: MongoDbConfig) : Database {
      * One document per (uuid, format, season_name): upserts (save, incrementFleeCount) racing on a
      * non-unique index could create two. Adds a unique index on those keys when the data allows it.
      */
+    private val UNIQUE_FORMAT_STATS_INDEX = "uniq_uuid_format_season"
+
     private fun ensureUniqueFormatStats(coll: com.gashi.shaded.mongodb.client.MongoCollection<com.gashi.shaded.bson.Document>) {
         val keyNames = listOf("uuid", "format", "season_name")
         try {
@@ -80,14 +82,19 @@ class MongoDatabase(private val config: MongoDbConfig) : Database {
             // Never deletes data. MongoDB refuses two indexes on the same keys that differ only in
             // `unique`, so the old one is swapped out; if duplicates already exist the unique build
             // fails, the plain index is put back and an admin must merge them by hand (logged).
+            // Only the PLAIN index is dropped (never a unique one another instance just built), and
+            // the unique one has its own name, so two servers booting together converge: the
+            // second one's drop finds nothing (ignored) and its create of the same named unique
+            // index is a no-op.
             existing.filter { ix ->
-                (ix.get("key") as? com.gashi.shaded.bson.Document)?.keys?.toList() == keyNames
-            }.forEach { ix -> coll.dropIndex(ix.getString("name")) }
+                (ix.get("key") as? com.gashi.shaded.bson.Document)?.keys?.toList() == keyNames &&
+                    !ix.getBoolean("unique", false)
+            }.forEach { ix -> try { coll.dropIndex(ix.getString("name")) } catch (_: Exception) {} }
             try {
-                coll.createIndex(keys, IndexOptions().unique(true))
+                coll.createIndex(keys, IndexOptions().unique(true).name(UNIQUE_FORMAT_STATS_INDEX))
             } catch (e: Exception) {
                 logger.error("format_stats: duplicate (uuid, format, season_name) documents exist, unique index not created; merge them by hand (${e.message})")
-                coll.createIndex(keys)
+                try { coll.createIndex(keys) } catch (_: Exception) {}
             }
         } catch (e: Exception) {
             logger.error("format_stats: unique (uuid, format, season_name) index not applied: ${e.message}")
