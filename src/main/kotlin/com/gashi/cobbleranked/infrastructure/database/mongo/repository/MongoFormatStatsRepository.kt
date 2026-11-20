@@ -104,6 +104,33 @@ class MongoFormatStatsRepository(private val database: MongoDatabase) : FormatSt
                 .toList()
         }
 
+    override suspend fun incrementFleeCount(uuid: UUID, format: BattleFormat, seasonName: String): Unit =
+        withContext(Dispatchers.IO) {
+            val d = FormatStats(uuid, format, seasonName)
+            // One atomic upsert: $inc on an existing document, defaults only when it is created.
+            collection.updateOne(
+                Filters.and(
+                    Filters.eq("uuid", uuid.toString()),
+                    Filters.eq("format", format.name),
+                    Filters.eq("season_name", seasonName)
+                ),
+                Document("\$inc", Document("flee_count", 1)).append(
+                    "\$setOnInsert", Document()
+                        .append("elo", d.elo)
+                        .append("highest_elo", d.highestElo)
+                        .append("rd", d.rd)
+                        .append("volatility", d.volatility)
+                        .append("matches", d.matches)
+                        .append("wins", d.wins)
+                        .append("current_streak", d.currentStreak)
+                        .append("best_streak", d.bestStreak)
+                        .append("last_match_at", d.lastMatchAt)
+                ),
+                com.gashi.shaded.mongodb.client.model.UpdateOptions().upsert(true)
+            )
+            Unit
+        }
+
     override suspend fun decrementFleeCounts(seasonName: String, decayRate: Int) =
         withContext(Dispatchers.IO) {
             val filter = Filters.and(

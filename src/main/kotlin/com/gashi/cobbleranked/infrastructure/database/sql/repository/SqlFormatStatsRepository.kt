@@ -76,6 +76,19 @@ class SqlFormatStatsRepository(private val db: SqlDatabase) : FormatStatsReposit
             seasonName
         ) { it.toFormatStats() }
 
+    override suspend fun incrementFleeCount(uuid: UUID, format: BattleFormat, seasonName: String) {
+        val d = FormatStats(uuid, format, seasonName)
+        val cols = "uuid, format, season_name, elo, highest_elo, rd, volatility, matches, wins, current_streak, best_streak, flee_count, last_match_at"
+        val values = "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)"
+        val sql = if (db.dialect is com.gashi.cobbleranked.infrastructure.database.sql.SqliteDialect) {
+            "INSERT INTO format_stats ($cols) $values ON CONFLICT(uuid, format, season_name) DO UPDATE SET flee_count = flee_count + 1"
+        } else {
+            "INSERT INTO format_stats ($cols) $values ON DUPLICATE KEY UPDATE flee_count = flee_count + 1"
+        }
+        db.execute(sql, uuid.toString(), format.name, seasonName, d.elo, d.highestElo, d.rd, d.volatility,
+            d.matches, d.wins, d.currentStreak, d.bestStreak, d.lastMatchAt)
+    }
+
     override suspend fun decrementFleeCounts(seasonName: String, decayRate: Int) {
         val rows = db.execute(
             "UPDATE format_stats SET flee_count = CASE WHEN flee_count - ? < 0 THEN 0 ELSE flee_count - ? END WHERE season_name = ? AND flee_count > 0",

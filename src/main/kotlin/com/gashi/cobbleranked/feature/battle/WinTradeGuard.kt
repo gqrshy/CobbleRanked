@@ -248,8 +248,19 @@ object WinTradeGuard {
         conn.autoCommit = false
         try {
             val r = block(conn)
-            conn.commit()
+            try {
+                conn.commit()
+            } catch (e: java.sql.SQLException) {
+                // The server answered COMMIT with an error on a live connection and the rollback
+                // went through: nothing was stored. A dead socket (lost reply, network timeout)
+                // fails the rollback too, and then the outcome stays unknown.
+                val rolledBack = try { conn.rollback(); !conn.isClosed } catch (_: Exception) { false }
+                if (rolledBack) throw CommitRolledBack(e)
+                throw e
+            }
             r
+        } catch (e: CommitRolledBack) {
+            throw e
         } catch (e: Throwable) {
             try { conn.rollback() } catch (_: Exception) {}
             throw e
@@ -258,6 +269,9 @@ object WinTradeGuard {
             if (oldNet != null) try { conn.setNetworkTimeout(Runnable::run, oldNet) } catch (_: Exception) {}
         }
     }
+
+    /** COMMIT failed but the rollback was confirmed: the transaction is known not to be stored. */
+    internal class CommitRolledBack(cause: Throwable) : Exception("commit failed, rolled back: ${cause.message}", cause)
 
     private const val TX_NETWORK_TIMEOUT_MS = 10_000
     private const val STATEMENT_TIMEOUT_S = 5
@@ -339,6 +353,12 @@ object WinTradeGuard {
         } catch (e: Exception) {
             // Usually a rollback (nothing stored). But a COMMIT whose reply was lost may have
             // landed: if this match's row exists, the stored decision is the truth.
+            if (e.isConfirmedRollback()) {
+                // The server refused the COMMIT and the rollback went through: nothing stored, so
+                // the usual fail-open policy applies (paid unless same IP), like any other error.
+                CobbleRankedMod.logger.warn("[WinTrade] Match $matchId: commit refused and rolled back (${e.cause?.message}); ${if (sameIp) "same IP: voided" else "paid"}, nothing stored")
+                return offline
+            }
             if (state.get() == COMMITTING) {
                 // The commit outcome is unknown: the stored row if readable, otherwise the decision
                 // that was being committed. Never pay a decision that may be stored as a void.
@@ -443,44 +463,86 @@ object WinTradeGuard {
 
     /**
      * A forfeit in a voided ranked match still feeds the queue-ban escalation: +1 flee_count in one
-     * atomic UPDATE (no read-modify-write over concurrent stat changes), creating the row if the
-     * player had none for this format.
+     * atomic upsert (no read-modify-write over concurrent stat changes, every storage backend),
+     * creating the row if the player had none for this format.
      */
     suspend fun recordVoidedForfeit(uuid: UUID, format: BattleFormat, seasonName: String) {
-        val db = sqlDb() ?: return
-        val n = db.execute(
-            "UPDATE format_stats SET flee_count = flee_count + 1 WHERE uuid = ? AND format = ? AND season_name = ?",
-            uuid.toString(), format.name, seasonName
-        )
-        if (n == 0) {
-            ServiceLocator.formatStatsRepository.save(
-                com.gashi.cobbleranked.core.model.player.FormatStats(uuid, format, seasonName).copy(fleeCount = 1)
-            )
-        }
+        ServiceLocator.formatStatsRepository.incrementFleeCount(uuid, format, seasonName)
     }
 
-    /** The stored decision of [matchId], or null if there is none or it cannot be read within 3 s. */
-    private suspend fun storedVerdict(db: SqlDatabase, scope: String, matchId: UUID): Verdict? = try {
-        withTimeoutOrNull(3_000) {
-            ServiceLocator.modScope.async {
-                db.queryOne("SELECT voided, reason FROM ${logT(scope)} WHERE match_id = ?", matchId.toString()) { rs ->
-                    val voided = rs.getInt("voided") == 1
-                    val reason = runCatching { Reason.valueOf(rs.getString("reason")) }.getOrDefault(Reason.NONE)
-                    Verdict(voided, if (voided) reason else Reason.NONE, 0, false)
-                }
-            }.await()
+    /**
+     * Run a short read with JDBC limits of its own (statement + socket timeout), so a stuck query
+     * is aborted by the driver and gives its pooled connection back instead of only being
+     * abandoned by a coroutine timeout.
+     */
+    private suspend fun <T> boundedRead(db: SqlDatabase, timeoutMs: Int, block: (Connection) -> T): T =
+        db.withConnection { conn ->
+            val oldNet = try { conn.networkTimeout } catch (_: Exception) { null }
+            try { conn.setNetworkTimeout(Runnable::run, timeoutMs) } catch (_: Exception) {}
+            try {
+                block(conn)
+            } finally {
+                if (oldNet != null) try { conn.setNetworkTimeout(Runnable::run, oldNet) } catch (_: Exception) {}
+            }
         }
-    } catch (_: Exception) { null }
+
+    private fun <T> Connection.listWithin(sql: String, timeoutS: Int, vararg args: Any?, map: (java.sql.ResultSet) -> T): List<T> =
+        prepareStatement(sql).use { st ->
+            st.queryTimeout = timeoutS
+            args.forEachIndexed { i, a -> st.setObject(i + 1, a) }
+            st.executeQuery().use { rs -> buildList { while (rs.next()) add(map(rs)) } }
+        }
+
+    /** Result of reading this match's stored row: found, confirmed absent, or unreadable. */
+    private sealed class StoredRow {
+        class Found(val verdict: Verdict) : StoredRow()
+        object Absent : StoredRow()
+        object Unknown : StoredRow()
+    }
+
+    private suspend fun readStoredRow(db: SqlDatabase, scope: String, matchId: UUID): StoredRow = try {
+        withTimeoutOrNull(STORED_READ_TIMEOUT_MS + 500L) {
+            ServiceLocator.modScope.async {
+                boundedRead(db, STORED_READ_TIMEOUT_MS) { conn ->
+                    conn.listWithin("SELECT voided, reason FROM ${logT(scope)} WHERE match_id = ?", STORED_READ_TIMEOUT_MS / 1000, matchId.toString()) { rs ->
+                        val voided = rs.getInt("voided") == 1
+                        val reason = runCatching { Reason.valueOf(rs.getString("reason")) }.getOrDefault(Reason.NONE)
+                        Verdict(voided, if (voided) reason else Reason.NONE, 0, false)
+                    }.firstOrNull()
+                }
+            }.await()?.let { StoredRow.Found(it) } ?: StoredRow.Absent
+        } ?: StoredRow.Unknown
+    } catch (_: Exception) { StoredRow.Unknown }
+
+    /** The stored decision of [matchId], or null if there is none or it cannot be read in time. */
+    private suspend fun storedVerdict(db: SqlDatabase, scope: String, matchId: UUID): Verdict? =
+        (readStoredRow(db, scope, matchId) as? StoredRow.Found)?.verdict
+
+    private const val STORED_READ_TIMEOUT_MS = 3_000
 
     private const val PENDING = 0
     private const val COMMITTING = 1
     private const val ABANDONED = 2
 
+    private fun Throwable.isConfirmedRollback(): Boolean {
+        var t: Throwable? = this
+        var depth = 0
+        while (t != null && depth++ < 8) {
+            if (t is CommitRolledBack) return true
+            t = t.cause
+        }
+        return false
+    }
+
+    // Notice data only (bounded to the end handler's 2 s wait): JDBC limits so a stuck count frees
+    // its pooled connection instead of holding it after the coroutine gave up.
     private suspend fun seasonFlags(db: SqlDatabase, scope: String, seasonName: String, uuid: UUID): Int =
-        db.queryOne(
-            "SELECT COUNT(*) AS n FROM ${logT(scope)} WHERE season_name = ? AND voided = 1 AND (uuid_a = ? OR uuid_b = ?)",
-            seasonName, uuid.toString(), uuid.toString()
-        ) { it.getInt("n") } ?: 0
+        boundedRead(db, 2_000) { conn ->
+            conn.listWithin(
+                "SELECT COUNT(*) AS n FROM ${logT(scope)} WHERE season_name = ? AND voided = 1 AND (uuid_a = ? OR uuid_b = ?)",
+                2, seasonName, uuid.toString(), uuid.toString()
+            ) { it.getInt("n") }.firstOrNull() ?: 0
+        }
 
     private fun countFlagsSql(scope: String) =
         "SELECT u, COUNT(*) AS n FROM (" +

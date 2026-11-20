@@ -31,6 +31,12 @@ interface FormatStatsRepository {
     suspend fun findAllBySeason(seasonName: String): List<FormatStats>
 
     /**
+     * +1 flee_count in one atomic write, creating the row with default stats if the player had none
+     * for this format and season. Never touches ELO, wins or any other column of an existing row.
+     */
+    suspend fun incrementFleeCount(uuid: UUID, format: BattleFormat, seasonName: String)
+
+    /**
      * Decrement flee_count for all players in a season by [decayRate].
      * Values are clamped to 0 (never go negative).
      */
