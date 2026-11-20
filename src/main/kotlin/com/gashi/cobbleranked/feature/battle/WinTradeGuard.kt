@@ -7,6 +7,8 @@ import com.gashi.cobbleranked.infrastructure.database.sql.MySqlDialect
 import com.gashi.cobbleranked.infrastructure.database.sql.SqlDatabase
 import net.minecraft.server.network.ServerPlayerEntity
 import net.minecraft.text.Text
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -17,7 +19,8 @@ import java.util.concurrent.ConcurrentHashMap
  * money/key/candies and mission progress on every match: two real cases this season, 11-0 in two
  * days and 8-0 in 1.5 h, with the loser sitting on the 1000 ELO floor so feeding cost him nothing.
  *
- * Rules, checked when a ranked match ends (before any ELO or reward is applied):
+ * Rules, checked when a match ends (before any ELO or reward is applied). Ranked, casual and random
+ * matches all count: casual pays the same victory commands (money, key) as ranked.
  *  - The same pair may play [AntiWinTradeConfig.maxMatchesPerPair] ranked matches with rewards in a
  *    rolling [AntiWinTradeConfig.windowHours] window (any format). From the next one on, the match is
  *    VOIDED: no ELO, no victory/defeat commands, no missions, no stats, for both players.
@@ -63,7 +66,22 @@ object WinTradeGuard {
         if (!ip.isNullOrBlank()) lastIp[player.uuid] = ip
     }
 
-    private fun ipOf(uuid: UUID): String? {
+    /** IPs captured when the battle starts, per match (dropped after evaluation or after 3 h). */
+    private data class MatchIps(val ips: Map<UUID, String>, val at: Long)
+    private val matchIps = ConcurrentHashMap<UUID, MatchIps>()
+
+    fun captureMatchIps(matchId: UUID, players: List<ServerPlayerEntity>) {
+        val now = System.currentTimeMillis()
+        matchIps.entries.removeIf { now - it.value.at > 3 * 3_600_000L }
+        val ips = players.mapNotNull { p ->
+            val ip = try { p.ip } catch (_: Exception) { null }
+            if (ip.isNullOrBlank()) null else p.uuid to ip
+        }.toMap()
+        matchIps[matchId] = MatchIps(ips, now)
+    }
+
+    private fun ipOf(matchId: UUID, uuid: UUID): String? {
+        matchIps[matchId]?.ips?.get(uuid)?.let { return it }
         val live = ServiceLocator.server?.playerManager?.getPlayer(uuid)?.let { p ->
             try { p.ip } catch (_: Exception) { null }
         }
@@ -127,8 +145,9 @@ object WinTradeGuard {
     }
 
     /**
-     * Decide and record the match. Call once per finished ranked match with a winner and a loser.
-     * Returns [Verdict.ALLOW] when the guard is off or the database is unavailable.
+     * Decide and record the match. Call once per finished match with a winner and a loser.
+     * Returns [Verdict.ALLOW] when the guard is off, the database is unavailable or slower than
+     * [EVAL_TIMEOUT_MS] (the end handler has a 30 s budget and must still pay honest players).
      */
     suspend fun evaluate(
         matchId: UUID,
@@ -140,51 +159,89 @@ object WinTradeGuard {
         val c = cfg
         if (!c.enabled) return Verdict.ALLOW
         val db = sqlDb() ?: return Verdict.ALLOW
+        val ips = matchIps.remove(matchId)?.ips
+        val ipW = ips?.get(winner) ?: ipOf(matchId, winner)
+        val ipL = ips?.get(loser) ?: ipOf(matchId, loser)
+        val sameIp = c.sameIpNeverCounts && ipW != null && ipW == ipL
+        // await() is cancellable even when the JDBC call inside is not: a stuck query can never
+        // hold the end handler past the timeout.
+        val job = ServiceLocator.modScope.async { evaluateInDb(db, c, matchId, seasonName, format, winner, loser, sameIp) }
         return try {
-            ensureSchema(db)
-            val (a, b) = if (winner.toString() < loser.toString()) winner to loser else loser to winner
-            val now = System.currentTimeMillis()
-            val windowMs = c.windowHours.coerceAtLeast(1) * 3_600_000L
-            val since = now - windowMs
+            withTimeoutOrNull(EVAL_TIMEOUT_MS) { job.await() } ?: run {
+                CobbleRankedMod.logger.warn("[WinTrade] Evaluation of match $matchId took over ${EVAL_TIMEOUT_MS} ms, rating it normally")
+                Verdict.ALLOW
+            }
+        } catch (e: Exception) {
+            CobbleRankedMod.logger.warn("[WinTrade] Could not evaluate match $matchId, rating it normally: ${e.message}")
+            Verdict.ALLOW
+        }
+    }
 
-            val prior = db.queryOne(
-                "SELECT COUNT(*) AS n, MIN(created_at) AS oldest FROM wintrade_log " +
-                    "WHERE uuid_a = ? AND uuid_b = ? AND created_at > ? AND match_id <> ?",
-                a.toString(), b.toString(), since, matchId.toString()
-            ) { rs -> rs.getInt("n") to rs.getLong("oldest") } ?: (0 to 0L)
+    private const val EVAL_TIMEOUT_MS = 8_000L
 
-            val ipW = ipOf(winner)
-            val ipL = ipOf(loser)
-            val sameIp = c.sameIpNeverCounts && ipW != null && ipW == ipL
+    private suspend fun evaluateInDb(
+        db: SqlDatabase,
+        c: com.gashi.cobbleranked.infrastructure.config.model.AntiWinTradeConfig,
+        matchId: UUID,
+        seasonName: String,
+        format: BattleFormat,
+        winner: UUID,
+        loser: UUID,
+        sameIp: Boolean
+    ): Verdict {
+        ensureSchema(db)
+        val (a, b) = if (winner.toString() < loser.toString()) winner to loser else loser to winner
+        val now = System.currentTimeMillis()
+        val windowMs = c.windowHours.coerceAtLeast(1) * 3_600_000L
+        val since = now - windowMs
 
-            var verdict = decide(prior.first, sameIp, c.maxMatchesPerPair)
+        // A pair can never be in two matches at once (each player is in one match), so count-then-
+        // insert cannot race for the same pair.
+        val prior = db.queryOne(
+            "SELECT COUNT(*) AS n, MIN(created_at) AS oldest FROM wintrade_log " +
+                "WHERE uuid_a = ? AND uuid_b = ? AND created_at > ? AND match_id <> ?",
+            a.toString(), b.toString(), since, matchId.toString()
+        ) { rs -> rs.getInt("n") to rs.getLong("oldest") } ?: (0 to 0L)
 
-            // Idempotent: a re-run of the same match keeps its first decision.
+        var verdict = decide(prior.first, sameIp, c.maxMatchesPerPair)
+
+        // Idempotent: a re-run of the same match keeps its first, stored decision.
+        val stored = db.queryOne(
+            "SELECT voided, reason FROM wintrade_log WHERE match_id = ?", matchId.toString()
+        ) { rs -> (rs.getInt("voided") == 1) to rs.getString("reason") }
+        if (stored != null) {
+            val reason = runCatching { Reason.valueOf(stored.second) }.getOrDefault(Reason.NONE)
+            verdict = verdict.copy(voided = stored.first, reason = if (stored.first) reason else Reason.NONE,
+                lastRewarded = false)
+        } else {
             db.execute(
                 "${insertIgnore(db)} wintrade_log (match_id, season_name, uuid_a, uuid_b, winner_uuid, format, created_at, voided, reason) " +
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 matchId.toString(), seasonName, a.toString(), b.toString(), winner.toString(), format.name, now,
                 if (verdict.voided) 1 else 0, verdict.reason.name
             )
-
-            if (verdict.voided) {
-                val flags = mapOf(winner to seasonFlags(db, seasonName, winner), loser to seasonFlags(db, seasonName, loser))
-                // The pair gets rewards again when enough of the window's matches have aged out:
-                // conservatively, when the oldest one in the window expires.
-                val reset = if (verdict.reason == Reason.REPEAT && prior.second > 0) (prior.second + windowMs - now).coerceAtLeast(0) else 0
-                verdict = verdict.copy(seasonFlags = flags, msUntilReset = reset)
-            }
-
-            CobbleRankedMod.logger.info(
-                "[WinTrade] match=$matchId formato=${format.name} ganador=$winner perdedor=$loser " +
-                    "partidasPareja=${verdict.pairMatches} mismaIp=$sameIp anulada=${verdict.voided} motivo=${verdict.reason}" +
-                    if (verdict.voided) " marcasTemporada=${verdict.seasonFlags.values.joinToString("/")}" else ""
-            )
-            verdict
-        } catch (e: Exception) {
-            CobbleRankedMod.logger.warn("[WinTrade] Could not evaluate match $matchId, rating it normally: ${e.message}")
-            Verdict.ALLOW
         }
+
+        if (verdict.voided) {
+            // Only for the notice: once the void is stored, a failure here must not turn it back
+            // into a paid match.
+            val flags = try {
+                mapOf(winner to seasonFlags(db, seasonName, winner), loser to seasonFlags(db, seasonName, loser))
+            } catch (e: Exception) {
+                CobbleRankedMod.logger.warn("[WinTrade] Could not count season flags for match $matchId: ${e.message}")
+                emptyMap()
+            }
+            // The pair gets rewards again when the oldest match of the window expires (conservative).
+            val reset = if (verdict.reason == Reason.REPEAT && prior.second > 0) (prior.second + windowMs - now).coerceAtLeast(0) else 0
+            verdict = verdict.copy(seasonFlags = flags, msUntilReset = reset)
+        }
+
+        CobbleRankedMod.logger.info(
+            "[WinTrade] match=$matchId formato=${format.name} ganador=$winner perdedor=$loser " +
+                "partidasPareja=${verdict.pairMatches} mismaIp=$sameIp anulada=${verdict.voided} motivo=${verdict.reason}" +
+                if (verdict.voided) " marcasTemporada=${verdict.seasonFlags.values.joinToString("/")}" else ""
+        )
+        return verdict
     }
 
     private suspend fun seasonFlags(db: SqlDatabase, seasonName: String, uuid: UUID): Int =
@@ -214,25 +271,30 @@ object WinTradeGuard {
     }
 
     /** Remember that [uuid] lost the reward of [lostRank] in [format], to tell him on his next join. */
+    /**
+     * Throws on database errors: SeasonManager then counts the format as failed, so the startup
+     * reconcile / redistribute retries it and the notice is never silently lost.
+     */
     suspend fun recordRetention(seasonName: String, uuid: UUID, format: BattleFormat, lostRank: Int, flags: Int) {
         val db = sqlDb() ?: return
-        try {
-            ensureSchema(db)
-            db.execute(
-                "${insertIgnore(db)} wintrade_retained (season_name, uuid, format, lost_rank, flags, created_at, notified) " +
-                    "VALUES (?, ?, ?, ?, ?, ?, 0)",
-                seasonName, uuid.toString(), format.name, lostRank, flags, System.currentTimeMillis()
-            )
-            CobbleRankedMod.logger.warn("[WinTrade] Season reward RETAINED: $uuid ${format.name} puesto $lostRank ($flags partidas anuladas en $seasonName)")
-        } catch (e: Exception) {
-            CobbleRankedMod.logger.warn("[WinTrade] Could not record retention for $uuid: ${e.message}")
-        }
+        ensureSchema(db)
+        db.execute(
+            "${insertIgnore(db)} wintrade_retained (season_name, uuid, format, lost_rank, flags, created_at, notified) " +
+                "VALUES (?, ?, ?, ?, ?, ?, 0)",
+            seasonName, uuid.toString(), format.name, lostRank, flags, System.currentTimeMillis()
+        )
+        CobbleRankedMod.logger.warn("[WinTrade] Season reward RETAINED: $uuid ${format.name} puesto $lostRank ($flags partidas anuladas en $seasonName)")
     }
 
-    /** On join: tell the player once about any retained season reward. Runs off the server thread. */
+    /**
+     * On join: tell the player about any retained season reward. The row is marked as told only
+     * after the message reached a player who is online on this server, so a quick region switch
+     * just shows it on the next join instead of losing it.
+     */
     suspend fun notifyRetentionOnJoin(uuid: UUID) {
         if (!cfg.enabled) return
         val db = sqlDb() ?: return
+        val server = ServiceLocator.server ?: return
         try {
             ensureSchema(db)
             val rows = db.queryList(
@@ -240,15 +302,17 @@ object WinTradeGuard {
                 uuid.toString()
             ) { rs -> listOf(rs.getString("season_name"), rs.getString("format"), rs.getInt("lost_rank").toString(), rs.getInt("flags").toString()) }
             for (r in rows) {
-                // Claim the notice first so two regions never both show it.
-                val claimed = db.execute(
-                    "UPDATE wintrade_retained SET notified = 1 WHERE season_name = ? AND uuid = ? AND format = ? AND notified = 0",
+                val text = WinTradeMessages.retainedOnJoin(r[0], formatName(r[1]), r[2].toInt(), r[3].toInt())
+                val sent = kotlinx.coroutines.CompletableDeferred<Boolean>()
+                server.execute {
+                    val p = server.playerManager.getPlayer(uuid)
+                    if (p != null && !p.isRemoved) { p.sendMessage(text); sent.complete(true) } else sent.complete(false)
+                }
+                if (withTimeoutOrNull(5_000) { sent.await() } != true) return
+                db.execute(
+                    "UPDATE wintrade_retained SET notified = 1 WHERE season_name = ? AND uuid = ? AND format = ?",
                     r[0], uuid.toString(), r[1]
                 )
-                if (claimed == 0) continue
-                val text = WinTradeMessages.retainedOnJoin(r[0], formatName(r[1]), r[2].toInt(), r[3].toInt())
-                val server = ServiceLocator.server ?: return
-                server.execute { server.playerManager.getPlayer(uuid)?.sendMessage(text) }
             }
         } catch (e: Exception) {
             CobbleRankedMod.logger.warn("[WinTrade] Could not check retained rewards for $uuid: ${e.message}")
@@ -368,7 +432,7 @@ object WinTradeMessages {
                 lines += Text.literal("$P§7Las partidas entre cuentas de la misma conexión no dan ELO, dinero, llaves, caramelos ni misiones (evita multicuentas).")
             }
             else -> {
-                lines += Text.literal("$P§fYa habéis jugado §e${v.pairMatches - 1}§f ranked entre vosotros en las últimas §e$windowHours h§f (máximo §e$maxPerPair§f con premios).")
+                lines += Text.literal("$P§fYa habéis jugado §e${v.pairMatches - 1}§f partidas (ranked o casual) entre vosotros en las últimas §e$windowHours h§f (máximo §e$maxPerPair§f con premios).")
                 lines += Text.literal("$P§7Esta partida no da ELO, dinero, llaves, caramelos ni misiones a ninguno de los dos.")
                 if (v.msUntilReset > 0) {
                     lines += Text.literal("$P§7Entre vosotros vuelve a contar dentro de §f${duration(v.msUntilReset)}§7. Contra otros rivales cuenta con normalidad.")

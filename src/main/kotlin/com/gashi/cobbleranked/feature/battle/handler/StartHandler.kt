@@ -36,6 +36,9 @@ class StartHandler(
     ): UUID? {
         val players = match.players.mapNotNull { getPlayer(it.uuid) }
         if (players.size < 2) return null
+        // Anti win-trading: the IPs the two players actually fought from (a reconnect before the end
+        // must not change the same-IP verdict).
+        com.gashi.cobbleranked.feature.battle.WinTradeGuard.captureMatchIps(match.id, players)
 
         // NOTE: Teleport and countdown already done in BattleCoordinator.teleportAndCountdown()
         // Players are already in arena when this handler is called

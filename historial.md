@@ -1,5 +1,17 @@
 # historial · CobbleRanked
 
+## 2026-11-20 18:30 UTC · 2.2.15-2.2.16 · anti win-trade
+- **Pedido (Felix):** limitar el win trade (dejarse ganar para sacar premios), castigando con aviso claro para que no
+  haya tickets. Decisiones de Felix: 3 partidas por pareja en 24 h; misma IP nunca cuenta (multicuentas); partida
+  anulada = sin ELO ni premios para los dos; aviso en la 3.ª; 5 anuladas en la temporada = sin premio de temporada.
+- **Casos reales Season 4:** emigod_980 ganó 11-0 a elmiguelon25 (dobles, 16-17 nov); darkisaak 8-0 a enriquepr0 (25-10,
+  1,5 h). El perdedor estaba en el suelo de 1000: perder no le costaba nada. Cada victoria daba 3125 $ (5/día), llave
+  (1/día), caramelos y misiones.
+- **Hecho:** `feature/battle/WinTradeGuard.kt` (tablas `wintrade_log`, `wintrade_retained` en la BD compartida),
+  enganche en `EndHandler` (sin ELO/stats/misiones/comandos de premio, chat + subtítulo), retención en
+  `SeasonManager.eligibleTop` (los de debajo suben), aviso al entrar, `/rankedadmin wintrade [jugador|prueba]`.
+  2.2.16: también cuenta casual/random (la cola casual paga los mismos comandos de victoria).
+
 ## 2026-11-20 12:00 UTC · 2.2.2-2.2.14 · copias de ranked con la habilidad base (ticket #0035)
 - **Pedido (Felix, ticket #0035 YioKM):** 2 Sableye no sacaban Espejo Mágico al megaevolucionar; «de raíz» y quitar el
   bloqueo a todos. **Causa:** habilidades guardadas FORZADAS (tienda del Builder ≤2.01, CustomCrianza ≤1.58, EvoFix ≤1.55)
