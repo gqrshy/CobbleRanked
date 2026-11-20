@@ -379,7 +379,10 @@ object WinTradeGuard {
         // PENDING -> ABANDONED (the caller gave up first; the transaction then rolls back).
         val state = AtomicInteger(PENDING)
         val committing = AtomicReference<Verdict?>(null)
-        val job = ServiceLocator.modScope.async {
+        // NonCancellable parent: the mod scope being cancelled (shutdown) never stops this work behind
+        // the state's back. It is only ever cancelled here, AFTER this side has claimed ABANDONED
+        // through the same atomic state, so a cancel can never race the commit claim.
+        val job = ServiceLocator.modScope.async(kotlinx.coroutines.NonCancellable) {
             decideAndStore(db, scope, c, matchId, booking, format, a, b, winner, sameIp, state, committing)
         }
         val decided = try {
@@ -408,6 +411,12 @@ object WinTradeGuard {
                     return chosen
                 }
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // The caller itself was cancelled (server stopping): the match close will not run, so
+            // claim ABANDONED first (the transaction then rolls back and stores no mark) and only
+            // then stop the work. Already COMMITTING = the decision is being stored; nothing to undo.
+            if (state.compareAndSet(PENDING, ABANDONED)) job.cancel()
+            throw e
         } catch (e: Exception) {
             // Usually a rollback (nothing stored). But a COMMIT whose reply was lost may have
             // landed: if this match's row exists, the stored decision is the truth.

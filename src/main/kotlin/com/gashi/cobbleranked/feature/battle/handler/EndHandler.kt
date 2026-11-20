@@ -46,13 +46,21 @@ class EndHandler(
      * [handle], on its own time budget, so the guard's database waits never eat into the budget
      * that applies the result and pays the rewards.
      */
-    suspend fun evaluateWinTrade(match: Match, result: MatchResult): com.gashi.cobbleranked.feature.battle.WinTradeGuard.Verdict {
+    suspend fun evaluateWinTrade(
+        match: Match,
+        result: MatchResult,
+        battleCreated: Boolean = true
+    ): com.gashi.cobbleranked.feature.battle.WinTradeGuard.Verdict {
         val endWinner = result.winnerUuids.firstOrNull()
         val endLoser = result.loserUuids.firstOrNull()
         if (endWinner == null || endLoser == null || endWinner == endLoser) {
             return com.gashi.cobbleranked.feature.battle.WinTradeGuard.Verdict.ALLOW
         }
         val booking = when {
+            // Closed before Cobblemon created the battle (a disconnect while Starting): it still
+            // counts for the pair limit, but is stored seasonless so it never becomes a season
+            // mark that could cost either player the season reward.
+            !battleCreated -> com.gashi.cobbleranked.feature.battle.WinTradeGuard.Booking.NoSeason
             match.type != MatchType.RANKED -> com.gashi.cobbleranked.feature.battle.WinTradeGuard.Booking.ActiveSeason
             match.seasonName != null -> com.gashi.cobbleranked.feature.battle.WinTradeGuard.Booking.InSeason(match.seasonName)
             else -> com.gashi.cobbleranked.feature.battle.WinTradeGuard.Booking.NoSeason

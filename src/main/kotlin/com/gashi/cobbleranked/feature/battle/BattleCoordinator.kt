@@ -357,7 +357,7 @@ class BattleCoordinator(
                 // worst case) and always returns the verdict that matches what was stored, so it is
                 // never overridden here by a payout while a void may be stored or committing.
                 val winTrade = try {
-                    endHandler.evaluateWinTrade(match, result)
+                    endHandler.evaluateWinTrade(match, result, battleCreated = currentState is MatchState.InProgress)
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
