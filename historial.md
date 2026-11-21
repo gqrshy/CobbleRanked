@@ -1,5 +1,25 @@
 # historial · CobbleRanked
 
+## 2026-11-21 00:30 UTC · 2.2.25-2.2.40 · anti win-trade cerrado y armado para el 22-11
+- **Codex rondas 10-26:** todo lo hallado arreglado (huida anulada = upsert atómico; COMMIT rechazado con rollback
+  confirmado = pago normal; límites JDBC en lecturas auxiliares, migración y avisos; conexión descartada si falla el
+  rollback; evaluación abandonada cancelada y sin bloqueos; veredicto fuera de los 30 s del EndHandler; cierres antes de
+  crear el combate y casual sin temporada = sin marca; aviso de retención solo en el ámbito `red`; Mongo con índice único).
+  Ronda 24: Felix cerró el alcance (configuraciones mal puestas y MongoDB/SQLite fuera; 2.2.39 deshace el cambio de la
+  ronda 23). **Ronda 26 (00:20 UTC 21-11) = «Sin hallazgos».**
+- **Verificado:** JUnit OK en cada build; `rankedadmin wintrade prueba` = AUTOPRUEBA OK en Pruebas de 2.2.24 a 2.2.38
+  (2.2.39/2.2.40 no pueden: entre temporadas, Season 5 empieza el 22-11); 2.2.40 arranca en Pruebas sin errores del mod;
+  upsert de huidas probado en MariaDB sobre tabla temporal. Config real: Kanto y KalosFabric `group: red` + autoridad,
+  Pruebas `pruebas` sin autoridad. Season 4 cerrada y pagada por 2.2.1 (`rewards_distributed=1`).
+- **Armado:** vigilantes `arma-tras-reinicio.sh` (OVH-A `_pendiente-reinicio/`, log `arma-tras-reinicio-<región>.log`,
+  límite 21-11 10:00 UTC) esperan a que 2.2.14 esté vivo tras el reinicio del 21-11 y entonces lanzan
+  `aplica_al_reiniciar.sh` con `plan-ranked2240-<región>.txt` (2.2.14 → `ranked2240/<región>/cobbleranked-2.2.40.jar`,
+  md5 `85e63a8d…`) para el reinicio del **22-11** (Kanto 07:30, Kalos 07:40 UTC). Nada reiniciado.
+- **Pendiente:** 21-11 ~07:45 UTC comprobar que el log del vigilante dice «ARMADO»; 22-11 tras el reinicio `aplica-<región>.log`
+  OK, arranque sin errores, autoprueba en Pruebas ya con Season 5, `git-a-main.sh --tag prod-2.2.40`; novedad
+  «Dejarse ganar en ranked ya no sirve» en vista previa (diseño-pruebas, mensaje 1573494081575723020): publicar el 22-11
+  tras el reinicio y solo con OK de Felix.
+
 ## 2026-11-20 18:30 UTC · 2.2.15-2.2.16 · anti win-trade
 - **Pedido (Felix):** limitar el win trade (dejarse ganar para sacar premios), castigando con aviso claro para que no
   haya tickets. Decisiones de Felix: 3 partidas por pareja en 24 h; misma IP nunca cuenta (multicuentas); partida
