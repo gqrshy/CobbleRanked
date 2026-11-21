@@ -398,7 +398,9 @@ object WinTradeGuard {
                 // COMMIT must not eat the end handler budget). Unknown -> stored row, else the
                 // decision being committed.
                 withTimeoutOrNull(COMMIT_WAIT_MS) { job.await() } ?: run {
-                    val stored = storedVerdict(db, scope, matchId)
+                    // A stored row matching the decision being committed IS that decision: keep its
+                    // full in-memory data (pair count, reset time, last-rewarded notice).
+                    val stored = storedVerdict(db, scope, matchId)?.let { s -> committing.get()?.takeIf { it.voided == s.voided && it.reason == s.reason } ?: s }
                     // The transaction may have settled while the fallback read ran: a finished
                     // outcome beats both the read and the pending decision (a confirmed rollback
                     // stored nothing, so the normal fail-open policy applies).
@@ -429,7 +431,7 @@ object WinTradeGuard {
             if (state.get() == COMMITTING) {
                 // The commit outcome is unknown: the stored row if readable, otherwise the decision
                 // that was being committed. Never pay a decision that may be stored as a void.
-                val stored = storedVerdict(db, scope, matchId)
+                val stored = storedVerdict(db, scope, matchId)?.let { s -> committing.get()?.takeIf { it.voided == s.voided && it.reason == s.reason } ?: s }
                 val chosen = stored ?: committing.get() ?: offline
                 CobbleRankedMod.logger.warn("[WinTrade] Match $matchId: commit outcome unknown (${e.message}); using ${if (stored != null) "stored" else "pending"} decision (anulada=${chosen.voided})")
                 return chosen
