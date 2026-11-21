@@ -1,5 +1,17 @@
 # historial · CobbleRanked
 
+## 2026-11-21 07:55 UTC (03:55 hora RD) · GenesisForms sc39 + Builder 2.22 + EvoFix 1.67 + Ranked 2.2.14 LIVE en Kanto y Kalos (ticket #0035)
+- **Aplicado** en el reinicio diario: `aplica-Kanto.log` 07:30:12 y `aplica-KalosFabric.log` 07:40:13 = OK sc39 y
+  2.2.14; un solo jar de cada uno de los 4 en `mods/`/`plugins/` de las dos regiones.
+- **Arranque verificado:** los 4 cargan (Builder v2.22, EvoFix v1.67, genesisforms sc39, cobbleranked 2.2.14), 0
+  excepciones de sus paquetes; `[HabilidadMega] BATTLE_ENDED subscribed` en las dos; `[HabilidadForzada]` curó al entrar a
+  6 jugadores en Kanto (182 Pokémon) y 5 en Kalos (300) en los primeros minutos. cobbleranked solo da avisos de config
+  (claves obsoletas en battle/missions/config.yaml), no errores.
+- **git-a-main:** Builder (prod-2.22), EvoFix (prod-1.67), Genesis (prod-1.2.6-1.8.0-sc39) = OK, main y tag en GitHub.
+  Ranked = OMITIDO: su origin es el repo original (gqrshy/CobbleRanked), no de Chaktet; no se sube.
+- **Pendiente:** YioKM no ha entrado desde el reinicio; sus Sableye con Prankster siguen con AbilityForced en el almacén
+  central (se curan en su próxima entrada: comprobarlo entonces). Texto de respuesta al ticket #0035 pasado a Felix.
+
 ## 2026-11-21 00:30 UTC · 2.2.25-2.2.40 · anti win-trade cerrado y armado para el 22-11
 - **Codex rondas 10-26:** todo lo hallado arreglado (huida anulada = upsert atómico; COMMIT rechazado con rollback
   confirmado = pago normal; límites JDBC en lecturas auxiliares, migración y avisos; conexión descartada si falla el
