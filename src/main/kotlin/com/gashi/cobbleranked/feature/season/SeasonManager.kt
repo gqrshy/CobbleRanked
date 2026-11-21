@@ -53,12 +53,8 @@ class SeasonManager(
 
     // Only the season authority manages rotation: in cross-server mode the battle server, and never
     // a server with seasonAuthority=false (test servers on the shared DB just follow the DB).
-    // Anti win-trading: only a server whose marks are the payout's (retention scope) may close a
-    // season, since only it may pay the rewards; a misconfigured one must not close it and leave
-    // the authorised region without its automatic distribution.
     private val isBattleServer: Boolean
-        get() = seasonAuthority && (!crossServerConfig.enabled || crossServerConfig.isBattleServer()) &&
-            com.gashi.cobbleranked.feature.battle.WinTradeGuard.scopeMayRunSeasons()
+        get() = seasonAuthority && (!crossServerConfig.enabled || crossServerConfig.isBattleServer())
 
     /** Same authority check as season rotation (anti win-trading payouts reuse it). */
     val isSeasonAuthority: Boolean get() = isBattleServer
