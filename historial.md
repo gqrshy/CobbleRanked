@@ -13,22 +13,21 @@
 - **Verificado:** build + JUnit OK; Pruebas con 2.3.4. **Pendiente:** prueba en juego con dos jugadores; producción
   sale junto con el lote 2.3.x (premios al Buzón), que sigue en Pruebas.
 
-## 2026-11-23 · 2.3.0-2.3.1 · premios de ranked al Buzón + ranking de temporadas anteriores (EN CURSO)
-- **Pedido (Felix):** «no le ha dado las recompensas a la mayoría»; usar el Buzón de la PokéNav para quien no esté
-  conectado; ver el ranking de seasons anteriores. **Causa real:** los premios no se pierden: `pending_rewards` los
-  guarda hasta que el jugador pulsa «Reclamar» en /ranked. Season 4: 44 cobrados, 27 de temporada + 1 de rango sin
-  cobrar (Season 3: 54, Season 2: 7 sin cobrar). 0 entregas fallidas en los logs 20-23/11. 0 retenidos por win-trade.
-- **Decisiones de Felix:** paquete en el Buzón; devolver solo Season 4; selector de temporadas en la Clasificación.
-- **Hecho:** `feature/reward/BilletePremio.kt` (billete = papel con `custom_data.sc_ranked_premio=<id>` que apunta a la
-  fila; clic derecho cobra con el dueño dentro del UPDATE atómico), `integration/buzon/BuzonPuente.kt` (reflexión a
-  `Buzon.guardarSinConexion`, clave `ranked:<id>`, idempotente: ref única + INSERT IGNORE, filas guardadas tras entregar).
-  Envío al encolar (reparto y subida de rango), reenvío al entrar (Season ≥ 4) y `/rankedadmin buzon enviar <season>
-  [seco]` / `buzon prueba <jugador>`. Solo cobran/envían los servidores de pago (`WinTradeGuard.esServidorDePago`):
-  Pruebas comparte la BD y tiene otra economía (2.3.1: también el buzón de /ranked). Ranking: `/ranked menu top <fmt>
-  <pág> [n]`, flechas en `menus-fancymenu/familias/ranked.js` (sale con la próxima publicación de menús).
-- **Codex:** plan revisado (9 puntos, aplicados salvo el registro por comando = diseño previo de claimReward); código r1
-  6 hallazgos arreglados (2.3.1); r2 en curso.
-
+## 2026-11-23 · 2.3.0-2.3.10 · premios de ranked al Buzón + ranking de temporadas anteriores (EN CURSO, relevo)
+- **Pedido (Felix):** premios de ranked «no entregados»; usar el Buzón de la PokéNav; ver seasons anteriores. **Causa:**
+  no se pierden, esperan en `pending_rewards` a que pulsen «Reclamar» (Season 4: 44 cobrados, 26+1 sin cobrar; S3 54, S2 7).
+- **Decisiones de Felix:** paquete en el Buzón; solo Season 4 (automático Season ≥ 4); selector de temporadas; confirmar
+  entrega = igual que /ranked (sin registro por comando).
+- **Hecho (feat/tienda3, commits f00cda4…edba8fc; 2.3.4 = arreglo de menú de otra sesión, incluido):** `BilletePremio.kt`
+  (billete = papel con id + created_at + huella de comandos; clic derecho = CAS con dueño/emisión/huella; cola única
+  ≤3/tick solo con el dueño desconectado; conciliación al arrancar; marca «a medias»), `BuzonPuente.kt`, cobro solo en
+  servidores de pago (scope red) en todas las rutas, premios de rango solo en ellos, `/rankedadmin buzon enviar|prueba`,
+  ranking `/ranked menu top <fmt> <pág> [n]` + flechas en `menus-fancymenu/familias/ranked.js` (sin publicar).
+- **Verificado:** JUnit OK; Pruebas 2.3.8 arranca sin excepciones del mod; en Pruebas `buzon enviar seco` = 27 filas,
+  «servidor de pago: no» y envío real rechazado. Canje en el juego NO probado (servidor local ocupado por otra sesión).
+- **Codex:** plan + r1-r2 + cierres xhigh 1-7 arreglados; cierre 8 (2.3.10) en `E:/tmp/ranked-buzon/codex-cierre8/`.
+- **Pendiente:** cierre 8 → «Sin hallazgos»; jar final a Pruebas; armar Kanto+Kalos con `aplica_al_reiniciar.sh` (al
+  arrancar enviará solos los billetes de Season 4); comprobar log `[Buzon] startup reconcile`; publicar flechas del menú.
 ## 2026-11-21 07:55 UTC (03:55 hora RD) · GenesisForms sc39 + Builder 2.22 + EvoFix 1.67 + Ranked 2.2.14 LIVE en Kanto y Kalos (ticket #0035)
 - **Aplicado** en el reinicio diario: `aplica-Kanto.log` 07:30:12 y `aplica-KalosFabric.log` 07:40:13 = OK sc39 y
   2.2.14; un solo jar de cada uno de los 4 en `mods/`/`plugins/` de las dos regiones.
