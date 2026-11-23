@@ -20,13 +20,14 @@ object BuzonPuente {
     @Synchronized
     private fun probar() {
         if (probado) return
-        probado = true
         try {
             val c = Class.forName("com.venned.customcorescc.buzon.Buzon")
             guardar = c.getMethod("guardarSinConexion", UUID::class.java, Any::class.java, String::class.java)
             CobbleRankedMod.logger.info("[Buzon] CustomCoreSCC Buzón found: ranked prizes also go to the Buzón as tickets")
         } catch (t: Throwable) {
             CobbleRankedMod.logger.warn("[Buzon] CustomCoreSCC Buzón not available ($t): prizes stay only in /ranked")
+        } finally {
+            probado = true // published only after the lookup ended: a concurrent caller waits on the lock
         }
     }
 

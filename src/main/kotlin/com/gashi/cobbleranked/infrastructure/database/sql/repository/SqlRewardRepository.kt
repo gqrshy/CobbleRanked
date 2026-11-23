@@ -149,7 +149,9 @@ class SqlRewardRepository(private val db: SqlDatabase) : RewardRepository {
         // [huella] (Buzón ticket): the prize shown on the ticket must be the one stored now
         if (huella != null && com.gashi.cobbleranked.feature.reward.BilletePremio.huella(cmds) != huella) return null
         val rowsAffected = db.execute(
-            "UPDATE pending_rewards SET claimed = TRUE WHERE id = ? AND uuid = ? AND claimed = FALSE AND commands = ?$porEmision",
+            // byte-for-byte compare on MariaDB (utf8mb4_general_ci would match a case/accent-only change); SQLite = is binary
+            "UPDATE pending_rewards SET claimed = TRUE WHERE id = ? AND uuid = ? AND claimed = FALSE AND " +
+                (if (db.dialect === com.gashi.cobbleranked.infrastructure.database.sql.MySqlDialect) "BINARY commands = BINARY ?" else "commands = ?") + porEmision,
             rewardId, owner.toString(), raw, *extra
         )
         return if (rowsAffected == 0) null else cmds

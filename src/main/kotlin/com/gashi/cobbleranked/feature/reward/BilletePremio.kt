@@ -205,6 +205,7 @@ object BilletePremio {
             val k = clave(r.id, r.createdAt, huella(r.commands))
             if (server.playerManager.getPlayer(r.uuid) != null && !r.id.startsWith(PREFIJO_PRUEBA)) {
                 aplazados.computeIfAbsent(r.uuid) { java.util.Collections.synchronizedList(mutableListOf()) }.add(r)
+                n++
                 continue
             }
             try { guardar(r) } catch (e: Exception) {
@@ -215,13 +216,17 @@ object BilletePremio {
     }
 
     /** After a row is queued (distribution, rank-up): read it back (the persisted commands) and queue its ticket. */
-    suspend fun trasEncolar(rewardId: String) {
+    // Fire-and-forget: the read-back runs on its own coroutine, so a distribution (even one run under runBlocking by
+    // /rankedadmin season redistribute) never waits for it.
+    fun trasEncolar(rewardId: String) {
         if (!WinTradeGuard.esServidorDePago() || !BuzonPuente.disponible()) return
-        val r = try { ServiceLocator.rewardRepository.findById(rewardId) } catch (e: Exception) {
-            CobbleRankedMod.logger.warn("[Buzon] could not read $rewardId to send its ticket (retried at the next start): ${e.message}")
-            null
-        } ?: return
-        if (cuentaAutomatica(r)) encolar(r)
+        ServiceLocator.modScope.launch {
+            val r = try { ServiceLocator.rewardRepository.findById(rewardId) } catch (e: Exception) {
+                CobbleRankedMod.logger.warn("[Buzon] could not read $rewardId to send its ticket (retried at the next start): ${e.message}")
+                null
+            } ?: return@launch
+            if (cuentaAutomatica(r)) encolar(r)
+        }
     }
 
     /** Startup (payout servers): queue (idempotent) every unclaimed row of the seasons that count. */
