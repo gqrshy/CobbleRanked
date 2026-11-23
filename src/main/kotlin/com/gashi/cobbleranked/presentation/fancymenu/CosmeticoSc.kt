@@ -43,7 +43,11 @@ internal class CosmeticoSc(
         return f?.datos?.get(id)
     }
 
-    /** Blocking: builds the snapshot if missing or stale. Never call it on the server thread. */
+    /**
+     * Blocking: builds the snapshot if missing or stale. Never call it on the server thread. 2.3.17: one load at a
+     * time; concurrent callers wait for it and then find the fresh snapshot.
+     */
+    @Synchronized
     fun asegurar() {
         val f = foto
         if (f != null && System.currentTimeMillis() - f.hecha <= TTL_MS) return

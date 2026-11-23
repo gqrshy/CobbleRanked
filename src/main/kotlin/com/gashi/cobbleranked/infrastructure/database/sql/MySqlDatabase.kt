@@ -31,7 +31,9 @@ class MySqlDatabase(private val config: MysqlConfig) : SqlDatabase() {
     override val dataSource: DataSource by lazy {
         ensureDatabaseExists()
         HikariDataSource(HikariConfig().apply {
-            jdbcUrl = "jdbc:mysql://${config.host}:${config.port}/${config.database}?useSSL=false&allowPublicKeyRetrieval=true"
+            // 2.3.17 · network timeouts: a connection whose socket stops answering fails (60 s read, 10 s connect) instead of
+            // holding its caller (and any lock it holds) forever; no query of this mod takes anywhere near that long.
+            jdbcUrl = "jdbc:mysql://${config.host}:${config.port}/${config.database}?useSSL=false&allowPublicKeyRetrieval=true&socketTimeout=60000&connectTimeout=10000"
             username = config.username
             password = config.password
             maximumPoolSize = config.pool.maxSize

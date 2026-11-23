@@ -1188,7 +1188,8 @@ object AdminCommand {
             if (seco) {
                 fb("§e[Buzon] SECO · $season: ${rows.size} premios sin cobrar (${rows.groupingBy { it.rewardType }.eachCount()}) · " +
                     "servidor de pago: ${if (com.gashi.cobbleranked.feature.battle.WinTradeGuard.esServidorDePago()) "sí" else "no"}")
-                com.gashi.cobbleranked.presentation.fancymenu.PremioRk.precargar() // cosmetic names (IO, here)
+                if (rows.any { com.gashi.cobbleranked.feature.reward.BilletePremio.tieneCosmetico(it.commands) })
+                    com.gashi.cobbleranked.presentation.fancymenu.PremioRk.precargar() // cosmetic names (IO, here)
                 rows.take(40).forEach { r -> fb("§7 ${r.uuid} · ${com.gashi.cobbleranked.feature.reward.BilletePremio.titulo(r)} · " +
                     com.gashi.cobbleranked.feature.reward.BilletePremio.seccionesPremio(r.commands).joinToString(" | ") { sec ->
                         (sec.condicion?.let { "$it " } ?: "") + sec.lineas.joinToString(", ") }) }

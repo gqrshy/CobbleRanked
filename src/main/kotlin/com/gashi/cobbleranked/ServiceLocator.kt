@@ -267,11 +267,14 @@ object ServiceLocator {
                 CobbleRankedMod.logger.error("[CobbleRanked] Startup reward reconciliation failed: ${e.message}", e)
             }
             // 2.3.15 · legacy «scdk unavez» rows → versioned format, so builds of both ages read them whole (any server)
-            try {
-                val n = rewardRepository.normalizarUnaVez()
-                CobbleRankedMod.logger.info("[Rewards] scdk unavez rows normalized at startup: $n")
-            } catch (e: Exception) {
-                CobbleRankedMod.logger.error("[Rewards] scdk unavez normalization failed: ${e.message}", e)
+            // on its own coroutine: it never delays the ticket reconcile below
+            modScope.launch {
+                try {
+                    val n = rewardRepository.normalizarUnaVez()
+                    CobbleRankedMod.logger.info("[Rewards] scdk unavez rows normalized at startup: $n")
+                } catch (e: Exception) {
+                    CobbleRankedMod.logger.error("[Rewards] scdk unavez normalization failed: ${e.message}", e)
+                }
             }
             // 2.3.3 · Buzón tickets of unclaimed prizes (payout servers only; idempotent per row)
             try {

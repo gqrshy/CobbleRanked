@@ -220,15 +220,21 @@ object RankedMenu {
     private suspend fun resolverNombres(uuids: Collection<UUID>) {
         val s = ServiceLocator.server ?: return
         if (nombresResueltos.size > 4000) nombresResueltos.clear()
+        if (fallosNombre.size > 4000) fallosNombre.clear()
+        val ahora = System.currentTimeMillis()
         val trabajos = uuids.distinct().mapNotNull { u ->
             if (nombresResueltos.containsKey(u)) return@mapNotNull null
             if (runCatching { s.userCache?.getByUuid(u)?.orElse(null)?.name }.getOrNull() != null) return@mapNotNull null
-            if (u.version() != 4) { nombresResueltos[u] = u.toString().take(8); return@mapNotNull null }
+            // offline-mode (v3) UUIDs have no Mojang profile: short UUID, never looked up
+            if (u.version() != 4) return@mapNotNull null
+            // a failed lookup is retried after a short pause (Mojang may be back), never on every open
+            if ((fallosNombre[u] ?: 0L) > ahora - REINTENTO_NOMBRE_MS) return@mapNotNull null
             buscandoNombre.computeIfAbsent(u) {
                 ServiceLocator.modScope.launch(Dispatchers.IO) {
                     try {
                         val n = runCatching { s.sessionService.fetchProfile(u, false)?.profile()?.name }.getOrNull()
-                        nombresResueltos[u] = n?.takeIf { it.isNotBlank() } ?: u.toString().take(8)
+                        if (!n.isNullOrBlank()) { nombresResueltos[u] = n; fallosNombre.remove(u) }
+                        else fallosNombre[u] = System.currentTimeMillis()
                     } finally { buscandoNombre.remove(u) }
                 }
             }
@@ -236,6 +242,10 @@ object RankedMenu {
         if (trabajos.isNotEmpty()) kotlinx.coroutines.withTimeoutOrNull(ESPERA_NOMBRES_MS) { trabajos.forEach { it.join() } }
     }
     private const val ESPERA_NOMBRES_MS = 1500L
+
+    /** UUID → when its last Mojang lookup failed (retried after [REINTENTO_NOMBRE_MS]). */
+    private val fallosNombre = ConcurrentHashMap<UUID, Long>()
+    private const val REINTENTO_NOMBRE_MS = 5 * 60_000L
 
     /** Server thread: online/usercache name, else the one [resolverNombres] found, else the short UUID. */
     private fun nombreTop(uuid: UUID): String =

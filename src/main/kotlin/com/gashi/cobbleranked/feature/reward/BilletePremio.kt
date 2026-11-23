@@ -265,6 +265,10 @@ object BilletePremio {
         return iniciar(r.id, r.uuid, automatico = false)
     }
 
+    /** True when describing [commands] needs the SCCosmetics catalogue (a cosmetic, or a retired command that becomes one). */
+    fun tieneCosmetico(commands: List<String>): Boolean =
+        commands.any { it.contains("cosmetics", ignoreCase = true) || ComandosRetirados.sustituto(it) != null }
+
     /** Queues the ticket of row [id] of [owner] by id (the read happens in the queue, with its retries). Any season. */
     fun encolarFila(id: String, owner: UUID): Boolean =
         permitido(id) && BuzonPuente.disponible() && iniciar(id, owner, automatico = false)
@@ -316,7 +320,8 @@ object BilletePremio {
                 clave(ahora.id, ahora.createdAt, huella(ahora.commands)) in enviados) {
                 terminar(id, uuid); return@launch
             }
-            com.gashi.cobbleranked.presentation.fancymenu.PremioRk.precargar() // cosmetic names for the ticket text (IO, here)
+            // cosmetic names for the ticket text (IO, here; one shared load), only when the prize has a cosmetic
+            if (tieneCosmetico(ahora.commands)) com.gashi.cobbleranked.presentation.fancymenu.PremioRk.precargar()
             cola.add(ahora)
         }
     }
