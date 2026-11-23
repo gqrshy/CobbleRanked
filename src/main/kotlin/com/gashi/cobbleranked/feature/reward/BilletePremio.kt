@@ -163,12 +163,33 @@ object BilletePremio {
         ServiceLocator.server?.execute { guardar(r) }
     }
 
-    /** Join: re-send (idempotent) the tickets of the player's own pending rows; covers a crash between row and ticket. */
-    fun alEntrar(pending: List<PendingReward>) {
-        if (!WinTradeGuard.esServidorDePago()) return
-        val l = pending.filter { cuentaAutomatica(it) && clave(it.id) !in enviados }
-        if (l.isEmpty()) return
-        ServiceLocator.server?.execute { l.forEach { guardar(it) } }
+    /**
+     * Startup (payout servers): re-send (idempotent) every unclaimed row of the seasons that count, covering a crash
+     * between row and ticket. At startup nobody is online, so the Buzón's online badge count is never bumped by a
+     * duplicate that INSERT IGNORE drops (Codex cierre). 5 per server task, one task per tick.
+     */
+    suspend fun conciliarAlArrancar() {
+        if (!WinTradeGuard.esServidorDePago() || !BuzonPuente.disponible()) return
+        val actual = try { ServiceLocator.seasonRepository.findHistory(100).mapNotNull { it.name } } catch (e: Exception) {
+            CobbleRankedMod.logger.warn("[Buzon] startup reconcile skipped: ${e.message}"); return
+        }
+        val temporadas = actual.filter { (numeroTemporada(it) ?: 0) >= DESDE_TEMPORADA }
+        val filas = temporadas.flatMap { t ->
+            try { ServiceLocator.rewardRepository.findUnclaimedBySeason(t) } catch (e: Exception) {
+                CobbleRankedMod.logger.warn("[Buzon] startup reconcile: could not read $t: ${e.message}"); emptyList()
+            }
+        }.filter { cuentaAutomatica(it) }
+        var ok = 0
+        for (lote in filas.chunked(5)) {
+            val hecho = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val server = ServiceLocator.server ?: return
+            server.execute {
+                try { lote.forEach { r -> if (try { guardar(r) } catch (_: Exception) { false }) ok++ } } finally { hecho.complete(Unit) }
+            }
+            hecho.await()
+            kotlinx.coroutines.delay(50)
+        }
+        CobbleRankedMod.logger.info("[Buzon] startup reconcile: ${filas.size} unclaimed rows of $temporadas, $ok tickets in the Buzón (new or already there)")
     }
 
     // ------------------------------------------------------------------ redeeming
@@ -198,6 +219,32 @@ object BilletePremio {
         }
     }
 
+    /** Tag `sc_ranked_incompleto` on the ticket(s) of [id]: proof of a partial delivery, never removed by a re-click. */
+    private const val MARCA_INCOMPLETO = "sc_ranked_incompleto"
+
+    private fun marcarIncompleto(p: ServerPlayerEntity, id: String) {
+        val inv = p.inventory
+        for (i in 0 until inv.size()) {
+            val s = inv.getStack(i)
+            if (idDe(s) != id) continue
+            val nbt = s.get(DataComponentTypes.CUSTOM_DATA)?.copyNbt() ?: NbtCompound()
+            nbt.putBoolean(MARCA_INCOMPLETO, true)
+            s.set(DataComponentTypes.CUSTOM_DATA, NbtComponent.of(nbt))
+            s.set(DataComponentTypes.CUSTOM_NAME, Text.literal("Premio a medias · enséñalo al staff").styled { it.withColor(0xFF7777).withItalic(false).withBold(true) })
+        }
+        inv.markDirty()
+        CobbleRankedMod.logger.error("[Buzon] ticket $id of ${p.name.string} (${p.uuid}) marked INCOMPLETE: see the DELIVERY INCOMPLETE line above")
+    }
+
+    private fun esIncompleto(p: ServerPlayerEntity, id: String): Boolean {
+        val inv = p.inventory
+        for (i in 0 until inv.size()) {
+            val s = inv.getStack(i)
+            if (idDe(s) == id && s.get(DataComponentTypes.CUSTOM_DATA)?.copyNbt()?.getBoolean(MARCA_INCOMPLETO) == true) return true
+        }
+        return false
+    }
+
     private fun usar(p: ServerPlayerEntity, id: String) {
         if (!permitido(id)) {
             aviso(p, false, "Este premio se cobra en Kanto o Kalos.")
@@ -210,7 +257,7 @@ object BilletePremio {
                     // server thread, after the commands ran. A partial delivery keeps the ticket as proof for staff
                     // (the log line «DELIVERY INCOMPLETE» names the commands that did not run).
                     if (entero) { quitar(p, id); aviso(p, true, "¡Premio cobrado!") }
-                    else aviso(p, false, "Parte del premio no se pudo entregar. Guarda este billete y avisa al staff.")
+                    else { marcarIncompleto(p, id); aviso(p, false, "Parte del premio no se pudo entregar. Guarda este billete y avisa al staff.") }
                 })
                 if (!pagado) {
                     val r = ServiceLocator.rewardRepository.findById(id)
@@ -218,6 +265,7 @@ object BilletePremio {
                         when {
                             r == null -> { quitar(p, id); aviso(p, false, "Este premio ya no existe.") }
                             r.uuid != p.uuid -> aviso(p, false, "Este premio es de otro jugador.")
+                            r.claimed && esIncompleto(p, id) -> aviso(p, false, "Este billete quedó a medias: enséñaselo al staff.")
                             r.claimed -> { quitar(p, id); aviso(p, false, "Este premio ya se cobró.") }
                             else -> aviso(p, false, "No se pudo cobrar ahora. Prueba otra vez en un momento.")
                         }

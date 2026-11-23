@@ -266,6 +266,12 @@ object ServiceLocator {
             } catch (e: Exception) {
                 CobbleRankedMod.logger.error("[CobbleRanked] Startup reward reconciliation failed: ${e.message}", e)
             }
+            // 2.3.3 · Buzón tickets of unclaimed prizes (payout servers only; idempotent per row)
+            try {
+                com.gashi.cobbleranked.feature.reward.BilletePremio.conciliarAlArrancar()
+            } catch (e: Exception) {
+                CobbleRankedMod.logger.error("[Buzon] startup ticket reconcile failed: ${e.message}", e)
+            }
         }
         initialized = true
     }

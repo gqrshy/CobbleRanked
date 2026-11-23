@@ -150,7 +150,6 @@ object PlayerConnectionListener {
                 // Small delay so the message doesn't get swallowed by login spam (other mods writing too).
                 delay(2500)
                 val pending = rewardManager.getPendingRewards(player.uuid)
-                com.gashi.cobbleranked.feature.reward.BilletePremio.alEntrar(pending)
                 if (pending.isEmpty()) return@launch
 
                 ServiceLocator.server?.execute {

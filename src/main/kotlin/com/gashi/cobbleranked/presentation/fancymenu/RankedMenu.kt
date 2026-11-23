@@ -632,7 +632,9 @@ object RankedMenu {
                 .mapNotNull { nm -> BilletePremio.numeroTemporada(nm)?.let { it to nm } }
                 .toMap()
             val nums = nombres.keys.sorted()
-            val season = pedidaTemp?.let { nombres[it] } ?: porDefecto
+            val pedidaValida = pedidaTemp?.takeIf { it > 0 }
+            val noExiste = pedidaValida != null && nombres[pedidaValida] == null
+            val season = pedidaValida?.let { nombres[it] } ?: porDefecto
             val num = BilletePremio.numeroTemporada(season)
             val pasada = fuera || (season != null && season != porDefecto)
             val filas = season?.let { try { ServiceLocator.formatStatsRepository.findTopByFormat(f, it, 16) } catch (_: Exception) { null } }
@@ -650,7 +652,8 @@ object RankedMenu {
                 val lista = filas.orEmpty()
                 val yo = lista.indexOfFirst { it.uuid == player.uuid }
                 fm.set("sc_rk_t_puesto", if (yo >= 0) (yo + 1).toString() else if (fuera && lista.isEmpty()) "Sin temporada" else "Fuera del top 16")
-                fm.set("sc_rk_t_hay_nota", pasada && lista.isNotEmpty())
+                fm.set("sc_rk_t_hay_nota", noExiste || (pasada && lista.isNotEmpty()))
+                if (noExiste) fm.set("sc_rk_t_nota", Fm.texto("No encontrada", 96)) else
                 if (pasada && lista.isNotEmpty()) fm.set("sc_rk_t_nota", Fm.texto("Resultado final", 96))
                 fm.set("sc_rk_t_vacio", lista.isEmpty())
                 if (lista.isEmpty()) {
