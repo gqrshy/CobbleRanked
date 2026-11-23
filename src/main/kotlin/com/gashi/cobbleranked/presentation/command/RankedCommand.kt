@@ -41,6 +41,8 @@ object RankedCommand {
             literal("ranked")
                 .executes { ctx ->
                     val player = ctx.source.playerOrThrow
+                    // 2.3.4 · an active match step (closed with Esc or by another window) comes back first
+                    if (com.gashi.cobbleranked.presentation.fancymenu.RankedMenu.reabrirPaso(player)) return@executes Command.SINGLE_SUCCESS
 
                     // Check permission
                     if (!ServiceLocator.permissionService.hasPermission(player, Permissions.Player.USE)) {
@@ -60,7 +62,10 @@ object RankedCommand {
                 .then(
                     literal("menu")
                         .executes { ctx ->
-                            menuOCofre(ctx.source.playerOrThrow, emptyList())
+                            val player = ctx.source.playerOrThrow
+                            // 2.3.4 · same as plain /ranked: the active match step first, chest or FancyMenu alike
+                            if (com.gashi.cobbleranked.presentation.fancymenu.RankedMenu.reabrirPaso(player)) return@executes Command.SINGLE_SUCCESS
+                            menuOCofre(player, emptyList())
                             Command.SINGLE_SUCCESS
                         }
                         .then(

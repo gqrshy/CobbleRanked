@@ -17,6 +17,8 @@ object CasualCommand {
             literal("casual")
                 .executes { ctx ->
                     val player = ctx.source.playerOrThrow
+                    // 2.3.4 · an active match step (closed with Esc or by another window) comes back first
+                    if (com.gashi.cobbleranked.presentation.fancymenu.RankedMenu.reabrirPaso(player)) return@executes Command.SINGLE_SUCCESS
 
                     // Check permission
                     if (!ServiceLocator.permissionService.hasPermission(player, Permissions.Player.CASUAL_USE)) {

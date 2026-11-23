@@ -310,6 +310,25 @@ object RankedMenu {
         TeamSelectionGui.activa(player.uuid) != null || LeadSelectionGui.getGui(player.uuid) != null
 
     /** Ready check / team / lead step in progress → that screen instead of the hub. */
+    /**
+     * 2.3.4 · True while the player has a match step waiting on them (ready check, team or lead selection). Read-only
+     * and thread-safe (concurrent maps + atomic state): the command filter asks it before the command runs.
+     */
+    fun tienePaso(u: UUID): Boolean =
+        MatchReadyGui.getGui(u)?.let { !it.isClosed() } == true || TeamSelectionGui.activa(u) != null || LeadSelectionGui.getGui(u) != null
+
+    /**
+     * 2.3.4 · Plain /ranked, /ranked menu and /casual bring back the active match step after the player closed it
+     * (Esc, or another plugin's window such as the Hide and Seek results), in whatever form that player uses: the
+     * FancyMenu screen or the chest. Server thread. Returns false when there is no step to bring back.
+     */
+    fun reabrirPaso(player: ServerPlayerEntity): Boolean {
+        MatchReadyGui.getGui(player.uuid)?.takeIf { !it.isClosed() }?.let { it.open(); return true }
+        TeamSelectionGui.activa(player.uuid)?.let { it.open(); return true }
+        LeadSelectionGui.getGui(player.uuid)?.let { it.open(); return true }
+        return false
+    }
+
     private fun pasoActivo(player: ServerPlayerEntity): Boolean {
         MatchReadyGui.getGui(player.uuid)?.takeIf { !it.isClosed() }?.let { navegar(player.uuid); listo(player, it, true); return true }
         TeamSelectionGui.activa(player.uuid)?.let { navegar(player.uuid); equipo(player, it, true); return true }

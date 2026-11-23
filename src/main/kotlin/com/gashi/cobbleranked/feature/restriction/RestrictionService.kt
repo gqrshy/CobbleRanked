@@ -93,11 +93,17 @@ object RestrictionService {
     fun isCommandBlocked(uuid: UUID, command: String): Boolean {
         // The FancyMenu match screens (ready check, team and lead selection) answer with these commands while the
         // player is restricted; they only act on the player's own active match step (RankedMenu re-checks it).
-        if (PASO_MENU.matches(command.trim().removePrefix("/").lowercase())) return false
+        val c = command.trim().removePrefix("/").lowercase()
+        if (PASO_MENU.matches(c)) return false
+        // 2.3.4 · the arena profile blocks "ranked"/"casual", so a player who closed the selection screen (Esc, or
+        // another plugin's window) had no way back. The bare commands only reopen the active step (RankedCommand /
+        // CasualCommand), so they pass while one is waiting; during the battle itself they stay blocked.
+        if (REABRIR.matches(c) && com.gashi.cobbleranked.presentation.fancymenu.RankedMenu.tienePaso(uuid)) return false
         return getProfile(uuid)?.isCommandBlocked(command) ?: false
     }
 
     private val PASO_MENU = Regex("(cobbleranked:)?ranked menu (listo|equipo|lider)( [a-z0-9-]{1,40}){0,2}")
+    private val REABRIR = Regex("(cobbleranked:)?(ranked|ranked menu|casual)")
 
     /**
      * Check if action is blocked and send message to player if so.

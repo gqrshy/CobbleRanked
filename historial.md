@@ -1,5 +1,18 @@
 # historial · CobbleRanked
 
+## 2026-11-23 · 2.3.4 · /ranked y /ranked menu vuelven a abrir la elección si se cerró
+- **Pedido (Felix):** si el menú de elección se cierra a mitad de ranked (Esc, o otra ventana como los resultados del
+  Escondite), `/ranked` y `/ranked menu` no lo vuelven a abrir.
+- **Causa:** `restrictions.yaml` vivo (Kanto y KalosFabric), perfil `arena`, bloquea `ranked` y `casual`; ese perfil
+  rige desde el «listo» hasta el final (READY_CHECK y ARENA). El filtro solo dejaba pasar `/ranked menu listo|equipo|lider …`
+  (los botones), así que el comando a secas daba «comando bloqueado». Además, `/ranked` sin FancyMenu (o sin estar en
+  `usan-menus.txt`) abría el cofre del hub, sin mirar el paso activo.
+- **Arreglo:** `RankedMenu.tienePaso/reabrirPaso`; `RestrictionService` deja pasar `/ranked`, `/ranked menu` y `/casual`
+  a secas solo mientras hay paso abierto (en el combate siguen bloqueados); los tres comandos reabren primero el paso
+  (listo, equipo o líder) en la forma que use el jugador (pantalla FancyMenu o cofre).
+- **Verificado:** build + JUnit OK; Pruebas con 2.3.4. **Pendiente:** prueba en juego con dos jugadores; producción
+  sale junto con el lote 2.3.x (premios al Buzón), que sigue en Pruebas.
+
 ## 2026-11-23 · 2.3.0-2.3.1 · premios de ranked al Buzón + ranking de temporadas anteriores (EN CURSO)
 - **Pedido (Felix):** «no le ha dado las recompensas a la mayoría»; usar el Buzón de la PokéNav para quien no esté
   conectado; ver el ranking de seasons anteriores. **Causa real:** los premios no se pierden: `pending_rewards` los
