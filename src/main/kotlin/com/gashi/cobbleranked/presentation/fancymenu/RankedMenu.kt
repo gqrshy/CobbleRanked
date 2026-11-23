@@ -208,21 +208,34 @@ object RankedMenu {
     /** 2.3.11 · Names of players gone from usercache (past seasons): resolved off the server thread, kept per boot. */
     private val nombresResueltos = ConcurrentHashMap<UUID, String>()
 
+    /** Lookups running now (one per UUID; they finish in the background and fill [nombresResueltos]). */
+    private val buscandoNombre = ConcurrentHashMap<UUID, kotlinx.coroutines.Job>()
+
     /**
-     * IO thread only. usercache keeps ~1000 recent players, so a past season's top has players it no longer knows:
-     * premium (version 4) UUIDs are looked up in Mojang's session service; anything else, or a failed lookup, shows the
-     * short UUID instead of «-».
+     * Off the server thread. usercache keeps ~1000 recent players, so a past season's top has players it no longer
+     * knows: premium (version 4) UUIDs are looked up in Mojang's session service, in parallel, waiting at most
+     * [ESPERA_NOMBRES_MS] for the rows on screen; slower lookups go on in the background and show on the next open.
+     * Anything else, or a failed lookup, shows the short UUID instead of «-».
      */
-    private fun resolverNombres(uuids: Collection<UUID>) {
+    private suspend fun resolverNombres(uuids: Collection<UUID>) {
         val s = ServiceLocator.server ?: return
         if (nombresResueltos.size > 4000) nombresResueltos.clear()
-        for (u in uuids) {
-            if (nombresResueltos.containsKey(u)) continue
-            if (runCatching { s.userCache?.getByUuid(u)?.orElse(null)?.name }.getOrNull() != null) continue
-            val mojang = if (u.version() == 4) runCatching { s.sessionService.fetchProfile(u, false)?.profile()?.name }.getOrNull() else null
-            nombresResueltos[u] = mojang?.takeIf { it.isNotBlank() } ?: u.toString().take(8)
+        val trabajos = uuids.distinct().mapNotNull { u ->
+            if (nombresResueltos.containsKey(u)) return@mapNotNull null
+            if (runCatching { s.userCache?.getByUuid(u)?.orElse(null)?.name }.getOrNull() != null) return@mapNotNull null
+            if (u.version() != 4) { nombresResueltos[u] = u.toString().take(8); return@mapNotNull null }
+            buscandoNombre.computeIfAbsent(u) {
+                ServiceLocator.modScope.launch(Dispatchers.IO) {
+                    try {
+                        val n = runCatching { s.sessionService.fetchProfile(u, false)?.profile()?.name }.getOrNull()
+                        nombresResueltos[u] = n?.takeIf { it.isNotBlank() } ?: u.toString().take(8)
+                    } finally { buscandoNombre.remove(u) }
+                }
+            }
         }
+        if (trabajos.isNotEmpty()) kotlinx.coroutines.withTimeoutOrNull(ESPERA_NOMBRES_MS) { trabajos.forEach { it.join() } }
     }
+    private const val ESPERA_NOMBRES_MS = 1500L
 
     /** Server thread: online/usercache name, else the one [resolverNombres] found, else the short UUID. */
     private fun nombreTop(uuid: UUID): String =
@@ -685,7 +698,11 @@ object RankedMenu {
             val pasada = fuera || (season != null && season != porDefecto)
             // an unknown season shows an empty table (selector stays on the default season to get out of it)
             val filas = if (sinHistorial) null else if (noExiste) emptyList() else season?.let { try { ServiceLocator.formatStatsRepository.findTopByFormat(f, it, 16) } catch (_: Exception) { null } }
-            filas?.let { l -> resolverNombres(l.map { it.uuid }) }
+            // names of the rows on the page shown (bounded wait; see resolverNombres)
+            filas?.takeIf { it.isNotEmpty() }?.let { l ->
+                val pg = pedida.coerceIn(0, paginas(l.size, 8) - 1)
+                resolverNombres(l.drop(pg * 8).take(8).map { it.uuid })
+            }
             luego(player, n) {
                 val fm = Fm(player)
                 fm.set("sc_rk_t_fmt", clave(f))

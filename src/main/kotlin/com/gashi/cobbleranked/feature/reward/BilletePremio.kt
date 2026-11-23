@@ -64,7 +64,15 @@ object BilletePremio {
      * request came while it was in flight: when that cycle ends (stored or dropped) the row is read again, so a prize
      * that changed and came back while an older read was in flight is never lost.
      */
-    private val enVuelo = ConcurrentHashMap<String, Boolean>()
+    private val enVuelo = ConcurrentHashMap<String, Vuelo>()
+
+    /**
+     * [manual] = the cycle in flight serves an admin send (no season filter). [repetir]: 0 none, [REPITE_AUTO] only
+     * automatic requests came meanwhile (the repeat keeps the season filter), [REPITE_MANUAL] an admin send came.
+     */
+    private data class Vuelo(val manual: Boolean, val repetir: Int = 0)
+    private const val REPITE_AUTO = 1
+    private const val REPITE_MANUAL = 2
 
     /** Rows just re-read and still the current pending issue: stored by the tick. */
     private val cola = ConcurrentLinkedQueue<PendingReward>()
@@ -84,9 +92,12 @@ object BilletePremio {
 
     // ------------------------------------------------------------------ pure helpers (tested)
 
-    /** Fingerprint of a row's command list: a re-queue that changes the prize changes it. */
+    /**
+     * Fingerprint of a row's command list: a re-queue that changes the prize changes it. Each command is prefixed by
+     * its length, so ["a", "b"] and ["a\nb"] never share a fingerprint.
+     */
     fun huella(commands: List<String>): String {
-        val d = MessageDigest.getInstance("SHA-1").digest(commands.joinToString("\n").toByteArray(Charsets.UTF_8))
+        val d = MessageDigest.getInstance("SHA-1").digest(commands.joinToString("") { "${it.length}:$it;" }.toByteArray(Charsets.UTF_8))
         return d.take(8).joinToString("") { "%02x".format(it) }
     }
 
@@ -206,25 +217,35 @@ object BilletePremio {
     /** Starts a send of row [id] or flags the one in flight. [automatico] = only seasons >= 4 (checked on the read). */
     private fun iniciar(id: String, uuid: UUID, automatico: Boolean): Boolean {
         var nuevo = false
-        enVuelo.compute(id) { _, v -> if (v == null) { nuevo = true; false } else true }
+        val modo = if (automatico) REPITE_AUTO else REPITE_MANUAL
+        enVuelo.compute(id) { _, v -> if (v == null) { nuevo = true; Vuelo(manual = !automatico) } else v.copy(repetir = maxOf(v.repetir, modo)) }
         if (nuevo) releer(id, uuid, automatico)
         return nuevo
     }
 
-    /** Ends the in-flight cycle of [id]; if a request came meanwhile, the row is read again (new cycle). */
-    private fun terminar(id: String, uuid: UUID) {
-        var otra = false
-        enVuelo.compute(id) { _, v -> if (v == true) { otra = true; false } else null }
-        if (otra) releer(id, uuid)
+    /**
+     * Ends the in-flight cycle of [id]; if a request came meanwhile, the row is read again (new cycle). [servido] =
+     * false when the cycle's read was discarded unused: an admin send it carried stays manual in the new cycle.
+     */
+    private fun terminar(id: String, uuid: UUID, servido: Boolean = true) {
+        var otra: Vuelo? = null
+        enVuelo.compute(id) { _, v ->
+            if (v != null && v.repetir > 0) Vuelo(manual = v.repetir == REPITE_MANUAL || (v.manual && !servido)).also { otra = it }
+            else null
+        }
+        otra?.let { releer(id, uuid, automatico = !it.manual) }
     }
+
+    /** Mode of the cycle in flight for [id] (parked rows keep it): true = automatic (season filter). */
+    private fun esAutomatico(id: String) = enVuelo[id]?.manual == false
 
     /**
      * Off-thread: reads the row and passes it to [cola] only if it is still pending, of [uuid], allowed here and its
      * current issue was not stored yet. DB down: 10 tries 30 s apart, then dropped (the prize stays in /ranked; the
      * next start re-sends seasons >= 4, an admin send any season). [automatico]: also only rows that [cuentaAutomatica]
-     * (a repeat cycle is not filtered: the season of a row never changes, and an admin send asked for it).
+     * (a cycle is automatic unless an admin send asked for that row).
      */
-    private fun releer(id: String, uuid: UUID, automatico: Boolean = false) {
+    private fun releer(id: String, uuid: UUID, automatico: Boolean) {
         ServiceLocator.modScope.launch {
             var leida: Result<PendingReward?> = Result.failure(IllegalStateException("not read"))
             for (intento in 1..REINTENTOS) {
@@ -263,7 +284,7 @@ object BilletePremio {
         while (n < POR_TICK) {
             val r = cola.poll() ?: return
             // a newer request came after this read (the prize may have changed): read the row again, store nothing now
-            if (enVuelo[r.id] == true) { terminar(r.id, r.uuid); continue }
+            if ((enVuelo[r.id]?.repetir ?: 0) > 0) { terminar(r.id, r.uuid, servido = false); continue }
             if (server.playerManager.getPlayer(r.uuid) != null && !r.id.startsWith(PREFIJO_PRUEBA)) {
                 // still in flight: re-read when he disconnects
                 aplazados.computeIfAbsent(r.uuid) { java.util.Collections.synchronizedList(mutableListOf()) }.add(r)
@@ -311,7 +332,7 @@ object BilletePremio {
             val u = handler.player.uuid
             // next tick: the player is out of the list by then; the tick re-checks anyway
             // parked rows are re-read (their current issue goes on, a claimed one is dropped)
-            server.execute { aplazados.remove(u)?.let { l -> synchronized(l) { l.toList() }.forEach { releer(it.id, it.uuid) } } }
+            server.execute { aplazados.remove(u)?.let { l -> synchronized(l) { l.toList() }.forEach { releer(it.id, it.uuid, esAutomatico(it.id)) } } }
         }
         UseItemCallback.EVENT.register { player, world, hand ->
             val stack = player.getStackInHand(hand)

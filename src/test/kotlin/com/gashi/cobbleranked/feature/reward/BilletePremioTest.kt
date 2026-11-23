@@ -76,5 +76,8 @@ class BilletePremioTest {
         assertEquals(16, h.length)
         assertEquals(h, BilletePremio.huella(listOf("eco give {player} 1")))
         assertTrue(h != BilletePremio.huella(listOf("eco give {player} 2")))
+        // split commands vs one command holding both joined by a newline (Codex cierre 10)
+        assertTrue(BilletePremio.huella(listOf("a", "b")) != BilletePremio.huella(listOf("a\nb")))
+        assertTrue(BilletePremio.huella(listOf("a;", "b")) != BilletePremio.huella(listOf("a", ";b")))
     }
 }
