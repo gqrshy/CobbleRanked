@@ -14,7 +14,8 @@
   sale junto con el lote 2.3.x (premios al Buzón), que sigue en Pruebas.
 - **Novedad:** vista previa en diseño-pruebas (mensaje 1574545601998102630, `--tipo servidor --clase arreglo`, «Vuelve
   a la elección de equipo en ranked»). Publicar con `anade_novedad.js` (mismos argumentos sin `--muestra`) solo cuando
-  2.3.5 esté viva en Kanto y Kalos y con el OK de Felix.
+  2.3.5 esté viva en Kanto y Kalos. **Felix dio el OK al texto (23-11 ~17:20 hora RD)**: se publica tal cual en
+  cuanto 2.3.5 arranque sin errores en las dos regiones, sin volver a preguntar.
 
 ## 2026-11-23 · 2.3.0-2.3.10 · premios de ranked al Buzón + ranking de temporadas anteriores (EN CURSO, relevo)
 - **Pedido (Felix):** premios de ranked «no entregados»; usar el Buzón de la PokéNav; ver seasons anteriores. **Causa:**
