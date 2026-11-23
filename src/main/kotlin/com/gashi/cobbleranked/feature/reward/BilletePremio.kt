@@ -172,7 +172,18 @@ object BilletePremio {
         return out
     }
 
-    private fun reconocidas(commands: List<String>): List<String> {
+    /**
+     * One line per stored command, from the same descriptor as /ranked and the PokéNav (PremioRk: the Pokémon of a
+     * pokegive, each cosmetic by its own name, every amount); a command it does not know falls back to the older
+     * patterns (sccvinculado, titles) and otherwise shows its own command word. No merging of equal lines: two prizes
+     * stay two lines. Cosmetic names need [com.gashi.cobbleranked.presentation.fancymenu.PremioRk.precargar] first (IO).
+     */
+    private fun reconocidas(commands: List<String>): List<String> = commands.mapNotNull { c ->
+        val p = com.gashi.cobbleranked.presentation.fancymenu.PremioRk.de(c) ?: return@mapNotNull null
+        if (p.conocido) p.corto() else patronesAntiguos(listOf(c)).firstOrNull() ?: p.corto()
+    }
+
+    private fun patronesAntiguos(commands: List<String>): List<String> {
         val out = mutableListOf<String>()
         for (raw in commands.flatMap { it.split(" ; ", "||") }) {
             val c = raw.trim().removePrefix("/")
@@ -254,6 +265,10 @@ object BilletePremio {
         return iniciar(r.id, r.uuid, automatico = false)
     }
 
+    /** Queues the ticket of row [id] of [owner] by id (the read happens in the queue, with its retries). Any season. */
+    fun encolarFila(id: String, owner: UUID): Boolean =
+        permitido(id) && BuzonPuente.disponible() && iniciar(id, owner, automatico = false)
+
     /** Starts a send of row [id] or flags the one in flight. [automatico] = only seasons >= 4 (checked on the read). */
     private fun iniciar(id: String, uuid: UUID, automatico: Boolean): Boolean {
         var nuevo = false
@@ -301,6 +316,7 @@ object BilletePremio {
                 clave(ahora.id, ahora.createdAt, huella(ahora.commands)) in enviados) {
                 terminar(id, uuid); return@launch
             }
+            com.gashi.cobbleranked.presentation.fancymenu.PremioRk.precargar() // cosmetic names for the ticket text (IO, here)
             cola.add(ahora)
         }
     }
@@ -348,17 +364,27 @@ object BilletePremio {
         iniciar(rewardId, owner, automatico = true)
     }
 
+    private suspend fun <T> conReintentos(leer: suspend () -> T): T {
+        var ultimo: Exception? = null
+        for (intento in 1..REINTENTOS) {
+            try { return leer() } catch (e: Exception) { ultimo = e }
+            if (intento < REINTENTOS) kotlinx.coroutines.delay(ESPERA_REINTENTO_MS)
+        }
+        throw ultimo ?: IllegalStateException("no read")
+    }
+
     /** Startup (payout servers): queue (idempotent) every unclaimed row of the seasons that count. */
     suspend fun conciliarAlArrancar() {
         if (!WinTradeGuard.esServidorDePago() || !BuzonPuente.disponible()) return
-        val temporadas = try { ServiceLocator.seasonRepository.findHistory(100).map { it.name } } catch (e: Exception) {
-            CobbleRankedMod.logger.warn("[Buzon] startup reconcile skipped: ${e.message}"); return
+        // every read retried (10 × 30 s, like a ticket's own re-read): a DB blip at boot must not skip the reconcile
+        val temporadas = try { conReintentos { ServiceLocator.seasonRepository.findHistory(100).map { it.name } } } catch (e: Exception) {
+            CobbleRankedMod.logger.warn("[Buzon] startup reconcile skipped after $REINTENTOS tries: ${e.message}"); return
         }.filter { (numeroTemporada(it) ?: 0) >= DESDE_TEMPORADA }
         var n = 0
         for (t in temporadas) {
-            val filas = try { ServiceLocator.rewardRepository.findUnclaimedBySeason(t) } catch (e: Exception) {
-                CobbleRankedMod.logger.warn("[Buzon] startup reconcile: could not read $t: ${e.message}"); continue
-            }
+            val filas = try { conReintentos { ServiceLocator.rewardRepository.findUnclaimedBySeason(t) } } catch (e: Exception) {
+                CobbleRankedMod.logger.warn("[Buzon] startup reconcile: could not read $t: ${e.message}"); null
+            } ?: continue
             filas.filter { cuentaAutomatica(it) }.forEach { if (encolar(it)) n++ }
         }
         CobbleRankedMod.logger.info("[Buzon] startup reconcile: $n tickets queued for $temporadas (sent while their owners are offline)")

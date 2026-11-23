@@ -142,8 +142,32 @@ class SqlRewardRepository(private val db: SqlDatabase) : RewardRepository {
             seasonName
         ) { it.toPendingReward() }
 
+    // 2.3.15 · bounded (Buzón ticket re-reads hold a shared lock around it): a query MariaDB never answers fails in 10 s
     override suspend fun findById(rewardId: String): PendingReward? =
-        db.queryOne("SELECT * FROM pending_rewards WHERE id = ?", rewardId) { it.toPendingReward() }
+        db.queryOneConPlazo(10, "SELECT * FROM pending_rewards WHERE id = ?", rewardId) { it.toPendingReward() }
+
+    /**
+     * 2.3.15 · Rewrites unclaimed legacy rows that hold one «scdk unavez» command and no SOH into the versioned format
+     * (SOH in front). Older builds (2.2.x, still live in the other region during a staggered restart) split on SOH when
+     * present, so they then read the command whole too instead of paying both lists. Compare-and-set per row: a row
+     * claimed or changed meanwhile is left alone. Idempotent.
+     */
+    override suspend fun normalizarUnaVez(): Int {
+        val filas = db.queryList(
+            "SELECT id, commands FROM pending_rewards WHERE claimed = FALSE AND commands LIKE ?", "%scdk unavez%"
+        ) { it.getString("id") to it.getString("commands") }
+        var n = 0
+        for ((id, raw) in filas) {
+            if (raw == null || '\u0001' in raw) continue
+            val partes = partirComandos(raw)
+            if (partes.size != 1 || !partes[0].trim().removePrefix("/").startsWith("scdk unavez", ignoreCase = true)) continue
+            n += db.execute(
+                "UPDATE pending_rewards SET commands = ? WHERE id = ? AND claimed = FALSE AND BINARY commands = BINARY ?",
+                joinCommands(partes), id, raw
+            )
+        }
+        return n
+    }
 
     override suspend fun tryClaimForOwnerAndGetCommands(rewardId: String, owner: UUID, emision: Long?, huella: String?): List<String>? {
         // [emision] (Buzón ticket) = the row's created_at when the ticket was issued: a ticket of a reset prize can

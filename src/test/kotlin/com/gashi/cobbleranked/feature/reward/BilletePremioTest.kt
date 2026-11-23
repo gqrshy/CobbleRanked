@@ -50,23 +50,28 @@ class BilletePremioTest {
             "cosmetics admin grantOffline {uuid} samurai",
         )
         assertEquals(
-            listOf("500.000 ₽", "1× Llave Legendarios", "2× Llave Objetos Evolutivos", "1 tirada de la ruleta", "Cosmético exclusivo"),
+            listOf("500.000 ₽", "1 llave Legendario", "2 llaves Evolución", "1 ruleta", "Cosmético samurai"),
             BilletePremio.lineasPremio(cmds)
         )
-        assertEquals(listOf("1× Llave Z"), BilletePremio.lineasPremio(listOf("crates key give {player} llave_z 1")))
+        assertEquals(listOf("1 llave Z"), BilletePremio.lineasPremio(listOf("crates key give {player} llave_z 1")))
         assertEquals(listOf("25.000 ₽"), BilletePremio.lineasPremio(listOf("eco give {player} 25000")))
-        assertEquals(listOf("300 SCC", "50 Tokens"), BilletePremio.lineasPremio(listOf("admineconomy add sccvinculado {player} 300", "admineconomy add token {player} 50")))
+        assertEquals(listOf("300 SCC", "50 tokens"), BilletePremio.lineasPremio(listOf("admineconomy add sccvinculado {player} 300", "admineconomy add token {player} 50")))
     }
 
     @Test
     fun rankRowWithJoinedCommands() {
         val raw = "scdk unavez {player} ranked_evolucion_i herreria givefragment megashard 5 {player} ; essentials:economy give {player} 50000 ; crates key give {player} llave_evento 3 || herreria givefragment megashard"
-        assertEquals(listOf("5× Fragmento de megapiedra", "50.000 ₽", "3× Llave Evento"), BilletePremio.lineasPremio(listOf(raw)))
+        // 2.3.16: the ticket text splits the scdk unavez lists (only one is paid) with the /ranked descriptor
+        val s = BilletePremio.seccionesPremio(listOf(raw))
+        assertEquals(listOf("5 frag. Mega", "50.000 ₽", "3 llaves Evento"), s[0].lineas)
+        assertEquals(listOf("1 frag. Mega"), s[1].lineas)
     }
 
     @Test
     fun unknownCommandsFallBack() {
-        assertEquals(listOf("Premio de la temporada"), BilletePremio.lineasPremio(listOf("say hola")))
+        // shown with its own command word (never hidden); an empty list falls back to the generic line
+        assertEquals(listOf("Premio «say»"), BilletePremio.lineasPremio(listOf("say hola")))
+        assertEquals(listOf("Premio de la temporada"), BilletePremio.lineasPremio(emptyList()))
     }
 
     @Test
@@ -86,11 +91,11 @@ class BilletePremioTest {
         // Codex cierre 11: only one of the two lists is paid, the ticket must not add them up
         val s = BilletePremio.seccionesPremio(listOf(
             "scdk unavez {player} ranked_oro eco give {player} 50000 ; crates key give {player} evento 3 || eco give {player} 10000",
-            "cosmetics give {player} aura_oro"))
+            "cosmetics admin grantOffline {uuid} aura_oro"))
         assertEquals(3, s.size)
         assertEquals(null, s[0].condicion)
-        assertEquals(listOf("Cosmético exclusivo"), s[0].lineas)
-        assertEquals(listOf("50.000 ₽", "3× Llave Evento"), s[1].lineas)
+        assertEquals(listOf("Cosmético aura oro"), s[0].lineas)
+        assertEquals(listOf("50.000 ₽", "3 llaves Evento"), s[1].lineas)
         assertEquals(listOf("10.000 ₽"), s[2].lineas)
         val sinRepeticion = BilletePremio.seccionesPremio(listOf("scdk unavez {player} ranked_oro eco give {player} 50000"))
         assertEquals(listOf("Sin premio al repetirlo"), sinRepeticion.last().lineas)

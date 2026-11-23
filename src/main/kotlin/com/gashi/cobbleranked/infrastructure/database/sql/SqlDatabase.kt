@@ -86,6 +86,25 @@ abstract class SqlDatabase : Database {
         }
     }
 
+    /**
+     * 2.3.15 · [queryOne] with a JDBC query timeout ([segundos]): a statement MariaDB never answers ends with an
+     * exception (and the connection goes back to the pool) instead of holding its caller forever.
+     */
+    suspend fun <T> queryOneConPlazo(
+        segundos: Int,
+        sql: String,
+        vararg params: Any?,
+        mapper: (ResultSet) -> T
+    ): T? = withConnection { conn ->
+        conn.prepareStatement(sql).use { stmt ->
+            stmt.queryTimeout = segundos
+            params.forEachIndexed { i, param -> stmt.setObject(i + 1, param) }
+            stmt.executeQuery().use { rs ->
+                if (rs.next()) mapper(rs) else null
+            }
+        }
+    }
+
     suspend fun <T> queryList(
         sql: String,
         vararg params: Any?,

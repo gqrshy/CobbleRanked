@@ -52,6 +52,9 @@ interface RewardRepository {
     /** 2.3.0 · One row by id, claimed or not; null when missing. */
     suspend fun findById(rewardId: String): PendingReward?
 
+    /** 2.3.15 · Legacy one-command «scdk unavez» rows → versioned format (SQL); rows rewritten. Other backends: 0. */
+    suspend fun normalizarUnaVez(): Int = 0
+
     /**
      * 2.3.0 · Like [tryClaimAndGetCommands] but the owner is part of the same atomic update
      * (`id`, `uuid` and `claimed = false`): a Buzón ticket in another player's hands can never pay him.

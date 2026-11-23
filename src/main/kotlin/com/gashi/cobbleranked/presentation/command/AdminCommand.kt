@@ -949,6 +949,7 @@ object AdminCommand {
      * the claim flow without wiping a player's progression.
      */
     private fun executeRewardsResetAll(source: ServerCommandSource, uuid: UUID, playerName: String): Int {
+        if (!soloEnServidorDePago(source)) return 0
         runBlocking {
             try {
                 val deletedPending = ServiceLocator.rewardRepository.deleteAllForPlayer(uuid)
@@ -1187,8 +1188,10 @@ object AdminCommand {
             if (seco) {
                 fb("§e[Buzon] SECO · $season: ${rows.size} premios sin cobrar (${rows.groupingBy { it.rewardType }.eachCount()}) · " +
                     "servidor de pago: ${if (com.gashi.cobbleranked.feature.battle.WinTradeGuard.esServidorDePago()) "sí" else "no"}")
+                com.gashi.cobbleranked.presentation.fancymenu.PremioRk.precargar() // cosmetic names (IO, here)
                 rows.take(40).forEach { r -> fb("§7 ${r.uuid} · ${com.gashi.cobbleranked.feature.reward.BilletePremio.titulo(r)} · " +
-                    com.gashi.cobbleranked.feature.reward.BilletePremio.lineasPremio(r.commands).joinToString(", ")) }
+                    com.gashi.cobbleranked.feature.reward.BilletePremio.seccionesPremio(r.commands).joinToString(" | ") { sec ->
+                        (sec.condicion?.let { "$it " } ?: "") + sec.lineas.joinToString(", ") }) }
                 return@launch
             }
             // one shared queue drains them (max per tick, owners offline only: online ones wait for their disconnect)
@@ -1213,9 +1216,8 @@ object AdminCommand {
         )
         ServiceLocator.modScope.launch {
             val ok = try { ServiceLocator.rewardRepository.addPendingReward(reward) } catch (e: Exception) { false }
-            // read back: the ticket carries the stored created_at and commands
-            val fila = if (ok) try { ServiceLocator.rewardRepository.findById(reward.id) } catch (e: Exception) { null } else null
-            val enCola = fila != null && com.gashi.cobbleranked.feature.reward.BilletePremio.encolar(fila)
+            // the queue re-reads the stored row itself (with its retries): the ticket carries its created_at and commands
+            val enCola = ok && com.gashi.cobbleranked.feature.reward.BilletePremio.encolarFila(reward.id, p.uuid)
             source.server.execute {
                 source.sendFeedback({ Text.literal(if (enCola) "§a[Buzon] Billete de prueba ${reward.id} en cola para el Buzón de $name"
                     else "§c[Buzon] No se pudo crear el billete de prueba (fila=$ok)") }, true)
@@ -1259,7 +1261,18 @@ object AdminCommand {
         return Command.SINGLE_SUCCESS
     }
 
+    /**
+     * 2.3.15 · pending_rewards is shared with Pruebas, and Buzón tickets point at its rows: deleting or re-queuing
+     * real prizes is refused off the production payout servers (rank prizes cannot be rebuilt there anyway).
+     */
+    private fun soloEnServidorDePago(source: ServerCommandSource): Boolean {
+        if (com.gashi.cobbleranked.feature.battle.WinTradeGuard.esServidorDePago()) return true
+        source.sendError(Text.literal("§c[Rewards] Los premios de ranked son de producción: este comando solo funciona en Kanto o Kalos."))
+        return false
+    }
+
     private fun executeRewardsReset(source: ServerCommandSource, uuid: UUID, playerName: String): Int {
+        if (!soloEnServidorDePago(source)) return 0
         runBlocking {
             try {
                 val deleted = ServiceLocator.rewardRepository.deleteAllForPlayer(uuid)
@@ -1281,6 +1294,7 @@ object AdminCommand {
      * `rewards reset` this gives a clean re-delivery of all configured tier rewards.
      */
     private fun executeRewardsRequeue(source: ServerCommandSource, uuid: UUID, playerName: String): Int {
+        if (!soloEnServidorDePago(source)) return 0
         val seasonName = ServiceLocator.seasonManager?.currentSeason?.name
             ?: run {
                 source.sendError(LangService.getText("admin_no_active_season"))
