@@ -51,7 +51,7 @@ class RewardManager(
     suspend fun getPendingRewards(uuid: UUID): List<PendingReward> =
         rewardRepo.findPendingRewards(uuid)
 
-    suspend fun claimReward(player: ServerPlayerEntity, rewardId: String, avisar: Boolean = true, alEntregar: ((Boolean) -> Unit)? = null, soloDueno: Boolean = false): Boolean {
+    suspend fun claimReward(player: ServerPlayerEntity, rewardId: String, avisar: Boolean = true, alEntregar: ((Boolean) -> Unit)? = null, emision: Long? = null): Boolean {
         // 2.3.0 · Prizes run their commands in THIS server's economy: Pruebas shares the cobbleranked database with
         // production, so only the production payout servers may consume a real row (test rows `prueba_*` anywhere).
         if (!rewardId.startsWith(BilletePremio.PREFIJO_PRUEBA) && !com.gashi.cobbleranked.feature.battle.WinTradeGuard.esServidorDePago()) {
@@ -61,7 +61,7 @@ class RewardManager(
         }
         // Atomic claim: returns commands only if we successfully claimed (prevents double claims).
         // 2.3.0 · The owner is part of the same atomic update on every path (mailbox and Buzón ticket alike).
-        val commands = rewardRepo.tryClaimForOwnerAndGetCommands(rewardId, player.uuid)
+        val commands = rewardRepo.tryClaimForOwnerAndGetCommands(rewardId, player.uuid, emision)
         if (commands == null) {
             CobbleRankedMod.logger.info("[Rewards] tryClaimAndGetCommands returned null for $rewardId — already claimed or row missing")
             if (avisar && !player.isRemoved) {

@@ -1194,11 +1194,15 @@ object AdminCommand {
             // 5 tickets per server task, one task per tick: each store writes the Buzón journal to disk
             val ok = java.util.concurrent.atomic.AtomicInteger()
             val fallo = java.util.concurrent.atomic.AtomicInteger()
+            val conectados = java.util.concurrent.atomic.AtomicInteger()
             for (lote in rows.chunked(5)) {
                 val hecho = kotlinx.coroutines.CompletableDeferred<Unit>()
                 source.server.execute {
                     try {
                         lote.forEach { r ->
+                            // online owners are left for the next start (the Buzón bumps an online badge even on a
+                            // duplicate INSERT IGNORE drops); the startup reconcile covers them
+                            if (source.server.playerManager.getPlayer(r.uuid) != null) { conectados.incrementAndGet(); return@forEach }
                             val bien = try { com.gashi.cobbleranked.feature.reward.BilletePremio.guardar(r) } catch (e: Exception) {
                                 CobbleRankedMod.logger.warn("[Buzon] ticket for ${r.id} failed: ${e.message}"); false
                             }
@@ -1210,7 +1214,7 @@ object AdminCommand {
                 kotlinx.coroutines.delay(50)
             }
             CobbleRankedMod.logger.info("[Buzon] admin send $season: ${rows.size} unclaimed, ${ok.get()} stored (new or already there), ${fallo.get()} failed")
-            fb("§a[Buzon] $season: ${rows.size} sin cobrar · ${ok.get()} en el Buzón (nuevos o ya estaban) · ${fallo.get()} fallidos")
+            fb("§a[Buzon] $season: ${rows.size} sin cobrar · ${ok.get()} en el Buzón (nuevos o ya estaban) · ${fallo.get()} fallidos · ${conectados.get()} conectados (se envían al próximo arranque)")
         }
         return Command.SINGLE_SUCCESS
     }

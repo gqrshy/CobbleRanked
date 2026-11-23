@@ -132,19 +132,23 @@ class SqlRewardRepository(private val db: SqlDatabase) : RewardRepository {
     override suspend fun findById(rewardId: String): PendingReward? =
         db.queryOne("SELECT * FROM pending_rewards WHERE id = ?", rewardId) { it.toPendingReward() }
 
-    override suspend fun tryClaimForOwnerAndGetCommands(rewardId: String, owner: UUID): List<String>? {
+    override suspend fun tryClaimForOwnerAndGetCommands(rewardId: String, owner: UUID, emision: Long?): List<String>? {
+        // [emision] (Buzón ticket) = the row's created_at when the ticket was issued: a ticket of a reset prize can
+        // never claim the re-issued row.
+        val porEmision = if (emision != null) " AND created_at = ?" else ""
+        val extra: Array<Any?> = if (emision != null) arrayOf(emision) else emptyArray()
         // Read first, then claim only if the row still holds exactly what was read (compare-and-set): a reset +
         // requeue between the two statements can never make this claim run another row's commands. A row with no
         // runnable command is not claimed at all (empty list back, row left pending for an admin).
         val raw = db.queryOne(
-            "SELECT commands FROM pending_rewards WHERE id = ? AND uuid = ? AND claimed = FALSE",
-            rewardId, owner.toString()
+            "SELECT commands FROM pending_rewards WHERE id = ? AND uuid = ? AND claimed = FALSE$porEmision",
+            rewardId, owner.toString(), *extra
         ) { it.getString("commands") ?: "" } ?: return null
         val cmds = splitCommands(raw)
         if (cmds.none { it.isNotBlank() }) return emptyList()
         val rowsAffected = db.execute(
-            "UPDATE pending_rewards SET claimed = TRUE WHERE id = ? AND uuid = ? AND claimed = FALSE AND commands = ?",
-            rewardId, owner.toString(), raw
+            "UPDATE pending_rewards SET claimed = TRUE WHERE id = ? AND uuid = ? AND claimed = FALSE AND commands = ?$porEmision",
+            rewardId, owner.toString(), raw, *extra
         )
         return if (rowsAffected == 0) null else cmds
     }

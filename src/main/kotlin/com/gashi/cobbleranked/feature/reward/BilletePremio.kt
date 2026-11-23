@@ -6,6 +6,7 @@ import com.gashi.cobbleranked.core.model.reward.PendingReward
 import com.gashi.cobbleranked.feature.battle.WinTradeGuard
 import com.gashi.cobbleranked.integration.buzon.BuzonPuente
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import net.fabricmc.fabric.api.event.player.UseItemCallback
 import net.minecraft.component.DataComponentTypes
 import net.minecraft.component.type.LoreComponent
@@ -36,6 +37,7 @@ import java.util.concurrent.ConcurrentHashMap
 object BilletePremio {
 
     const val MARCA = "sc_ranked_premio"
+    const val MARCA_EMISION = "sc_ranked_emision"
 
     /** Automatic tickets (distribution and join) only for these seasons and later (Felix 23-11: Season 4 onwards). */
     const val DESDE_TEMPORADA = 4
@@ -114,6 +116,7 @@ object BilletePremio {
         val s = ItemStack(Items.PAPER)
         val t = NbtCompound()
         t.putString(MARCA, r.id)
+        t.putLong(MARCA_EMISION, r.createdAt)
         s.set(DataComponentTypes.CUSTOM_DATA, NbtComponent.of(t))
         s.set(DataComponentTypes.MAX_STACK_SIZE, 1)
         s.set(DataComponentTypes.ENCHANTMENT_GLINT_OVERRIDE, true)
@@ -136,7 +139,16 @@ object BilletePremio {
         return if (nbt.contains(MARCA)) nbt.getString(MARCA).takeIf { it.isNotBlank() } else null
     }
 
+    /** The row issue (created_at) a ticket was made for, or null on a ticket without it. */
+    fun emisionDe(s: ItemStack): Long? {
+        val nbt = s.get(DataComponentTypes.CUSTOM_DATA)?.copyNbt() ?: return null
+        return if (nbt.contains(MARCA_EMISION)) nbt.getLong(MARCA_EMISION) else null
+    }
+
     // ------------------------------------------------------------------ sending
+
+    /** One ticket store at a time, ~5 per tick at most: each store writes the Buzón journal to disk. */
+    private val ritmo = kotlinx.coroutines.sync.Mutex()
 
     /**
      * Server thread. Stores the ticket of [r] in its owner's Buzón. True = journaled now or earlier this boot.
@@ -162,7 +174,11 @@ object BilletePremio {
             null
         } ?: return
         if (!cuentaAutomatica(r)) return
-        ServiceLocator.server?.execute { guardar(r) }
+        val server = ServiceLocator.server ?: return
+        ritmo.withLock {
+            server.execute { try { guardar(r) } catch (e: Exception) { CobbleRankedMod.logger.warn("[Buzon] ticket for $rewardId failed: ${e.message}") } }
+            kotlinx.coroutines.delay(10)
+        }
     }
 
     /**
@@ -205,7 +221,7 @@ object BilletePremio {
             val stack = player.getStackInHand(hand)
             val id = idDe(stack) ?: return@register TypedActionResult.pass(stack)
             if (world.isClient || player !is ServerPlayerEntity) return@register TypedActionResult.pass(stack)
-            usar(player, id)
+            usar(player, id, emisionDe(stack))
             TypedActionResult.fail(stack)
         }
     }
@@ -251,7 +267,7 @@ object BilletePremio {
         return false
     }
 
-    private fun usar(p: ServerPlayerEntity, id: String) {
+    private fun usar(p: ServerPlayerEntity, id: String, emision: Long?) {
         if (!permitido(id)) {
             aviso(p, false, "Este premio se cobra en Kanto o Kalos.")
             return
@@ -259,7 +275,7 @@ object BilletePremio {
         if (!cobrando.add(p.uuid)) return
         ServiceLocator.modScope.launch {
             try {
-                val pagado = ServiceLocator.rewardManager.claimReward(p, id, avisar = false, soloDueno = true, alEntregar = { entero ->
+                val pagado = ServiceLocator.rewardManager.claimReward(p, id, avisar = false, emision = emision, alEntregar = { entero ->
                     // server thread, after the commands ran. A partial delivery keeps the ticket as proof for staff
                     // (the log line «DELIVERY INCOMPLETE» names the commands that did not run).
                     if (entero) { quitar(p, id); aviso(p, true, "¡Premio cobrado!") }
@@ -269,9 +285,10 @@ object BilletePremio {
                     val r = ServiceLocator.rewardRepository.findById(id)
                     ServiceLocator.server?.execute {
                         when {
+                            esIncompleto(p, id) -> aviso(p, false, "Este billete quedó a medias: enséñaselo al staff.")
                             r == null -> { quitar(p, id); aviso(p, false, "Este premio ya no existe.") }
                             r.uuid != p.uuid -> aviso(p, false, "Este premio es de otro jugador.")
-                            r.claimed && esIncompleto(p, id) -> aviso(p, false, "Este billete quedó a medias: enséñaselo al staff.")
+                            emision != null && r.createdAt != emision -> { quitar(p, id); aviso(p, false, "Este billete es de un premio anterior que ya no vale.") }
                             r.claimed -> { quitar(p, id); aviso(p, false, "Este premio ya se cobró.") }
                             else -> aviso(p, false, "No se pudo cobrar ahora. Prueba otra vez en un momento.")
                         }

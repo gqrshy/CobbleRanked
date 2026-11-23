@@ -149,12 +149,13 @@ class MongoRewardRepository(private val database: MongoDatabase) : RewardReposit
     }
 
     @Suppress("UNCHECKED_CAST")
-    override suspend fun tryClaimForOwnerAndGetCommands(rewardId: String, owner: UUID): List<String>? = withContext(Dispatchers.IO) {
+    override suspend fun tryClaimForOwnerAndGetCommands(rewardId: String, owner: UUID, emision: Long?): List<String>? = withContext(Dispatchers.IO) {
         val doc = collection.findOneAndUpdate(
             Filters.and(
                 Filters.eq("id", rewardId),
                 Filters.eq("uuid", owner.toString()),
-                Filters.eq("claimed", false)
+                Filters.eq("claimed", false),
+                if (emision != null) Filters.eq("created_at", emision) else Filters.empty()
             ),
             Updates.set("claimed", true),
             FindOneAndUpdateOptions().returnDocument(ReturnDocument.BEFORE)

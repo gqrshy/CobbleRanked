@@ -56,7 +56,7 @@ interface RewardRepository {
      * 2.3.0 · Like [tryClaimAndGetCommands] but the owner is part of the same atomic update
      * (`id`, `uuid` and `claimed = false`): a Buzón ticket in another player's hands can never pay him.
      */
-    suspend fun tryClaimForOwnerAndGetCommands(rewardId: String, owner: UUID): List<String>?
+    suspend fun tryClaimForOwnerAndGetCommands(rewardId: String, owner: UUID, emision: Long? = null): List<String>?
 
     /**
      * Delete all pending_rewards rows for a player (both claimed and unclaimed).
