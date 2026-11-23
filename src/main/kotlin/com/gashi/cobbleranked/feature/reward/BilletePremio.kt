@@ -271,7 +271,15 @@ object BilletePremio {
         ServiceLocator.modScope.launch {
             for (r in l) {
                 val k = clave(r.id, r.createdAt, huella(r.commands))
-                val ahora = try { ServiceLocator.rewardRepository.findById(r.id) } catch (e: Exception) { null }
+                // 3 tries, 2 s apart; if MariaDB stays down the ticket is sent anyway (the claim CAS still guards it)
+                var leida: Result<PendingReward?>? = null
+                for (intento in 1..3) {
+                    leida = runCatching { ServiceLocator.rewardRepository.findById(r.id) }
+                    if (leida.isSuccess) break
+                    kotlinx.coroutines.delay(2000)
+                }
+                if (leida == null || leida.isFailure) { cola.add(r); continue }
+                val ahora = leida.getOrNull()
                 if (ahora != null && !ahora.claimed && ahora.uuid == r.uuid && ahora.createdAt == r.createdAt &&
                     huella(ahora.commands) == huella(r.commands)) cola.add(ahora)
                 else pendientes.remove(k)
@@ -349,8 +357,13 @@ object BilletePremio {
                         when {
                             r == null -> { quitar(p, ref); aviso(p, false, "Este premio ya no existe.") }
                             r.uuid != p.uuid -> aviso(p, false, "Este premio es de otro jugador.")
-                            (ref.emision != null && r.createdAt != ref.emision) || (ref.huella != null && huella(r.commands) != ref.huella) ->
-                                { quitar(p, ref); aviso(p, false, "Este billete es de una versión anterior del premio y ya no vale.") }
+                            // created_at only moves forward: a reset issue never comes back → the ticket is dead
+                            ref.emision != null && r.createdAt != ref.emision ->
+                                { quitar(p, ref); aviso(p, false, "Este billete es de un premio anterior y ya no vale.") }
+                            // the prize changed (re-queue with other commands): the ticket is KEPT, it becomes valid
+                            // again if the prize returns to what it shows; the current prize has its own ticket
+                            !r.claimed && ref.huella != null && huella(r.commands) != ref.huella ->
+                                aviso(p, false, "Este premio ha cambiado: usa su billete nuevo o cóbralo desde /ranked.")
                             r.claimed -> { quitar(p, ref); aviso(p, false, "Este premio ya se cobró.") }
                             else -> aviso(p, false, "No se pudo cobrar ahora. Prueba otra vez en un momento.")
                         }

@@ -140,10 +140,12 @@ class SqlRewardRepository(private val db: SqlDatabase) : RewardRepository {
         // Read first, then claim only if the row still holds exactly what was read (compare-and-set): a reset +
         // requeue between the two statements can never make this claim run another row's commands. A row with no
         // runnable command is not claimed at all (empty list back, row left pending for an admin).
-        val raw = db.queryOne(
-            "SELECT commands FROM pending_rewards WHERE id = ? AND uuid = ? AND claimed = FALSE$porEmision",
+        val leida = db.queryOne(
+            "SELECT commands, created_at FROM pending_rewards WHERE id = ? AND uuid = ? AND claimed = FALSE$porEmision",
             rewardId, owner.toString(), *extra
-        ) { it.getString("commands") ?: "" } ?: return null
+        ) { (it.getString("commands") ?: "") to it.getLong("created_at") } ?: return null
+        val raw = leida.first
+        val creadoLeido = leida.second
         val cmds = splitCommands(raw)
         if (cmds.none { it.trim().removePrefix("/").isNotBlank() }) return emptyList()
         // [huella] (Buzón ticket): the prize shown on the ticket must be the one stored now
@@ -151,8 +153,9 @@ class SqlRewardRepository(private val db: SqlDatabase) : RewardRepository {
         val rowsAffected = db.execute(
             // byte-for-byte compare on MariaDB (utf8mb4_general_ci would match a case/accent-only change); SQLite = is binary
             "UPDATE pending_rewards SET claimed = TRUE WHERE id = ? AND uuid = ? AND claimed = FALSE AND " +
-                (if (db.dialect === com.gashi.cobbleranked.infrastructure.database.sql.MySqlDialect) "BINARY commands = BINARY ?" else "commands = ?") + porEmision,
-            rewardId, owner.toString(), raw, *extra
+                (if (db.dialect === com.gashi.cobbleranked.infrastructure.database.sql.MySqlDialect) "BINARY commands = BINARY ?" else "commands = ?") +
+                " AND created_at = ?", // the issue read above, on every path: a reset + requeue in between never matches
+            rewardId, owner.toString(), raw, creadoLeido
         )
         return if (rowsAffected == 0) null else cmds
     }

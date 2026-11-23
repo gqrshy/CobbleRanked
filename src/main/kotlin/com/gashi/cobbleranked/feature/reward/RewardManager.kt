@@ -86,7 +86,7 @@ class RewardManager(
         val uuid = player.uuid.toString()
 
         ServiceLocator.server?.execute {
-            val toRun = commands.filter { it.isNotBlank() }
+            val toRun = commands.filter { it.trim().removePrefix("/").isNotBlank() } // same filter as the claim check
             var failed = 0
             toRun.forEach { cmd ->
                 // FIX (audit B3): wrap the FULL command pipeline per-command. Previously a
