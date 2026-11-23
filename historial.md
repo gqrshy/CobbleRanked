@@ -1,5 +1,21 @@
 # historial · CobbleRanked
 
+## 2026-11-23 · 2.3.0-2.3.1 · premios de ranked al Buzón + ranking de temporadas anteriores (EN CURSO)
+- **Pedido (Felix):** «no le ha dado las recompensas a la mayoría»; usar el Buzón de la PokéNav para quien no esté
+  conectado; ver el ranking de seasons anteriores. **Causa real:** los premios no se pierden: `pending_rewards` los
+  guarda hasta que el jugador pulsa «Reclamar» en /ranked. Season 4: 44 cobrados, 27 de temporada + 1 de rango sin
+  cobrar (Season 3: 54, Season 2: 7 sin cobrar). 0 entregas fallidas en los logs 20-23/11. 0 retenidos por win-trade.
+- **Decisiones de Felix:** paquete en el Buzón; devolver solo Season 4; selector de temporadas en la Clasificación.
+- **Hecho:** `feature/reward/BilletePremio.kt` (billete = papel con `custom_data.sc_ranked_premio=<id>` que apunta a la
+  fila; clic derecho cobra con el dueño dentro del UPDATE atómico), `integration/buzon/BuzonPuente.kt` (reflexión a
+  `Buzon.guardarSinConexion`, clave `ranked:<id>`, idempotente: ref única + INSERT IGNORE, filas guardadas tras entregar).
+  Envío al encolar (reparto y subida de rango), reenvío al entrar (Season ≥ 4) y `/rankedadmin buzon enviar <season>
+  [seco]` / `buzon prueba <jugador>`. Solo cobran/envían los servidores de pago (`WinTradeGuard.esServidorDePago`):
+  Pruebas comparte la BD y tiene otra economía (2.3.1: también el buzón de /ranked). Ranking: `/ranked menu top <fmt>
+  <pág> [n]`, flechas en `menus-fancymenu/familias/ranked.js` (sale con la próxima publicación de menús).
+- **Codex:** plan revisado (9 puntos, aplicados salvo el registro por comando = diseño previo de claimReward); código r1
+  6 hallazgos arreglados (2.3.1); r2 en curso.
+
 ## 2026-11-21 07:55 UTC (03:55 hora RD) · GenesisForms sc39 + Builder 2.22 + EvoFix 1.67 + Ranked 2.2.14 LIVE en Kanto y Kalos (ticket #0035)
 - **Aplicado** en el reinicio diario: `aplica-Kanto.log` 07:30:12 y `aplica-KalosFabric.log` 07:40:13 = OK sc39 y
   2.2.14; un solo jar de cada uno de los 4 en `mods/`/`plugins/` de las dos regiones.

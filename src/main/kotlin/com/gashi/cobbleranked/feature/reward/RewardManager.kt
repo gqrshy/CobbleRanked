@@ -56,7 +56,7 @@ class RewardManager(
         // production, so only the production payout servers may consume a real row (test rows `prueba_*` anywhere).
         if (!rewardId.startsWith(BilletePremio.PREFIJO_PRUEBA) && !com.gashi.cobbleranked.feature.battle.WinTradeGuard.esServidorDePago()) {
             CobbleRankedMod.logger.info("[Rewards] claim of $rewardId by ${player.name.string} refused: not a payout server")
-            if (avisar && !player.isRemoved) player.sendMessage(net.minecraft.text.Text.literal("§cLos premios de ranked se cobran en Kanto o Kalos."))
+            if (avisar) ServiceLocator.server?.execute { if (!player.isRemoved) player.sendMessage(net.minecraft.text.Text.literal("§cLos premios de ranked se cobran en Kanto o Kalos.")) }
             return false
         }
         // Atomic claim: returns commands only if we successfully claimed (prevents double claims).

@@ -1198,7 +1198,12 @@ object AdminCommand {
                 val hecho = kotlinx.coroutines.CompletableDeferred<Unit>()
                 source.server.execute {
                     try {
-                        lote.forEach { r -> if (com.gashi.cobbleranked.feature.reward.BilletePremio.guardar(r)) ok.incrementAndGet() else fallo.incrementAndGet() }
+                        lote.forEach { r ->
+                            val bien = try { com.gashi.cobbleranked.feature.reward.BilletePremio.guardar(r) } catch (e: Exception) {
+                                CobbleRankedMod.logger.warn("[Buzon] ticket for ${r.id} failed: ${e.message}"); false
+                            }
+                            if (bien) ok.incrementAndGet() else fallo.incrementAndGet()
+                        }
                     } finally { hecho.complete(Unit) }
                 }
                 hecho.await()
