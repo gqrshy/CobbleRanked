@@ -134,8 +134,12 @@ object BilletePremio {
         }
     }
 
-    /** What the stored commands give, one line each, in Spanish. Unknown commands are not listed. */
-    fun lineasPremio(commands: List<String>): List<String> = reconocidas(commands).ifEmpty { listOf("Premio de la temporada") }
+    /**
+     * What the stored commands give, one line each, in Spanish. Unknown commands are not listed. Retired commands are
+     * described by their replacement, the one the claim runs ([ComandosRetirados]).
+     */
+    fun lineasPremio(commands: List<String>): List<String> =
+        reconocidas(commands.map(ComandosRetirados::actual)).ifEmpty { listOf("Premio de la temporada") }
 
     /**
      * A rank entry of rewards.yaml after ranked_rework.py: «scdk unavez {player} ranked_<tier> <first> || <later>»:
@@ -158,7 +162,8 @@ object BilletePremio {
 
     /** The ticket text: a «scdk unavez» prize shows its first-time and repeat lists apart (only one of them is paid). */
     fun seccionesPremio(commands: List<String>): List<Seccion> {
-        val uv = unaVez(commands) ?: return listOf(Seccion(null, lineasPremio(commands)))
+        // same top-level swap as the claim (each stored command, before running it)
+        val uv = unaVez(commands.map(ComandosRetirados::actual)) ?: return listOf(Seccion(null, lineasPremio(commands)))
         val out = mutableListOf<Seccion>()
         reconocidas(uv.resto).takeIf { it.isNotEmpty() }?.let { out += Seccion(null, it) }
         out += Seccion("Si es la primera vez en este rango:", reconocidas(uv.primera).ifEmpty { listOf("Premio especial") })

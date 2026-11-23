@@ -75,11 +75,24 @@ class SqlRewardRepository(private val db: SqlDatabase) : RewardRepository {
     // a semicolon (`tellraw @s {"text":"hi;bye"}` etc.). Use U+0001 SOH which never appears
     // in real Minecraft commands. We still SPLIT on both `` AND `;` so existing rows
     // written by older versions still parse.
-    private fun joinCommands(cmds: List<String>): String = cmds.joinToString("")
-    private fun splitCommands(raw: String?): List<String> {
-        if (raw.isNullOrEmpty()) return emptyList()
-        val parts = if ('' in raw) raw.split('') else raw.split(';')
-        return parts.filter { it.isNotEmpty() }
+    // 2.3.15 (Codex cierre 12): a row with ONE command had no SOH at all, so it was read back with the legacy `;`
+    // split: a rank prize «scdk unavez {player} ranked_x <first> ; ... || <later>» (one command, SCDiariasKits pays one
+    // list) ran as separate commands and paid the first-time and repeat lists outside their condition (seen live).
+    // Rows are now written versioned: a leading SOH marks the format even for one command. Older rows without SOH
+    // keep the legacy split, except that a «scdk unavez» command is kept whole (it runs to the end of the row).
+    private fun joinCommands(cmds: List<String>): String = cmds.joinToString("") { "" + it }
+    internal fun splitCommands(raw: String?): List<String> = partirComandos(raw)
+
+    companion object {
+        /** Pure (tested): SOH-separated rows as written; legacy `;` rows with any «scdk unavez» tail kept whole. */
+        internal fun partirComandos(raw: String?): List<String> {
+            if (raw.isNullOrEmpty()) return emptyList()
+            if ('' in raw) return raw.split('').filter { it.isNotEmpty() }
+            val m = Regex("""(?i)(^|;)\s*/?scdk\s+unavez\s""").find(raw)
+            val cabeza = if (m == null) raw else raw.substring(0, m.range.first)
+            val cola = m?.let { raw.substring(it.range.first).removePrefix(";").trim() }
+            return cabeza.split(';').filter { it.isNotEmpty() } + listOfNotNull(cola?.takeIf { it.isNotEmpty() })
+        }
     }
 
     override suspend fun markClaimed(rewardId: String): Boolean =
