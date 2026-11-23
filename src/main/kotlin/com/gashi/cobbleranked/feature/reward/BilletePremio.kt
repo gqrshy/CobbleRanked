@@ -6,6 +6,7 @@ import com.gashi.cobbleranked.core.model.reward.PendingReward
 import com.gashi.cobbleranked.feature.battle.WinTradeGuard
 import com.gashi.cobbleranked.integration.buzon.BuzonPuente
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents
 import net.fabricmc.fabric.api.event.player.UseItemCallback
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents
@@ -34,7 +35,8 @@ import java.util.concurrent.ConcurrentLinkedQueue
  * working; a ticket for a row claimed there is just dead (removed on use with «ya se cobró»).
  *
  * Only the production payout servers send or redeem tickets ([WinTradeGuard.esServidorDePago]): Pruebas shares the
- * `cobbleranked` database and runs its own economy. Sending goes through ONE queue drained at most [POR_TICK] per tick
+ * `cobbleranked` database and runs its own economy. Each row has ONE send in flight: re-read off-thread right before
+ * storing (only its current pending issue goes on), then ONE queue drained at most [POR_TICK] per tick
  * (each store writes the Buzón journal to disk) and only while the owner is OFFLINE: the Buzón bumps an online player's
  * badge even when its INSERT IGNORE drops a duplicate, so an online owner's tickets wait until he disconnects.
  * Buzón clave = `ranked:<id>@<created_at>#<fingerprint>` (unique ref, INSERT IGNORE, rows kept after delivery).
@@ -57,12 +59,23 @@ object BilletePremio {
     /** Claves already handed to the Buzón this boot. */
     private val enviados = ConcurrentHashMap.newKeySet<String>()
 
-    /** Claves waiting in [cola] or [aplazados] (a row is queued once). */
-    private val pendientes = ConcurrentHashMap.newKeySet<String>()
+    /**
+     * Row ids with a send in flight (being re-read, in [cola] or in [aplazados]): ONE per row. The value says a new
+     * request came while it was in flight: when that cycle ends (stored or dropped) the row is read again, so a prize
+     * that changed and came back while an older read was in flight is never lost.
+     */
+    private val enVuelo = ConcurrentHashMap<String, Boolean>()
+
+    /** Rows just re-read and still the current pending issue: stored by the tick. */
     private val cola = ConcurrentLinkedQueue<PendingReward>()
 
-    /** Tickets of owners who were online when their turn came: re-queued when they disconnect. */
+    /** Tickets of owners who were online when their turn came: re-read and re-queued when they disconnect. */
     private val aplazados = ConcurrentHashMap<UUID, MutableList<PendingReward>>()
+
+    /** Re-reads run one at a time (a big admin send never floods the pool). */
+    private val lectura = kotlinx.coroutines.sync.Mutex()
+    private const val REINTENTOS = 10
+    private const val ESPERA_REINTENTO_MS = 30_000L
 
     /** Players with a ticket claim in flight (a second click waits for the first). */
     private val cobrando = ConcurrentHashMap.newKeySet<UUID>()
@@ -178,13 +191,51 @@ object BilletePremio {
 
     // ------------------------------------------------------------------ sending (one queue)
 
-    /** Queues the ticket of [r] (any thread). False = not allowed here, claimed, or already sent/queued. */
+    /**
+     * Queues the ticket of [r]'s row (any thread). The row is re-read off the server thread right before storing, so
+     * what gets stored is its CURRENT pending issue (never a prize already claimed in another region meanwhile).
+     * False = not allowed here, claimed, already sent this boot, or a send of this row already in flight (that one
+     * reads the row again when it ends).
+     */
     fun encolar(r: PendingReward): Boolean {
         if (r.claimed || !permitido(r.id) || !BuzonPuente.disponible()) return false
-        val k = clave(r.id, r.createdAt, huella(r.commands))
-        if (k in enviados || !pendientes.add(k)) return false
-        cola.add(r)
-        return true
+        if (clave(r.id, r.createdAt, huella(r.commands)) in enviados) return false
+        var nuevo = false
+        enVuelo.compute(r.id) { _, v -> if (v == null) { nuevo = true; false } else true }
+        if (nuevo) releer(r.id, r.uuid)
+        return nuevo
+    }
+
+    /** Ends the in-flight cycle of [id]; if a request came meanwhile, the row is read again (new cycle). */
+    private fun terminar(id: String, uuid: UUID) {
+        var otra = false
+        enVuelo.compute(id) { _, v -> if (v == true) { otra = true; false } else null }
+        if (otra) releer(id, uuid)
+    }
+
+    /**
+     * Off-thread: reads the row and passes it to [cola] only if it is still pending, of [uuid], allowed here and its
+     * current issue was not stored yet. DB down: 10 tries 30 s apart, then dropped (the prize stays in /ranked; the
+     * next start re-sends seasons >= 4, an admin send any season).
+     */
+    private fun releer(id: String, uuid: UUID) {
+        ServiceLocator.modScope.launch {
+            var leida: Result<PendingReward?> = Result.failure(IllegalStateException("not read"))
+            for (intento in 1..REINTENTOS) {
+                leida = lectura.withLock { runCatching { ServiceLocator.rewardRepository.findById(id) } }
+                if (leida.isSuccess) break
+                if (intento < REINTENTOS) kotlinx.coroutines.delay(ESPERA_REINTENTO_MS)
+            }
+            val ahora = leida.getOrElse { e ->
+                CobbleRankedMod.logger.warn("[Buzon] ticket for $id not sent: row unreadable after $REINTENTOS tries (${e.message})")
+                terminar(id, uuid); return@launch
+            }
+            if (ahora == null || ahora.claimed || ahora.uuid != uuid || !permitido(ahora.id) ||
+                clave(ahora.id, ahora.createdAt, huella(ahora.commands)) in enviados) {
+                terminar(id, uuid); return@launch
+            }
+            cola.add(ahora)
+        }
     }
 
     /** Server thread, from the tick: stores the ticket now. True = journaled (now or earlier this boot). */
@@ -205,15 +256,15 @@ object BilletePremio {
         var n = 0
         while (n < POR_TICK) {
             val r = cola.poll() ?: return
-            val k = clave(r.id, r.createdAt, huella(r.commands))
             if (server.playerManager.getPlayer(r.uuid) != null && !r.id.startsWith(PREFIJO_PRUEBA)) {
+                // still in flight: re-read when he disconnects
                 aplazados.computeIfAbsent(r.uuid) { java.util.Collections.synchronizedList(mutableListOf()) }.add(r)
                 n++
                 continue
             }
             try { guardar(r) } catch (e: Exception) {
                 CobbleRankedMod.logger.warn("[Buzon] ticket for ${r.id} failed: ${e.message}")
-            } finally { pendientes.remove(k) }
+            } finally { terminar(r.id, r.uuid) }
             n++
         }
     }
@@ -255,7 +306,8 @@ object BilletePremio {
         ServerPlayConnectionEvents.DISCONNECT.register { handler, server ->
             val u = handler.player.uuid
             // next tick: the player is out of the list by then; the tick re-checks anyway
-            server.execute { aplazados.remove(u)?.let { l -> revisarAplazados(synchronized(l) { l.toList() }) } }
+            // parked rows are re-read (their current issue goes on, a claimed one is dropped)
+            server.execute { aplazados.remove(u)?.let { l -> synchronized(l) { l.toList() }.forEach { releer(it.id, it.uuid) } } }
         }
         UseItemCallback.EVENT.register { player, world, hand ->
             val stack = player.getStackInHand(hand)
@@ -263,27 +315,6 @@ object BilletePremio {
             if (world.isClient || player !is ServerPlayerEntity) return@register TypedActionResult.pass(stack)
             usar(player, ref)
             TypedActionResult.fail(stack)
-        }
-    }
-
-    /** Parked tickets go back to the queue only if their row is still the same pending issue (read off-thread). */
-    private fun revisarAplazados(l: List<PendingReward>) {
-        ServiceLocator.modScope.launch {
-            for (r in l) {
-                val k = clave(r.id, r.createdAt, huella(r.commands))
-                // 3 tries, 2 s apart; if MariaDB stays down the ticket is sent anyway (the claim CAS still guards it)
-                var leida: Result<PendingReward?>? = null
-                for (intento in 1..3) {
-                    leida = runCatching { ServiceLocator.rewardRepository.findById(r.id) }
-                    if (leida.isSuccess) break
-                    kotlinx.coroutines.delay(2000)
-                }
-                if (leida == null || leida.isFailure) { cola.add(r); continue }
-                val ahora = leida.getOrNull()
-                if (ahora != null && !ahora.claimed && ahora.uuid == r.uuid && ahora.createdAt == r.createdAt &&
-                    huella(ahora.commands) == huella(r.commands)) cola.add(ahora)
-                else pendientes.remove(k)
-            }
         }
     }
 

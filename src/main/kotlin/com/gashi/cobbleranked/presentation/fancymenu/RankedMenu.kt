@@ -1213,6 +1213,12 @@ object RankedMenu {
         }
     }
     private const val FALLO_ENTREGA = "Parte del premio no se ha podido entregar: avisa al staff."
+    private const val SOLO_EN_PAGO = "Los premios de ranked se cobran en Kanto o Kalos."
+
+    /** A real prize row on a server that may not pay it (Pruebas): still pending, only refused here. */
+    private fun bloqueadaAqui(p: Pendiente) = p is Pendiente.Fila &&
+        !p.reward.id.startsWith(com.gashi.cobbleranked.feature.reward.BilletePremio.PREFIJO_PRUEBA) &&
+        !com.gashi.cobbleranked.feature.battle.WinTradeGuard.esServidorDePago()
 
     /** One reward: the voucher names it, the server re-reads the player's own pending list and claims atomically. */
     private fun reclamar(player: ServerPlayerEntity, vale: String?) {
@@ -1223,11 +1229,13 @@ object RankedMenu {
         ServiceLocator.modScope.launch(Dispatchers.IO) {
             PremioRk.precargar() // 2.1.12 · SCCosmetics names/items read here (IO), never on the server thread
             var ok = false
+            var bloqueada = false
             var titulo = ""
             val fallos = java.util.concurrent.atomic.AtomicInteger()
             try {
                 val p = cargarPendientes(player.uuid, temporadaActual()).firstOrNull { it.key == key }
-                if (p != null) {
+                if (p != null && bloqueadaAqui(p)) bloqueada = true
+                else if (p != null) {
                     titulo = describe(p).titulo
                     ok = reclamarUno(player, p, fallos)
                 }
@@ -1243,6 +1251,7 @@ object RankedMenu {
                 buzon(player, 0) { fm ->
                     if (ok && fallos.get() > 0) fm.aviso(false, listOf("Premio reclamado: $titulo", FALLO_ENTREGA), "sc_ranked_buzon")
                     else if (ok) fm.aviso(true, listOf("Premio reclamado:", titulo), "sc_ranked_buzon")
+                    else if (bloqueada) fm.aviso(false, SOLO_EN_PAGO, "sc_ranked_buzon")
                     else fm.aviso(false, "Ese premio ya no está pendiente.", "sc_ranked_buzon")
                 }
             }
@@ -1257,9 +1266,12 @@ object RankedMenu {
             PremioRk.precargar() // 2.1.12 · SCCosmetics names/items read here (IO), never on the server thread
             var hechos = 0
             var total = 0
+            var bloqueadas = 0
             val fallos = java.util.concurrent.atomic.AtomicInteger()
             try {
-                val lista = cargarPendientes(player.uuid, temporadaActual())
+                val todas = cargarPendientes(player.uuid, temporadaActual())
+                val lista = todas.filterNot { bloqueadaAqui(it) }
+                bloqueadas = todas.size - lista.size
                 total = lista.size
                 for (p in lista) if (try { reclamarUno(player, p, fallos) } catch (e: Exception) {
                         CobbleRankedMod.logger.error("[RankedMenu] bulk claim ${p.key} failed: ${e.message}", e); false
@@ -1277,7 +1289,9 @@ object RankedMenu {
                     when {
                         hechos > 0 -> fm.aviso(true, listOf(if (hechos == 1) "Has reclamado 1 premio." else "Has reclamado $hechos premios.") +
                             (if (hechos < total) listOf("${total - hechos} no se han podido reclamar.") else emptyList()) +
-                            (if (fallos.get() > 0) listOf(FALLO_ENTREGA) else emptyList()), "sc_ranked_buzon")
+                            (if (fallos.get() > 0) listOf(FALLO_ENTREGA) else emptyList()) +
+                            (if (bloqueadas > 0) listOf(SOLO_EN_PAGO) else emptyList()), "sc_ranked_buzon")
+                        bloqueadas > 0 -> fm.aviso(false, SOLO_EN_PAGO, "sc_ranked_buzon")
                         else -> fm.aviso(false, "No había premios por reclamar.", "sc_ranked_buzon")
                     }
                 }
