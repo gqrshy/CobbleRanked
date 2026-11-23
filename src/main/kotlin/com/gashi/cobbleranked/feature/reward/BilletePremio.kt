@@ -123,6 +123,9 @@ object BilletePremio {
                 val n = it.groupValues[1].toInt()
                 out += if (n == 1) "1 tirada de la ruleta" else "$n tiradas de la ruleta"; continue
             }
+            Regex("""(?i)admineconomy\s+add\s+(scc|sccvinculado|token)\s+\S+\s+(\d+)""").find(c)?.let {
+                out += "${miles(it.groupValues[2].toLong())} " + if (it.groupValues[1].lowercase(Locale.ROOT) == "token") "Tokens" else "SCC"; continue
+            }
             Regex("""(?i)givefragment\s+megashard\s+(\d+)""").find(c)?.let { out += "${it.groupValues[1]}× Fragmento de megapiedra"; continue }
             if (Regex("""(?i)^cosmetics\s""").containsMatchIn(c)) { out += "Cosmético exclusivo"; continue }
             if (Regex("""(?i)permission\s+set\s+sc\.titulo""").containsMatchIn(c)) { out += "Título exclusivo"; continue }
@@ -252,7 +255,7 @@ object BilletePremio {
         ServerPlayConnectionEvents.DISCONNECT.register { handler, server ->
             val u = handler.player.uuid
             // next tick: the player is out of the list by then; the tick re-checks anyway
-            server.execute { aplazados.remove(u)?.let { l -> synchronized(l) { cola.addAll(l) } } }
+            server.execute { aplazados.remove(u)?.let { l -> revisarAplazados(synchronized(l) { l.toList() }) } }
         }
         UseItemCallback.EVENT.register { player, world, hand ->
             val stack = player.getStackInHand(hand)
@@ -260,6 +263,19 @@ object BilletePremio {
             if (world.isClient || player !is ServerPlayerEntity) return@register TypedActionResult.pass(stack)
             usar(player, ref)
             TypedActionResult.fail(stack)
+        }
+    }
+
+    /** Parked tickets go back to the queue only if their row is still the same pending issue (read off-thread). */
+    private fun revisarAplazados(l: List<PendingReward>) {
+        ServiceLocator.modScope.launch {
+            for (r in l) {
+                val k = clave(r.id, r.createdAt, huella(r.commands))
+                val ahora = try { ServiceLocator.rewardRepository.findById(r.id) } catch (e: Exception) { null }
+                if (ahora != null && !ahora.claimed && ahora.uuid == r.uuid && ahora.createdAt == r.createdAt &&
+                    huella(ahora.commands) == huella(r.commands)) cola.add(ahora)
+                else pendientes.remove(k)
+            }
         }
     }
 
@@ -307,6 +323,10 @@ object BilletePremio {
     private fun usar(p: ServerPlayerEntity, ref: Ref) {
         if (!permitido(ref.id)) {
             aviso(p, false, "Este premio se cobra en Kanto o Kalos.")
+            return
+        }
+        if (ref.emision == null || ref.huella == null) {
+            aviso(p, false, "Billete antiguo: cobra este premio desde /ranked.")
             return
         }
         if (tieneIncompleto(p, ref)) {

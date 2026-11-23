@@ -145,7 +145,7 @@ class SqlRewardRepository(private val db: SqlDatabase) : RewardRepository {
             rewardId, owner.toString(), *extra
         ) { it.getString("commands") ?: "" } ?: return null
         val cmds = splitCommands(raw)
-        if (cmds.none { it.isNotBlank() }) return emptyList()
+        if (cmds.none { it.trim().removePrefix("/").isNotBlank() }) return emptyList()
         // [huella] (Buzón ticket): the prize shown on the ticket must be the one stored now
         if (huella != null && com.gashi.cobbleranked.feature.reward.BilletePremio.huella(cmds) != huella) return null
         val rowsAffected = db.execute(

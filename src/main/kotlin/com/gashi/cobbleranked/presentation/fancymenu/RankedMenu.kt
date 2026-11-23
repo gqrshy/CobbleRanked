@@ -656,14 +656,15 @@ object RankedMenu {
             val season = pedidaValida?.let { nombres[it] } ?: porDefecto
             val num = BilletePremio.numeroTemporada(season)
             val pasada = fuera || (season != null && season != porDefecto)
-            val filas = season?.let { try { ServiceLocator.formatStatsRepository.findTopByFormat(f, it, 16) } catch (_: Exception) { null } }
+            // an unknown season shows an empty table (selector stays on the default season to get out of it)
+            val filas = if (noExiste) emptyList() else season?.let { try { ServiceLocator.formatStatsRepository.findTopByFormat(f, it, 16) } catch (_: Exception) { null } }
             luego(player, n) {
                 val fm = Fm(player)
                 fm.set("sc_rk_t_fmt", clave(f))
                 // season selector: ◀ older | Temporada N | newer ▶ (numbers carried by tabs and paginator)
                 val i = num?.let { nums.indexOf(it) } ?: -1
                 fm.set("sc_rk_t_tnum", (num ?: 0).toString())
-                fm.set("sc_rk_t_temp", Fm.texto(temporada(season), 150, true))
+                fm.set("sc_rk_t_temp", Fm.texto(if (noExiste) "Temporada $pedidaValida" else temporada(season), 150, true))
                 fm.set("sc_rk_t_hay_tant", i > 0)
                 fm.set("sc_rk_t_hay_tsig", i >= 0 && i < nums.size - 1)
                 fm.set("sc_rk_t_tant", (if (i > 0) nums[i - 1] else num ?: 0).toString())
@@ -676,8 +677,8 @@ object RankedMenu {
                 if (pasada && lista.isNotEmpty()) fm.set("sc_rk_t_nota", Fm.texto("Resultado final", 96))
                 fm.set("sc_rk_t_vacio", lista.isEmpty())
                 if (lista.isEmpty()) {
-                    fm.set("sc_rk_t_msg", if (filas == null) "Clasificación no disponible" else if (pasada) "Nadie jugó este formato" else "Aún no hay nadie clasificado")
-                    fm.set("sc_rk_t_msg2", if (pasada) "en la ${temporada(season)}" else "Juega combates competitivos para entrar")
+                    fm.set("sc_rk_t_msg", if (noExiste) "Esa temporada no existe" else if (filas == null) "Clasificación no disponible" else if (pasada) "Nadie jugó este formato" else "Aún no hay nadie clasificado")
+                    fm.set("sc_rk_t_msg2", if (noExiste) "Usa las flechas para elegir otra" else if (pasada) "en la ${temporada(season)}" else "Juega combates competitivos para entrar")
                 }
                 val np = paginas(lista.size, 8)
                 val pag = pedida.coerceIn(0, np - 1)
