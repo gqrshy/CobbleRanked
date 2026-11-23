@@ -46,7 +46,9 @@ object BilletePremio {
     /** Players with a ticket claim in flight (a second click waits for the first). */
     private val cobrando = ConcurrentHashMap.newKeySet<UUID>()
 
-    fun clave(rewardId: String) = "ranked:$rewardId"
+    /** Buzón clave per ISSUE of a row: created_at is kept on re-queue, so only a reset + requeue (a new prize with the
+     *  same id) gets a new ticket instead of being blocked by the old delivered one. */
+    fun clave(rewardId: String, creado: Long) = "ranked:$rewardId@$creado"
 
     /** Test rows (`/rankedadmin buzon prueba`): harmless tellraw only, so they may be sent and redeemed on Pruebas too. */
     const val PREFIJO_PRUEBA = "prueba_"
@@ -142,7 +144,7 @@ object BilletePremio {
      */
     fun guardar(r: PendingReward): Boolean {
         if (r.claimed || !permitido(r.id)) return false
-        val k = clave(r.id)
+        val k = clave(r.id, r.createdAt)
         if (k in enviados) return true
         val ok = BuzonPuente.guardar(r.uuid, crear(r), k)
         if (ok) {
@@ -184,7 +186,11 @@ object BilletePremio {
             val hecho = kotlinx.coroutines.CompletableDeferred<Unit>()
             val server = ServiceLocator.server ?: return
             server.execute {
-                try { lote.forEach { r -> if (try { guardar(r) } catch (_: Exception) { false }) ok++ } } finally { hecho.complete(Unit) }
+                try {
+                    // an owner already online is left for the next start: the Buzón bumps an online badge even when
+                    // INSERT IGNORE drops a duplicate
+                    lote.forEach { r -> if (server.playerManager.getPlayer(r.uuid) == null && (try { guardar(r) } catch (_: Exception) { false })) ok++ }
+                } finally { hecho.complete(Unit) }
             }
             hecho.await()
             kotlinx.coroutines.delay(50)

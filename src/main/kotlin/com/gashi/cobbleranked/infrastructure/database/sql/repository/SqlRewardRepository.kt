@@ -133,15 +133,20 @@ class SqlRewardRepository(private val db: SqlDatabase) : RewardRepository {
         db.queryOne("SELECT * FROM pending_rewards WHERE id = ?", rewardId) { it.toPendingReward() }
 
     override suspend fun tryClaimForOwnerAndGetCommands(rewardId: String, owner: UUID): List<String>? {
-        val rowsAffected = db.execute(
-            "UPDATE pending_rewards SET claimed = TRUE WHERE id = ? AND uuid = ? AND claimed = FALSE",
+        // Read first, then claim only if the row still holds exactly what was read (compare-and-set): a reset +
+        // requeue between the two statements can never make this claim run another row's commands. A row with no
+        // runnable command is not claimed at all (empty list back, row left pending for an admin).
+        val raw = db.queryOne(
+            "SELECT commands FROM pending_rewards WHERE id = ? AND uuid = ? AND claimed = FALSE",
             rewardId, owner.toString()
+        ) { it.getString("commands") ?: "" } ?: return null
+        val cmds = splitCommands(raw)
+        if (cmds.none { it.isNotBlank() }) return emptyList()
+        val rowsAffected = db.execute(
+            "UPDATE pending_rewards SET claimed = TRUE WHERE id = ? AND uuid = ? AND claimed = FALSE AND commands = ?",
+            rewardId, owner.toString(), raw
         )
-        if (rowsAffected == 0) return null
-        return db.queryOne(
-            "SELECT commands FROM pending_rewards WHERE id = ?",
-            rewardId
-        ) { splitCommands(it.getString("commands")) }
+        return if (rowsAffected == 0) null else cmds
     }
 
     private fun ResultSet.toPendingReward(): PendingReward {

@@ -133,6 +133,12 @@ class RewardManager(
     }
 
     suspend fun addRankReward(uuid: UUID, tier: String, seasonName: String) {
+        // 2.3.4 · Rank prizes are real rows in the database Pruebas shares with production: only the production
+        // payout servers queue them (a Pruebas rank-up must never become a prize the production servers pay).
+        if (!com.gashi.cobbleranked.feature.battle.WinTradeGuard.esServidorDePago()) {
+            CobbleRankedMod.logger.info("[Rewards] Rank reward for $uuid (tier=$tier) not queued: not a payout server")
+            return
+        }
         val rewardData = config.rankRewards[tier] ?: run {
             CobbleRankedMod.logger.warn("[Rewards] No rankRewards entry for tier=$tier in rewards.yaml — skipping")
             return

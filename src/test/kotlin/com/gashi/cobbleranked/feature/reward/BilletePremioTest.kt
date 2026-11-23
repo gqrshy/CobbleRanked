@@ -70,6 +70,6 @@ class BilletePremioTest {
 
     @Test
     fun claveIsStablePerRow() {
-        assertEquals("ranked:season_SINGLES_x_Season 4_$u", BilletePremio.clave("season_SINGLES_x_Season 4_$u"))
+        assertEquals("ranked:season_SINGLES_x_Season 4_$u@1700000000000", BilletePremio.clave("season_SINGLES_x_Season 4_$u", 1700000000000L))
     }
 }

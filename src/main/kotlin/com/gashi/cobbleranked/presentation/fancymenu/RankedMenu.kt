@@ -163,7 +163,7 @@ object RankedMenu {
             "listo" -> listoClick(player)
             "equipo" -> equipoAccion(player, a.getOrNull(1), args.getOrNull(2))
             "lider" -> liderAccion(player, a.getOrNull(1), args.getOrNull(2))
-            "top" -> top(player, formatoVisto(a.getOrNull(1), player), pagina(a, 2), a.getOrNull(3)?.toIntOrNull())
+            "top" -> top(player, formatoVisto(a.getOrNull(1), player), pagina(a, 2), a.getOrNull(3)?.let { it.toIntOrNull() ?: -1 })
             "historial" -> historial(player, pagina(a, 1))
             "premios" -> premios(player, a.getOrNull(1) ?: "rango", formatoVisto(a.getOrNull(2), player), pagina(a, 3))
             "ver" -> ver(player, a.getOrNull(1) ?: "rango", formatoVisto(a.getOrNull(2), player), pagina(a, 3), pagina(a, 4))
@@ -651,7 +651,7 @@ object RankedMenu {
                 .mapNotNull { nm -> BilletePremio.numeroTemporada(nm)?.let { it to nm } }
                 .toMap()
             val nums = nombres.keys.sorted()
-            val pedidaValida = pedidaTemp?.takeIf { it > 0 }
+            val pedidaValida = pedidaTemp?.takeIf { it != 0 } // 0 = omitted; negative or not a number = «No encontrada»
             val noExiste = pedidaValida != null && nombres[pedidaValida] == null
             val season = pedidaValida?.let { nombres[it] } ?: porDefecto
             val num = BilletePremio.numeroTemporada(season)
