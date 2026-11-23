@@ -58,7 +58,8 @@ internal class CosmeticoSc(
         if (!refrescando.compareAndSet(false, true)) return
         try {
             HILO.execute {
-                try { foto = Foto(leerTodo(), System.currentTimeMillis()) } catch (_: Exception) {} finally { refrescando.set(false) }
+                // 2.3.18 · the same locked load as asegurar(): never two reads of the catalogue at once
+                try { asegurar() } finally { refrescando.set(false) }
             }
         } catch (_: Exception) { refrescando.set(false) }
     }

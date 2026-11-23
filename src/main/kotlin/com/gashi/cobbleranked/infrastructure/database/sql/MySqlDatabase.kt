@@ -12,8 +12,15 @@ class MySqlDatabase(private val config: MysqlConfig) : SqlDatabase() {
 
     private var hikariDataSource: HikariDataSource? = null
 
+    /**
+     * 2.3.17/2.3.18 · Shared by the startup connection and the pool. Network timeouts: a connection whose socket stops
+     * answering fails (60 s read, 10 s connect) instead of holding its caller, the boot included, and any lock it
+     * holds forever; no query of this mod takes anywhere near that long.
+     */
+    private val opciones = "useSSL=false&allowPublicKeyRetrieval=true&socketTimeout=60000&connectTimeout=10000"
+
     private fun ensureDatabaseExists() {
-        val url = "jdbc:mysql://${config.host}:${config.port}/?useSSL=false&allowPublicKeyRetrieval=true"
+        val url = "jdbc:mysql://${config.host}:${config.port}/?$opciones"
 
         try {
             DriverManager.getConnection(url, config.username, config.password).use { conn ->
@@ -31,9 +38,7 @@ class MySqlDatabase(private val config: MysqlConfig) : SqlDatabase() {
     override val dataSource: DataSource by lazy {
         ensureDatabaseExists()
         HikariDataSource(HikariConfig().apply {
-            // 2.3.17 · network timeouts: a connection whose socket stops answering fails (60 s read, 10 s connect) instead of
-            // holding its caller (and any lock it holds) forever; no query of this mod takes anywhere near that long.
-            jdbcUrl = "jdbc:mysql://${config.host}:${config.port}/${config.database}?useSSL=false&allowPublicKeyRetrieval=true&socketTimeout=60000&connectTimeout=10000"
+            jdbcUrl = "jdbc:mysql://${config.host}:${config.port}/${config.database}?$opciones"
             username = config.username
             password = config.password
             maximumPoolSize = config.pool.maxSize

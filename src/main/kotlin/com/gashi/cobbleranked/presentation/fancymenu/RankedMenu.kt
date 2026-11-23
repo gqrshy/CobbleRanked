@@ -232,7 +232,7 @@ object RankedMenu {
             buscandoNombre.computeIfAbsent(u) {
                 ServiceLocator.modScope.launch(Dispatchers.IO) {
                     try {
-                        val n = runCatching { s.sessionService.fetchProfile(u, false)?.profile()?.name }.getOrNull()
+                        val n = runCatching { s.sessionService.fetchProfile(u, true)?.profile()?.name }.getOrNull()
                         if (!n.isNullOrBlank()) { nombresResueltos[u] = n; fallosNombre.remove(u) }
                         else fallosNombre[u] = System.currentTimeMillis()
                     } finally { buscandoNombre.remove(u) }
@@ -692,10 +692,14 @@ object RankedMenu {
         ServiceLocator.modScope.launch(Dispatchers.IO) {
             val sm = ServiceLocator.seasonManager
             val fuera = sm == null || sm.isOffSeason()
-            val porDefecto = if (fuera) try { ServiceLocator.seasonRepository.findLastEnded()?.name } catch (_: Exception) { null } else temporadaActual()
             // number → exact season name as stored (stats are keyed by the name)
             var historialOk = true
-            val nombres = (try { ServiceLocator.seasonRepository.findHistory(100).map { it.name } } catch (_: Exception) { historialOk = false; emptyList() })
+            val historia = try { ServiceLocator.seasonRepository.findHistory(100).map { it.name } } catch (_: Exception) { historialOk = false; emptyList() }
+            // off-season: the last ended one; if that read fails, the highest season of the history (none is active)
+            val porDefecto = if (fuera) (try { ServiceLocator.seasonRepository.findLastEnded()?.name } catch (_: Exception) { null }
+                ?: historia.maxByOrNull { BilletePremio.numeroTemporada(it) ?: -1 }?.takeIf { BilletePremio.numeroTemporada(it) != null })
+                else temporadaActual()
+            val nombres = historia
                 .plus(listOfNotNull(porDefecto))
                 .mapNotNull { nm -> BilletePremio.numeroTemporada(nm)?.let { it to nm } }
                 .toMap()
