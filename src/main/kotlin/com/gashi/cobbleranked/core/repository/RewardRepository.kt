@@ -46,6 +46,18 @@ interface RewardRepository {
      */
     suspend fun tryClaimAndGetCommands(rewardId: String): List<String>?
 
+    /** 2.3.0 · Every unclaimed row of [seasonName] (admin: send the Buzón tickets of a season). */
+    suspend fun findUnclaimedBySeason(seasonName: String): List<PendingReward>
+
+    /** 2.3.0 · One row by id, claimed or not; null when missing. */
+    suspend fun findById(rewardId: String): PendingReward?
+
+    /**
+     * 2.3.0 · Like [tryClaimAndGetCommands] but the owner is part of the same atomic update
+     * (`id`, `uuid` and `claimed = false`): a Buzón ticket in another player's hands can never pay him.
+     */
+    suspend fun tryClaimForOwnerAndGetCommands(rewardId: String, owner: UUID): List<String>?
+
     /**
      * Delete all pending_rewards rows for a player (both claimed and unclaimed).
      * Intended for admin recovery after schema/format migrations. Returns rows deleted.

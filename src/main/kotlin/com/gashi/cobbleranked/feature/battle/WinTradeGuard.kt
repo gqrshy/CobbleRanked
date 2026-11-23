@@ -115,6 +115,9 @@ object WinTradeGuard {
      * [seasonAuthority] = the caller's own season-authority flag (SeasonManager passes it, as it
      * may run before it is published in ServiceLocator); null = ask the published one.
      */
+    /** 2.3.0 · True on the production payout servers only (never Pruebas, which shares the database). */
+    fun esServidorDePago(): Boolean = isRetentionAuthority()
+
     private fun isRetentionAuthority(seasonAuthority: Boolean? = null): Boolean =
         (seasonAuthority ?: (ServiceLocator.seasonManager?.isSeasonAuthority == true)) &&
             logScope() == retentionScope()

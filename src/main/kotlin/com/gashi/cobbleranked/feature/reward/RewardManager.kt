@@ -51,9 +51,10 @@ class RewardManager(
     suspend fun getPendingRewards(uuid: UUID): List<PendingReward> =
         rewardRepo.findPendingRewards(uuid)
 
-    suspend fun claimReward(player: ServerPlayerEntity, rewardId: String, avisar: Boolean = true, alEntregar: ((Boolean) -> Unit)? = null): Boolean {
+    suspend fun claimReward(player: ServerPlayerEntity, rewardId: String, avisar: Boolean = true, alEntregar: ((Boolean) -> Unit)? = null, soloDueno: Boolean = false): Boolean {
         // Atomic claim: returns commands only if we successfully claimed (prevents double claims)
-        val commands = rewardRepo.tryClaimAndGetCommands(rewardId)
+        // 2.3.0 · soloDueno (Buzón ticket): the owner check is part of the atomic claim
+        val commands = if (soloDueno) rewardRepo.tryClaimForOwnerAndGetCommands(rewardId, player.uuid) else rewardRepo.tryClaimAndGetCommands(rewardId)
         if (commands == null) {
             CobbleRankedMod.logger.info("[Rewards] tryClaimAndGetCommands returned null for $rewardId — already claimed or row missing")
             if (avisar && !player.isRemoved) {
@@ -171,6 +172,7 @@ class RewardManager(
         val queued = rewardRepo.addPendingReward(reward)
         if (queued) {
             CobbleRankedMod.logger.info("[Rewards] Queued rank reward for $uuid (tier=$tier) in pending_rewards")
+            BilletePremio.trasEncolar(rewardId)
         } else {
             CobbleRankedMod.logger.error("[Rewards] FAILED to queue rank reward for $uuid (tier=$tier)!")
             return
@@ -242,6 +244,7 @@ class RewardManager(
         val queued = if (rewardData.pool().isNotEmpty()) rewardRepo.addPendingRewardKeepingCommands(reward) else rewardRepo.addPendingReward(reward)
         if (queued) {
             CobbleRankedMod.logger.info("[Rewards] Queued season reward for $uuid (format=$format, rank=$rank) in pending_rewards")
+            BilletePremio.trasEncolar(rewardId)
         } else {
             CobbleRankedMod.logger.error("[Rewards] FAILED to queue season reward for $uuid (format=$format, rank=$rank)!")
             return

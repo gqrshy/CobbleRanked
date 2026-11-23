@@ -76,6 +76,7 @@ object CobbleRankedMod : ModInitializer {
         // Register event listeners
         CobblemonEventListener.register()
         ActionRestrictionListener.register()
+        com.gashi.cobbleranked.feature.reward.BilletePremio.registrar()
         PlayerConnectionListener.register()
         DeathListener.register()
 

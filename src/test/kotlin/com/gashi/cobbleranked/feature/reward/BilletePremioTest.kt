@@ -1,0 +1,74 @@
+package com.gashi.cobbleranked.feature.reward
+
+import com.gashi.cobbleranked.core.model.reward.PendingReward
+import java.util.UUID
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class BilletePremioTest {
+
+    private val u = UUID.fromString("46a16e1b-b79d-4cd7-9cfe-4e1d14f48de2")
+
+    private fun row(id: String, season: String, type: String, claimed: Boolean = false, cmds: List<String> = emptyList()) =
+        PendingReward(id = id, uuid = u, seasonName = season, rewardType = type, commands = cmds, claimed = claimed)
+
+    @Test
+    fun seasonNumber() {
+        assertEquals(4, BilletePremio.numeroTemporada("Season 4"))
+        assertEquals(12, BilletePremio.numeroTemporada(" season 12 "))
+        assertNull(BilletePremio.numeroTemporada("Prueba"))
+        assertNull(BilletePremio.numeroTemporada("Season 4b"))
+        assertNull(BilletePremio.numeroTemporada(null))
+    }
+
+    @Test
+    fun automaticOnlyFromSeason4AndRealTypes() {
+        assertTrue(BilletePremio.cuentaAutomatica(row("season_SINGLES_x_Season 4_$u", "Season 4", "season")))
+        assertTrue(BilletePremio.cuentaAutomatica(row("rank_ELITE_Season 5_$u", "Season 5", "rank")))
+        assertFalse(BilletePremio.cuentaAutomatica(row("season_SINGLES_x_Season 3_$u", "Season 3", "season")))
+        assertFalse(BilletePremio.cuentaAutomatica(row("season_SINGLES_x_Season 4_$u", "Season 4", "season", claimed = true)))
+        assertFalse(BilletePremio.cuentaAutomatica(row("prueba_1", "Prueba", "prueba")))
+    }
+
+    @Test
+    fun titles() {
+        assertEquals("Premio ranked · Season 4 · Individual", BilletePremio.titulo(row("season_SINGLES_singles_champion_Season 4_$u", "Season 4", "season")))
+        assertEquals("Premio ranked · Season 4 · Dobles", BilletePremio.titulo(row("season_DOUBLES_top10_Season 4_$u", "Season 4", "season")))
+        assertEquals("Premio de rango · Season 4", BilletePremio.titulo(row("rank_ELITE_Season 4_$u", "Season 4", "rank")))
+    }
+
+    @Test
+    fun prizeLinesFromRealSeason4Commands() {
+        val cmds = listOf(
+            "/essentials:economy give {player} 500000",
+            "crates key give {player} llave_legendarios 1",
+            "crates key give {player} llave_objetos_evolutivos 2",
+            "ruleta add {player} 1",
+            "cosmetics admin grantOffline {uuid} samurai",
+        )
+        assertEquals(
+            listOf("500.000 ₽", "1× Llave Legendarios", "2× Llave Objetos Evolutivos", "1 tirada de la ruleta", "Cosmético exclusivo"),
+            BilletePremio.lineasPremio(cmds)
+        )
+        assertEquals(listOf("1× Llave Z"), BilletePremio.lineasPremio(listOf("crates key give {player} llave_z 1")))
+    }
+
+    @Test
+    fun rankRowWithJoinedCommands() {
+        val raw = "scdk unavez {player} ranked_evolucion_i herreria givefragment megashard 5 {player} ; essentials:economy give {player} 50000 ; crates key give {player} llave_evento 3 || herreria givefragment megashard"
+        assertEquals(listOf("5× Fragmento de megapiedra", "50.000 ₽", "3× Llave Evento"), BilletePremio.lineasPremio(listOf(raw)))
+    }
+
+    @Test
+    fun unknownCommandsFallBack() {
+        assertEquals(listOf("Premio de la temporada"), BilletePremio.lineasPremio(listOf("say hola")))
+    }
+
+    @Test
+    fun claveIsStablePerRow() {
+        assertEquals("ranked:season_SINGLES_x_Season 4_$u", BilletePremio.clave("season_SINGLES_x_Season 4_$u"))
+    }
+}

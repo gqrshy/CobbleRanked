@@ -123,6 +123,27 @@ class SqlRewardRepository(private val db: SqlDatabase) : RewardRepository {
         ) { splitCommands(it.getString("commands")) }
     }
 
+    override suspend fun findUnclaimedBySeason(seasonName: String): List<PendingReward> =
+        db.queryList(
+            "SELECT * FROM pending_rewards WHERE season_name = ? AND claimed = FALSE ORDER BY created_at",
+            seasonName
+        ) { it.toPendingReward() }
+
+    override suspend fun findById(rewardId: String): PendingReward? =
+        db.queryOne("SELECT * FROM pending_rewards WHERE id = ?", rewardId) { it.toPendingReward() }
+
+    override suspend fun tryClaimForOwnerAndGetCommands(rewardId: String, owner: UUID): List<String>? {
+        val rowsAffected = db.execute(
+            "UPDATE pending_rewards SET claimed = TRUE WHERE id = ? AND uuid = ? AND claimed = FALSE",
+            rewardId, owner.toString()
+        )
+        if (rowsAffected == 0) return null
+        return db.queryOne(
+            "SELECT commands FROM pending_rewards WHERE id = ?",
+            rewardId
+        ) { splitCommands(it.getString("commands")) }
+    }
+
     private fun ResultSet.toPendingReward(): PendingReward {
         val createdAtRaw = try { getLong("created_at") } catch (_: Exception) { 0L }
         return PendingReward(

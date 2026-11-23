@@ -457,6 +457,23 @@ object AdminCommand {
                         )
                     )
                 )
+                // 2.3.0 · buzon enviar <season> [seco] | buzon prueba <player>: prize tickets in the network Buzón
+                .then(literal("buzon")
+                    .then(literal("enviar")
+                        .then(argument("season", StringArgumentType.string())
+                            .executes { ctx -> executeBuzonEnviar(ctx.source, StringArgumentType.getString(ctx, "season"), false) }
+                            .then(literal("seco")
+                                .executes { ctx -> executeBuzonEnviar(ctx.source, StringArgumentType.getString(ctx, "season"), true) }
+                            )
+                        )
+                    )
+                    .then(literal("prueba")
+                        .then(argument("player", StringArgumentType.word())
+                            .suggests(playerSuggestions)
+                            .executes { ctx -> executeBuzonPrueba(ctx.source, StringArgumentType.getString(ctx, "player")) }
+                        )
+                    )
+                )
                 // wintrade [player] — anti win-trading: most flagged players, or one player's voided matches
                 .then(literal("wintrade")
                     .executes { ctx -> executeWinTrade(ctx.source, null, null) }
@@ -1152,6 +1169,59 @@ object AdminCommand {
     }
 
     /** `/rankedadmin wintrade [player]` — read-only staff view of WinTradeGuard's records (DB off the server thread). */
+    /** 2.3.0 · Sends (idempotent) the Buzón ticket of every unclaimed row of [season]; [seco] only counts. */
+    private fun executeBuzonEnviar(source: ServerCommandSource, season: String, seco: Boolean): Int {
+        val fb: (String) -> Unit = { m -> source.server.execute { source.sendFeedback({ Text.literal(m) }, true) } }
+        if (!seco && !com.gashi.cobbleranked.feature.battle.WinTradeGuard.esServidorDePago()) {
+            source.sendError(Text.literal("[Buzon] Solo los servidores de pago (Kanto/Kalos) envían billetes."))
+            return 0
+        }
+        if (!com.gashi.cobbleranked.integration.buzon.BuzonPuente.disponible()) {
+            source.sendError(Text.literal("[Buzon] El Buzón de CustomCoreSCC no está en este servidor."))
+            return 0
+        }
+        ServiceLocator.modScope.launch {
+            val rows = try { ServiceLocator.rewardRepository.findUnclaimedBySeason(season) } catch (e: Exception) {
+                fb("§c[Buzon] No se pudo leer pending_rewards: ${e.message}"); return@launch
+            }
+            if (seco) {
+                fb("§e[Buzon] SECO · $season: ${rows.size} premios sin cobrar (${rows.groupingBy { it.rewardType }.eachCount()})")
+                rows.take(40).forEach { r -> fb("§7 ${r.uuid} · ${com.gashi.cobbleranked.feature.reward.BilletePremio.titulo(r)} · " +
+                    com.gashi.cobbleranked.feature.reward.BilletePremio.lineasPremio(r.commands).joinToString(", ")) }
+                return@launch
+            }
+            source.server.execute {
+                var ok = 0; var fallo = 0
+                rows.forEach { r -> if (com.gashi.cobbleranked.feature.reward.BilletePremio.guardar(r)) ok++ else fallo++ }
+                CobbleRankedMod.logger.info("[Buzon] admin send $season: ${rows.size} unclaimed, $ok stored (new or already there), $fallo failed")
+                source.sendFeedback({ Text.literal("§a[Buzon] $season: ${rows.size} sin cobrar · $ok en el Buzón (nuevos o ya estaban) · $fallo fallidos") }, true)
+            }
+        }
+        return Command.SINGLE_SUCCESS
+    }
+
+    /** 2.3.0 · A harmless test row (tellraw only) and its ticket for an online player; works on Pruebas too. */
+    private fun executeBuzonPrueba(source: ServerCommandSource, name: String): Int {
+        val p = source.server.playerManager.getPlayer(name)
+        if (p == null) { source.sendError(Text.literal("[Buzon] $name no está conectado aquí.")); return 0 }
+        val reward = com.gashi.cobbleranked.core.model.reward.PendingReward(
+            id = com.gashi.cobbleranked.feature.reward.BilletePremio.PREFIJO_PRUEBA + p.uuid.toString().take(8) + "_" + System.currentTimeMillis(),
+            uuid = p.uuid,
+            seasonName = "Prueba",
+            rewardType = "prueba",
+            commands = listOf("tellraw {player} {\"text\":\"[Ranked] Premio de prueba entregado\",\"color\":\"green\"}"),
+        )
+        ServiceLocator.modScope.launch {
+            val ok = try { ServiceLocator.rewardRepository.addPendingReward(reward) } catch (e: Exception) { false }
+            source.server.execute {
+                val enBuzon = ok && com.gashi.cobbleranked.feature.reward.BilletePremio.guardar(reward)
+                source.sendFeedback({ Text.literal(if (enBuzon) "§a[Buzon] Billete de prueba ${reward.id} en el Buzón de $name"
+                    else "§c[Buzon] No se pudo crear el billete de prueba (fila=$ok)") }, true)
+            }
+        }
+        return Command.SINGLE_SUCCESS
+    }
+
     private fun executeWinTrade(source: ServerCommandSource, uuid: UUID?, playerName: String?): Int {
         val server = source.server
         val retainAt = ServiceLocator.config.battle.antiWinTrade.seasonRewardRetainAt

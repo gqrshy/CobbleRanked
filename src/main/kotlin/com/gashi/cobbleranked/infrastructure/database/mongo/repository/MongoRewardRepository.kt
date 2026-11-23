@@ -139,6 +139,29 @@ class MongoRewardRepository(private val database: MongoDatabase) : RewardReposit
         doc?.let { (it.get("commands") as? List<String>) ?: emptyList() }
     }
 
+    override suspend fun findUnclaimedBySeason(seasonName: String): List<PendingReward> = withContext(Dispatchers.IO) {
+        collection.find(Filters.and(Filters.eq("season_name", seasonName), Filters.eq("claimed", false)))
+            .map { it.toPendingReward() }.toList()
+    }
+
+    override suspend fun findById(rewardId: String): PendingReward? = withContext(Dispatchers.IO) {
+        collection.find(Filters.eq("id", rewardId)).first()?.toPendingReward()
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    override suspend fun tryClaimForOwnerAndGetCommands(rewardId: String, owner: UUID): List<String>? = withContext(Dispatchers.IO) {
+        val doc = collection.findOneAndUpdate(
+            Filters.and(
+                Filters.eq("id", rewardId),
+                Filters.eq("uuid", owner.toString()),
+                Filters.eq("claimed", false)
+            ),
+            Updates.set("claimed", true),
+            FindOneAndUpdateOptions().returnDocument(ReturnDocument.BEFORE)
+        )
+        doc?.let { (it.get("commands") as? List<String>) ?: emptyList() }
+    }
+
     @Suppress("UNCHECKED_CAST")
     private fun Document.toPendingReward(): PendingReward {
         val createdAtRaw = (get("created_at") as? Number)?.toLong() ?: 0L

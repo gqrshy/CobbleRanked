@@ -6,6 +6,7 @@ import com.cobblemon.mod.common.pokemon.Pokemon
 import com.cobblemon.mod.common.pokemon.Species
 import com.gashi.cobbleranked.CobbleRankedMod
 import com.gashi.cobbleranked.ServiceLocator
+import com.gashi.cobbleranked.feature.reward.BilletePremio
 import com.gashi.cobbleranked.core.model.BattleFormat
 import com.gashi.cobbleranked.core.model.mission.MilestoneType
 import com.gashi.cobbleranked.core.model.player.FormatStats
@@ -162,7 +163,7 @@ object RankedMenu {
             "listo" -> listoClick(player)
             "equipo" -> equipoAccion(player, a.getOrNull(1), args.getOrNull(2))
             "lider" -> liderAccion(player, a.getOrNull(1), args.getOrNull(2))
-            "top" -> top(player, formatoVisto(a.getOrNull(1), player), pagina(a, 2))
+            "top" -> top(player, formatoVisto(a.getOrNull(1), player), pagina(a, 2), a.getOrNull(3)?.toIntOrNull())
             "historial" -> historial(player, pagina(a, 1))
             "premios" -> premios(player, a.getOrNull(1) ?: "rango", formatoVisto(a.getOrNull(2), player), pagina(a, 3))
             "ver" -> ver(player, a.getOrNull(1) ?: "rango", formatoVisto(a.getOrNull(2), player), pagina(a, 3), pagina(a, 4))
@@ -616,26 +617,41 @@ object RankedMenu {
 
     // ================================================================ leaderboard
 
-    private fun top(player: ServerPlayerEntity, f: BattleFormat, pedida: Int) {
+    // 2.3.0 · [pedidaTemp] = season number to show (null = current, or the last ended one off-season). Every season in
+    // the `seasons` table can be browsed (Felix 23-11: players could not see past seasons).
+    private fun top(player: ServerPlayerEntity, f: BattleFormat, pedida: Int, pedidaTemp: Int? = null) {
         if (!ServiceLocator.permissionService.hasPermission(player, Permissions.Player.USE)) return
         val n = navegar(player.uuid)
         ServiceLocator.modScope.launch(Dispatchers.IO) {
             val sm = ServiceLocator.seasonManager
             val fuera = sm == null || sm.isOffSeason()
-            val season = if (fuera) try { ServiceLocator.seasonRepository.findLastEnded()?.name } catch (_: Exception) { null } else temporadaActual()
+            val porDefecto = if (fuera) try { ServiceLocator.seasonRepository.findLastEnded()?.name } catch (_: Exception) { null } else temporadaActual()
+            val nums = (try { ServiceLocator.seasonRepository.findHistory(100).mapNotNull { BilletePremio.numeroTemporada(it.name) } } catch (_: Exception) { emptyList() })
+                .plus(listOfNotNull(BilletePremio.numeroTemporada(porDefecto))).distinct().sorted()
+            val season = pedidaTemp?.takeIf { it in nums }?.let { "Season $it" } ?: porDefecto
+            val num = BilletePremio.numeroTemporada(season)
+            val pasada = fuera || (season != null && season != porDefecto)
             val filas = season?.let { try { ServiceLocator.formatStatsRepository.findTopByFormat(f, it, 16) } catch (_: Exception) { null } }
             luego(player, n) {
                 val fm = Fm(player)
                 fm.set("sc_rk_t_fmt", clave(f))
+                // season selector: ◀ older | Temporada N | newer ▶ (numbers carried by tabs and paginator)
+                val i = num?.let { nums.indexOf(it) } ?: -1
+                fm.set("sc_rk_t_tnum", (num ?: 0).toString())
+                fm.set("sc_rk_t_temp", Fm.texto(temporada(season), 150, true))
+                fm.set("sc_rk_t_hay_tant", i > 0)
+                fm.set("sc_rk_t_hay_tsig", i >= 0 && i < nums.size - 1)
+                fm.set("sc_rk_t_tant", (if (i > 0) nums[i - 1] else num ?: 0).toString())
+                fm.set("sc_rk_t_tsig", (if (i >= 0 && i < nums.size - 1) nums[i + 1] else num ?: 0).toString())
                 val lista = filas.orEmpty()
                 val yo = lista.indexOfFirst { it.uuid == player.uuid }
                 fm.set("sc_rk_t_puesto", if (yo >= 0) (yo + 1).toString() else if (fuera && lista.isEmpty()) "Sin temporada" else "Fuera del top 16")
-                fm.set("sc_rk_t_hay_nota", fuera && lista.isNotEmpty())
-                if (fuera && lista.isNotEmpty()) fm.set("sc_rk_t_nota", Fm.texto("Final de la ${temporada(season)}", 260))
+                fm.set("sc_rk_t_hay_nota", pasada && lista.isNotEmpty())
+                if (pasada && lista.isNotEmpty()) fm.set("sc_rk_t_nota", Fm.texto("Resultado final", 96))
                 fm.set("sc_rk_t_vacio", lista.isEmpty())
                 if (lista.isEmpty()) {
-                    fm.set("sc_rk_t_msg", if (filas == null) "Clasificación no disponible" else if (fuera) "Clasificación no disponible" else "Aún no hay nadie clasificado")
-                    fm.set("sc_rk_t_msg2", if (fuera) "fuera de temporada" else "Juega combates competitivos para entrar")
+                    fm.set("sc_rk_t_msg", if (filas == null) "Clasificación no disponible" else if (pasada) "Nadie jugó este formato" else "Aún no hay nadie clasificado")
+                    fm.set("sc_rk_t_msg2", if (pasada) "en la ${temporada(season)}" else "Juega combates competitivos para entrar")
                 }
                 val np = paginas(lista.size, 8)
                 val pag = pedida.coerceIn(0, np - 1)
