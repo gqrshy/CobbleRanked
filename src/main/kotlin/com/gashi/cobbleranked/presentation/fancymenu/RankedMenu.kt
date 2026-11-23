@@ -204,6 +204,29 @@ object RankedMenu {
         return s.playerManager.getPlayer(uuid)?.name?.string
             ?: s.userCache?.getByUuid(uuid)?.orElse(null)?.name ?: "-"
     }
+
+    /** 2.3.11 · Names of players gone from usercache (past seasons): resolved off the server thread, kept per boot. */
+    private val nombresResueltos = ConcurrentHashMap<UUID, String>()
+
+    /**
+     * IO thread only. usercache keeps ~1000 recent players, so a past season's top has players it no longer knows:
+     * premium (version 4) UUIDs are looked up in Mojang's session service; anything else, or a failed lookup, shows the
+     * short UUID instead of «-».
+     */
+    private fun resolverNombres(uuids: Collection<UUID>) {
+        val s = ServiceLocator.server ?: return
+        if (nombresResueltos.size > 4000) nombresResueltos.clear()
+        for (u in uuids) {
+            if (nombresResueltos.containsKey(u)) continue
+            if (runCatching { s.userCache?.getByUuid(u)?.orElse(null)?.name }.getOrNull() != null) continue
+            val mojang = if (u.version() == 4) runCatching { s.sessionService.fetchProfile(u, false)?.profile()?.name }.getOrNull() else null
+            nombresResueltos[u] = mojang?.takeIf { it.isNotBlank() } ?: u.toString().take(8)
+        }
+    }
+
+    /** Server thread: online/usercache name, else the one [resolverNombres] found, else the short UUID. */
+    private fun nombreTop(uuid: UUID): String =
+        nombreDe(uuid).takeIf { it != "-" } ?: nombresResueltos[uuid] ?: uuid.toString().take(8)
     private fun paginas(total: Int, por: Int) = ((total + por - 1) / por).coerceAtLeast(1)
     private fun paginador(fm: Fm, p: String, pag: Int, n: Int) {
         fm.set("${p}_varias", n > 1)
@@ -662,6 +685,7 @@ object RankedMenu {
             val pasada = fuera || (season != null && season != porDefecto)
             // an unknown season shows an empty table (selector stays on the default season to get out of it)
             val filas = if (sinHistorial) null else if (noExiste) emptyList() else season?.let { try { ServiceLocator.formatStatsRepository.findTopByFormat(f, it, 16) } catch (_: Exception) { null } }
+            filas?.let { l -> resolverNombres(l.map { it.uuid }) }
             luego(player, n) {
                 val fm = Fm(player)
                 fm.set("sc_rk_t_fmt", clave(f))
@@ -692,7 +716,7 @@ object RankedMenu {
                     val s = lista.getOrNull(i)
                     fm.set(c + "hay", s != null)
                     if (s == null) continue
-                    val nombre = nombreDe(s.uuid)
+                    val nombre = nombreTop(s.uuid)
                     fm.set(c + "med", when (i) { 0 -> "gold"; 1 -> "silver"; 2 -> "bronze"; else -> "normal" })
                     fm.set(c + "pos", (i + 1).toString())
                     fm.set(c + "nbt", Fm.cabeza(nombre))

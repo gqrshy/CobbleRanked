@@ -200,9 +200,14 @@ object BilletePremio {
     fun encolar(r: PendingReward): Boolean {
         if (r.claimed || !permitido(r.id) || !BuzonPuente.disponible()) return false
         if (clave(r.id, r.createdAt, huella(r.commands)) in enviados) return false
+        return iniciar(r.id, r.uuid, automatico = false)
+    }
+
+    /** Starts a send of row [id] or flags the one in flight. [automatico] = only seasons >= 4 (checked on the read). */
+    private fun iniciar(id: String, uuid: UUID, automatico: Boolean): Boolean {
         var nuevo = false
-        enVuelo.compute(r.id) { _, v -> if (v == null) { nuevo = true; false } else true }
-        if (nuevo) releer(r.id, r.uuid)
+        enVuelo.compute(id) { _, v -> if (v == null) { nuevo = true; false } else true }
+        if (nuevo) releer(id, uuid, automatico)
         return nuevo
     }
 
@@ -216,9 +221,10 @@ object BilletePremio {
     /**
      * Off-thread: reads the row and passes it to [cola] only if it is still pending, of [uuid], allowed here and its
      * current issue was not stored yet. DB down: 10 tries 30 s apart, then dropped (the prize stays in /ranked; the
-     * next start re-sends seasons >= 4, an admin send any season).
+     * next start re-sends seasons >= 4, an admin send any season). [automatico]: also only rows that [cuentaAutomatica]
+     * (a repeat cycle is not filtered: the season of a row never changes, and an admin send asked for it).
      */
-    private fun releer(id: String, uuid: UUID) {
+    private fun releer(id: String, uuid: UUID, automatico: Boolean = false) {
         ServiceLocator.modScope.launch {
             var leida: Result<PendingReward?> = Result.failure(IllegalStateException("not read"))
             for (intento in 1..REINTENTOS) {
@@ -230,7 +236,7 @@ object BilletePremio {
                 CobbleRankedMod.logger.warn("[Buzon] ticket for $id not sent: row unreadable after $REINTENTOS tries (${e.message})")
                 terminar(id, uuid); return@launch
             }
-            if (ahora == null || ahora.claimed || ahora.uuid != uuid || !permitido(ahora.id) ||
+            if (ahora == null || ahora.claimed || ahora.uuid != uuid || !permitido(ahora.id) || (automatico && !cuentaAutomatica(ahora)) ||
                 clave(ahora.id, ahora.createdAt, huella(ahora.commands)) in enviados) {
                 terminar(id, uuid); return@launch
             }
@@ -256,6 +262,8 @@ object BilletePremio {
         var n = 0
         while (n < POR_TICK) {
             val r = cola.poll() ?: return
+            // a newer request came after this read (the prize may have changed): read the row again, store nothing now
+            if (enVuelo[r.id] == true) { terminar(r.id, r.uuid); continue }
             if (server.playerManager.getPlayer(r.uuid) != null && !r.id.startsWith(PREFIJO_PRUEBA)) {
                 // still in flight: re-read when he disconnects
                 aplazados.computeIfAbsent(r.uuid) { java.util.Collections.synchronizedList(mutableListOf()) }.add(r)
@@ -269,18 +277,14 @@ object BilletePremio {
         }
     }
 
-    /** After a row is queued (distribution, rank-up): read it back (the persisted commands) and queue its ticket. */
-    // Fire-and-forget: the read-back runs on its own coroutine, so a distribution (even one run under runBlocking by
-    // /rankedadmin season redistribute) never waits for it.
-    fun trasEncolar(rewardId: String) {
+    /**
+     * After a row of [owner] is queued (distribution, rank-up): its ticket goes through the same re-read (with its
+     * retries) as every send, filtered there to the automatic seasons. Fire-and-forget: a distribution (even one run
+     * under runBlocking by /rankedadmin season redistribute) never waits for it.
+     */
+    fun trasEncolar(rewardId: String, owner: UUID) {
         if (!WinTradeGuard.esServidorDePago() || !BuzonPuente.disponible()) return
-        ServiceLocator.modScope.launch {
-            val r = try { ServiceLocator.rewardRepository.findById(rewardId) } catch (e: Exception) {
-                CobbleRankedMod.logger.warn("[Buzon] could not read $rewardId to send its ticket (retried at the next start): ${e.message}")
-                null
-            } ?: return@launch
-            if (cuentaAutomatica(r)) encolar(r)
-        }
+        iniciar(rewardId, owner, automatico = true)
     }
 
     /** Startup (payout servers): queue (idempotent) every unclaimed row of the seasons that count. */
@@ -312,7 +316,7 @@ object BilletePremio {
         UseItemCallback.EVENT.register { player, world, hand ->
             val stack = player.getStackInHand(hand)
             val ref = refDe(stack) ?: return@register TypedActionResult.pass(stack)
-            if (world.isClient || player !is ServerPlayerEntity) return@register TypedActionResult.pass(stack)
+            if (world.isClient || player !is ServerPlayerEntity || player.isSpectator) return@register TypedActionResult.pass(stack)
             usar(player, ref)
             TypedActionResult.fail(stack)
         }

@@ -185,7 +185,7 @@ class RewardManager(
         val queued = rewardRepo.addPendingReward(reward)
         if (queued) {
             CobbleRankedMod.logger.info("[Rewards] Queued rank reward for $uuid (tier=$tier) in pending_rewards")
-            BilletePremio.trasEncolar(rewardId)
+            BilletePremio.trasEncolar(rewardId, uuid)
         } else {
             CobbleRankedMod.logger.error("[Rewards] FAILED to queue rank reward for $uuid (tier=$tier)!")
             return
@@ -257,7 +257,7 @@ class RewardManager(
         val queued = if (rewardData.pool().isNotEmpty()) rewardRepo.addPendingRewardKeepingCommands(reward) else rewardRepo.addPendingReward(reward)
         if (queued) {
             CobbleRankedMod.logger.info("[Rewards] Queued season reward for $uuid (format=$format, rank=$rank) in pending_rewards")
-            BilletePremio.trasEncolar(rewardId)
+            BilletePremio.trasEncolar(rewardId, uuid)
         } else {
             CobbleRankedMod.logger.error("[Rewards] FAILED to queue season reward for $uuid (format=$format, rank=$rank)!")
             return
