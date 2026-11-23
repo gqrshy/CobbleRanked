@@ -135,7 +135,39 @@ object BilletePremio {
     }
 
     /** What the stored commands give, one line each, in Spanish. Unknown commands are not listed. */
-    fun lineasPremio(commands: List<String>): List<String> {
+    fun lineasPremio(commands: List<String>): List<String> = reconocidas(commands).ifEmpty { listOf("Premio de la temporada") }
+
+    /**
+     * A rank entry of rewards.yaml after ranked_rework.py: «scdk unavez {player} ranked_<tier> <first> || <later>»:
+     * SCDiariasKits runs [primera] the first time the account reaches that rank and [despues] after; [resto] (the other
+     * commands of the list, e.g. an exclusive cosmetic) always run. Shared with RankedMenu (one parser).
+     */
+    class UnaVez(val clave: String, val primera: List<String>, val despues: List<String>, val resto: List<String>)
+
+    fun unaVez(cmds: List<String>): UnaVez? {
+        val i = cmds.indexOfFirst { val t = it.trim().removePrefix("/").split(Regex("\\s+")); t.size >= 5 && t[0].equals("scdk", true) && t[1].equals("unavez", true) }
+        if (i < 0) return null
+        val t = cmds[i].trim().removePrefix("/").split(Regex("\\s+"), limit = 5)
+        val partes = t[4].split(Regex("\\s*\\|\\|\\s*"), limit = 2)
+        fun lista(x: String?) = x?.split(Regex("\\s*;\\s*"))?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
+        return UnaVez(t[3].lowercase(Locale.ROOT), lista(partes[0]), lista(partes.getOrNull(1)), cmds.filterIndexed { k, _ -> k != i })
+    }
+
+    /** One block of the ticket text: an optional condition and what it gives. */
+    data class Seccion(val condicion: String?, val lineas: List<String>)
+
+    /** The ticket text: a «scdk unavez» prize shows its first-time and repeat lists apart (only one of them is paid). */
+    fun seccionesPremio(commands: List<String>): List<Seccion> {
+        val uv = unaVez(commands) ?: return listOf(Seccion(null, lineasPremio(commands)))
+        val out = mutableListOf<Seccion>()
+        reconocidas(uv.resto).takeIf { it.isNotEmpty() }?.let { out += Seccion(null, it) }
+        out += Seccion("Si es la primera vez en este rango:", reconocidas(uv.primera).ifEmpty { listOf("Premio especial") })
+        out += Seccion("Si ya lo conseguiste antes:", reconocidas(uv.despues).ifEmpty {
+            listOf(if (uv.despues.isEmpty()) "Sin premio al repetirlo" else "Premio especial") })
+        return out
+    }
+
+    private fun reconocidas(commands: List<String>): List<String> {
         val out = mutableListOf<String>()
         for (raw in commands.flatMap { it.split(" ; ", "||") }) {
             val c = raw.trim().removePrefix("/")
@@ -154,7 +186,7 @@ object BilletePremio {
             if (Regex("""(?i)^cosmetics\s""").containsMatchIn(c)) { out += "Cosmético exclusivo"; continue }
             if (Regex("""(?i)permission\s+set\s+sc\.titulo""").containsMatchIn(c)) { out += "Título exclusivo"; continue }
         }
-        return out.distinct().ifEmpty { listOf("Premio de la temporada") }
+        return out.distinct()
     }
 
     // ------------------------------------------------------------------ item
@@ -171,7 +203,10 @@ object BilletePremio {
         s.set(DataComponentTypes.CUSTOM_NAME, Text.literal(titulo(r)).styled { it.withColor(0xF2C94C).withItalic(false).withBold(true) })
         val lore = mutableListOf<Text>()
         lore += Text.literal("Contiene:").styled { it.withColor(0xAAAAAA).withItalic(false) }
-        lineasPremio(r.commands).forEach { l -> lore += Text.literal(" • $l").styled { it.withColor(0xFFFFFF).withItalic(false) } }
+        for (sec in seccionesPremio(r.commands)) {
+            sec.condicion?.let { c -> lore += Text.literal(c).styled { it.withColor(0xF2C94C).withItalic(false) } }
+            sec.lineas.forEach { l -> lore += Text.literal(" • $l").styled { it.withColor(0xFFFFFF).withItalic(false) } }
+        }
         lore += Text.empty()
         lore += Text.literal("Clic derecho para cobrarlo").styled { it.withColor(0x55FF55).withItalic(false) }
         lore += Text.literal("Solo vale para su dueño").styled { it.withColor(0x777777).withItalic(false) }
@@ -284,7 +319,7 @@ object BilletePremio {
         while (n < POR_TICK) {
             val r = cola.poll() ?: return
             // a newer request came after this read (the prize may have changed): read the row again, store nothing now
-            if ((enVuelo[r.id]?.repetir ?: 0) > 0) { terminar(r.id, r.uuid, servido = false); continue }
+            if ((enVuelo[r.id]?.repetir ?: 0) > 0) { terminar(r.id, r.uuid, servido = false); n++; continue }
             if (server.playerManager.getPlayer(r.uuid) != null && !r.id.startsWith(PREFIJO_PRUEBA)) {
                 // still in flight: re-read when he disconnects
                 aplazados.computeIfAbsent(r.uuid) { java.util.Collections.synchronizedList(mutableListOf()) }.add(r)

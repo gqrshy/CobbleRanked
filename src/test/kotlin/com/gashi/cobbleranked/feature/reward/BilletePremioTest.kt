@@ -80,4 +80,20 @@ class BilletePremioTest {
         assertTrue(BilletePremio.huella(listOf("a", "b")) != BilletePremio.huella(listOf("a\nb")))
         assertTrue(BilletePremio.huella(listOf("a;", "b")) != BilletePremio.huella(listOf("a", ";b")))
     }
+
+    @Test
+    fun unaVezShowsFirstAndRepeatApart() {
+        // Codex cierre 11: only one of the two lists is paid, the ticket must not add them up
+        val s = BilletePremio.seccionesPremio(listOf(
+            "scdk unavez {player} ranked_oro eco give {player} 50000 ; crates key give {player} evento 3 || eco give {player} 10000",
+            "cosmetics give {player} aura_oro"))
+        assertEquals(3, s.size)
+        assertEquals(null, s[0].condicion)
+        assertEquals(listOf("Cosmético exclusivo"), s[0].lineas)
+        assertEquals(listOf("50.000 ₽", "3× Llave Evento"), s[1].lineas)
+        assertEquals(listOf("10.000 ₽"), s[2].lineas)
+        val sinRepeticion = BilletePremio.seccionesPremio(listOf("scdk unavez {player} ranked_oro eco give {player} 50000"))
+        assertEquals(listOf("Sin premio al repetirlo"), sinRepeticion.last().lineas)
+        assertEquals(listOf(null), BilletePremio.seccionesPremio(listOf("eco give {player} 5")).map { it.condicion })
+    }
 }

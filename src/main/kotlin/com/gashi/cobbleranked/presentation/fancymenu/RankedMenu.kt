@@ -1090,17 +1090,9 @@ object RankedMenu {
     /**
      * A rank entry of rewards.yaml after ranked_rework.py: «scdk unavez {player} ranked_<tier> <first> || <later>».
      * 2.1.8: the entry may come with other commands in the same list ([resto], always run).
+     * 2.3.14: one parser, shared with the Buzón ticket text ([BilletePremio.unaVez]).
      */
-    private class UnaVez(val clave: String, val primera: List<String>, val despues: List<String>, val resto: List<String>)
-
-    private fun unaVez(cmds: List<String>): UnaVez? {
-        val i = cmds.indexOfFirst { val t = it.trim().removePrefix("/").split(Regex("\\s+")); t.size >= 5 && t[0].equals("scdk", true) && t[1].equals("unavez", true) }
-        if (i < 0) return null
-        val t = cmds[i].trim().removePrefix("/").split(Regex("\\s+"), limit = 5)
-        val partes = t[4].split(Regex("\\s*\\|\\|\\s*"), limit = 2)
-        fun lista(x: String?) = x?.split(Regex("\\s*;\\s*"))?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
-        return UnaVez(t[3].lowercase(Locale.ROOT), lista(partes[0]), lista(partes.getOrNull(1)), cmds.filterIndexed { k, _ -> k != i })
-    }
+    private fun unaVez(cmds: List<String>): BilletePremio.UnaVez? = BilletePremio.unaVez(cmds)
 
     /** SCDiariasKits' first-time table on the same MariaDB («database.table»); -Dcobbleranked.primeraVez overrides it. */
     private val TABLA_PRIMERA_VEZ = System.getProperty("cobbleranked.primeraVez", "sccoins.scdk_primera_vez")
