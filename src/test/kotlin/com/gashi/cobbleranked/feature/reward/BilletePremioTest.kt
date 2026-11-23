@@ -70,6 +70,10 @@ class BilletePremioTest {
 
     @Test
     fun claveIsStablePerRow() {
-        assertEquals("ranked:season_SINGLES_x_Season 4_$u@1700000000000", BilletePremio.clave("season_SINGLES_x_Season 4_$u", 1700000000000L))
+        assertEquals("ranked:season_SINGLES_x_Season 4_$u@1700000000000#abc", BilletePremio.clave("season_SINGLES_x_Season 4_$u", 1700000000000L, "abc"))
+        val h = BilletePremio.huella(listOf("eco give {player} 1"))
+        assertEquals(16, h.length)
+        assertEquals(h, BilletePremio.huella(listOf("eco give {player} 1")))
+        assertTrue(h != BilletePremio.huella(listOf("eco give {player} 2")))
     }
 }

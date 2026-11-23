@@ -132,7 +132,7 @@ class SqlRewardRepository(private val db: SqlDatabase) : RewardRepository {
     override suspend fun findById(rewardId: String): PendingReward? =
         db.queryOne("SELECT * FROM pending_rewards WHERE id = ?", rewardId) { it.toPendingReward() }
 
-    override suspend fun tryClaimForOwnerAndGetCommands(rewardId: String, owner: UUID, emision: Long?): List<String>? {
+    override suspend fun tryClaimForOwnerAndGetCommands(rewardId: String, owner: UUID, emision: Long?, huella: String?): List<String>? {
         // [emision] (Buzón ticket) = the row's created_at when the ticket was issued: a ticket of a reset prize can
         // never claim the re-issued row.
         val porEmision = if (emision != null) " AND created_at = ?" else ""
@@ -146,6 +146,8 @@ class SqlRewardRepository(private val db: SqlDatabase) : RewardRepository {
         ) { it.getString("commands") ?: "" } ?: return null
         val cmds = splitCommands(raw)
         if (cmds.none { it.isNotBlank() }) return emptyList()
+        // [huella] (Buzón ticket): the prize shown on the ticket must be the one stored now
+        if (huella != null && com.gashi.cobbleranked.feature.reward.BilletePremio.huella(cmds) != huella) return null
         val rowsAffected = db.execute(
             "UPDATE pending_rewards SET claimed = TRUE WHERE id = ? AND uuid = ? AND claimed = FALSE AND commands = ?$porEmision",
             rewardId, owner.toString(), raw, *extra

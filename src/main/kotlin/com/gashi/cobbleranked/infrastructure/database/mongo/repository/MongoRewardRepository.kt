@@ -149,7 +149,8 @@ class MongoRewardRepository(private val database: MongoDatabase) : RewardReposit
     }
 
     @Suppress("UNCHECKED_CAST")
-    override suspend fun tryClaimForOwnerAndGetCommands(rewardId: String, owner: UUID, emision: Long?): List<String>? = withContext(Dispatchers.IO) {
+    // MongoDB backend is out of scope for Buzón tickets (production runs MariaDB): [huella] is not checked here.
+    override suspend fun tryClaimForOwnerAndGetCommands(rewardId: String, owner: UUID, emision: Long?, huella: String?): List<String>? = withContext(Dispatchers.IO) {
         val doc = collection.findOneAndUpdate(
             Filters.and(
                 Filters.eq("id", rewardId),

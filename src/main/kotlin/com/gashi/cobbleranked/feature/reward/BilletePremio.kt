@@ -6,8 +6,9 @@ import com.gashi.cobbleranked.core.model.reward.PendingReward
 import com.gashi.cobbleranked.feature.battle.WinTradeGuard
 import com.gashi.cobbleranked.integration.buzon.BuzonPuente
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.withLock
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents
 import net.fabricmc.fabric.api.event.player.UseItemCallback
+import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents
 import net.minecraft.component.DataComponentTypes
 import net.minecraft.component.type.LoreComponent
 import net.minecraft.component.type.NbtComponent
@@ -17,47 +18,66 @@ import net.minecraft.nbt.NbtCompound
 import net.minecraft.server.network.ServerPlayerEntity
 import net.minecraft.text.Text
 import net.minecraft.util.TypedActionResult
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 
 /**
  * 2.3.0 · Ranked prizes in the network Buzón (Felix 23-11: many Season 4 winners never opened /ranked to claim).
  *
- * The ticket is a POINTER, never the prize: a paper whose `custom_data.sc_ranked_premio` holds the `pending_rewards`
- * id. The row stays the truth. Right-click → [RewardManager.claimReward] with the owner inside the atomic UPDATE, so a
- * copied, duplicated or traded ticket can neither pay twice nor pay someone else. /ranked keeps working; a ticket for a
- * row claimed there is just dead (removed on use with «ya se cobró»).
+ * The ticket is a POINTER, never the prize: a paper whose custom_data holds the `pending_rewards` id, the row's issue
+ * (`created_at`) and a fingerprint of its commands. The row stays the truth. Right-click → [RewardManager.claimReward]
+ * with owner, issue and fingerprint inside the atomic compare-and-set, so a copied, duplicated, traded or outdated
+ * ticket can neither pay twice, pay someone else, nor pay a prize different from the one it shows. /ranked keeps
+ * working; a ticket for a row claimed there is just dead (removed on use with «ya se cobró»).
  *
  * Only the production payout servers send or redeem tickets ([WinTradeGuard.esServidorDePago]): Pruebas shares the
- * `cobbleranked` database and runs its own economy, so a prize redeemed there would land in the wrong economy.
- * Sending is idempotent: Buzón clave `ranked:<rewardId>` (unique ref, INSERT IGNORE, rows are kept after delivery), so
- * distribution, the join re-send and the admin command can all call it safely.
+ * `cobbleranked` database and runs its own economy. Sending goes through ONE queue drained at most [POR_TICK] per tick
+ * (each store writes the Buzón journal to disk) and only while the owner is OFFLINE: the Buzón bumps an online player's
+ * badge even when its INSERT IGNORE drops a duplicate, so an online owner's tickets wait until he disconnects.
+ * Buzón clave = `ranked:<id>@<created_at>#<fingerprint>` (unique ref, INSERT IGNORE, rows kept after delivery).
  */
 object BilletePremio {
 
     const val MARCA = "sc_ranked_premio"
     const val MARCA_EMISION = "sc_ranked_emision"
+    const val MARCA_HUELLA = "sc_ranked_huella"
+    private const val MARCA_INCOMPLETO = "sc_ranked_incompleto"
 
-    /** Automatic tickets (distribution and join) only for these seasons and later (Felix 23-11: Season 4 onwards). */
+    /** Automatic tickets (distribution and startup) only for these seasons and later (Felix 23-11: Season 4 onwards). */
     const val DESDE_TEMPORADA = 4
-
-    /** Claves already handed to the Buzón this boot (avoids a journal write per join for the same ticket). */
-    private val enviados = ConcurrentHashMap.newKeySet<String>()
-
-    /** Players with a ticket claim in flight (a second click waits for the first). */
-    private val cobrando = ConcurrentHashMap.newKeySet<UUID>()
-
-    /** Buzón clave per ISSUE of a row: created_at is kept on re-queue, so only a reset + requeue (a new prize with the
-     *  same id) gets a new ticket instead of being blocked by the old delivered one. */
-    fun clave(rewardId: String, creado: Long) = "ranked:$rewardId@$creado"
 
     /** Test rows (`/rankedadmin buzon prueba`): harmless tellraw only, so they may be sent and redeemed on Pruebas too. */
     const val PREFIJO_PRUEBA = "prueba_"
 
+    private const val POR_TICK = 3
+
+    /** Claves already handed to the Buzón this boot. */
+    private val enviados = ConcurrentHashMap.newKeySet<String>()
+
+    /** Claves waiting in [cola] or [aplazados] (a row is queued once). */
+    private val pendientes = ConcurrentHashMap.newKeySet<String>()
+    private val cola = ConcurrentLinkedQueue<PendingReward>()
+
+    /** Tickets of owners who were online when their turn came: re-queued when they disconnect. */
+    private val aplazados = ConcurrentHashMap<UUID, MutableList<PendingReward>>()
+
+    /** Players with a ticket claim in flight (a second click waits for the first). */
+    private val cobrando = ConcurrentHashMap.newKeySet<UUID>()
+
     private fun permitido(rewardId: String) = WinTradeGuard.esServidorDePago() || rewardId.startsWith(PREFIJO_PRUEBA)
 
-    // ------------------------------------------------------------------ text (pure, tested)
+    // ------------------------------------------------------------------ pure helpers (tested)
+
+    /** Fingerprint of a row's command list: a re-queue that changes the prize changes it. */
+    fun huella(commands: List<String>): String {
+        val d = MessageDigest.getInstance("SHA-1").digest(commands.joinToString("\n").toByteArray(Charsets.UTF_8))
+        return d.take(8).joinToString("") { "%02x".format(it) }
+    }
+
+    fun clave(rewardId: String, creado: Long, huella: String) = "ranked:$rewardId@$creado#$huella"
 
     /** «Season 4» → 4; anything else → null. */
     fun numeroTemporada(season: String?): Int? =
@@ -117,6 +137,7 @@ object BilletePremio {
         val t = NbtCompound()
         t.putString(MARCA, r.id)
         t.putLong(MARCA_EMISION, r.createdAt)
+        t.putString(MARCA_HUELLA, huella(r.commands))
         s.set(DataComponentTypes.CUSTOM_DATA, NbtComponent.of(t))
         s.set(DataComponentTypes.MAX_STACK_SIZE, 1)
         s.set(DataComponentTypes.ENCHANTMENT_GLINT_OVERRIDE, true)
@@ -131,100 +152,113 @@ object BilletePremio {
         return s
     }
 
+    private fun nbtDe(s: ItemStack): NbtCompound? = if (s.isEmpty) null else s.get(DataComponentTypes.CUSTOM_DATA)?.copyNbt()
+
     /** The reward id a ticket points to, or null when [s] is not a ticket. */
     fun idDe(s: ItemStack): String? {
-        if (s.isEmpty) return null
-        val data = s.get(DataComponentTypes.CUSTOM_DATA) ?: return null
-        val nbt = data.copyNbt()
+        val nbt = nbtDe(s) ?: return null
         return if (nbt.contains(MARCA)) nbt.getString(MARCA).takeIf { it.isNotBlank() } else null
     }
 
-    /** The row issue (created_at) a ticket was made for, or null on a ticket without it. */
-    fun emisionDe(s: ItemStack): Long? {
-        val nbt = s.get(DataComponentTypes.CUSTOM_DATA)?.copyNbt() ?: return null
-        return if (nbt.contains(MARCA_EMISION)) nbt.getLong(MARCA_EMISION) else null
+    /** What exactly a ticket points to: row id, issue and fingerprint (null parts on an older ticket). */
+    data class Ref(val id: String, val emision: Long?, val huella: String?)
+
+    fun refDe(s: ItemStack): Ref? {
+        val nbt = nbtDe(s) ?: return null
+        val id = if (nbt.contains(MARCA)) nbt.getString(MARCA).takeIf { it.isNotBlank() } else null
+        id ?: return null
+        return Ref(id, if (nbt.contains(MARCA_EMISION)) nbt.getLong(MARCA_EMISION) else null,
+            if (nbt.contains(MARCA_HUELLA)) nbt.getString(MARCA_HUELLA) else null)
     }
 
-    // ------------------------------------------------------------------ sending
+    private fun incompleto(s: ItemStack) = nbtDe(s)?.getBoolean(MARCA_INCOMPLETO) == true
 
-    /** One ticket store at a time, ~5 per tick at most: each store writes the Buzón journal to disk. */
-    private val ritmo = kotlinx.coroutines.sync.Mutex()
+    // ------------------------------------------------------------------ sending (one queue)
 
-    /**
-     * Server thread. Stores the ticket of [r] in its owner's Buzón. True = journaled now or earlier this boot.
-     * Callers decide eligibility; this only refuses off the payout servers and rows already claimed.
-     */
-    fun guardar(r: PendingReward): Boolean {
-        if (r.claimed || !permitido(r.id)) return false
-        val k = clave(r.id, r.createdAt)
+    /** Queues the ticket of [r] (any thread). False = not allowed here, claimed, or already sent/queued. */
+    fun encolar(r: PendingReward): Boolean {
+        if (r.claimed || !permitido(r.id) || !BuzonPuente.disponible()) return false
+        val k = clave(r.id, r.createdAt, huella(r.commands))
+        if (k in enviados || !pendientes.add(k)) return false
+        cola.add(r)
+        return true
+    }
+
+    /** Server thread, from the tick: stores the ticket now. True = journaled (now or earlier this boot). */
+    private fun guardar(r: PendingReward): Boolean {
+        val k = clave(r.id, r.createdAt, huella(r.commands))
         if (k in enviados) return true
         val ok = BuzonPuente.guardar(r.uuid, crear(r), k)
         if (ok) {
             enviados += k
             CobbleRankedMod.logger.info("[Buzon] ticket for ${r.id} stored for ${r.uuid}")
+        } else {
+            CobbleRankedMod.logger.warn("[Buzon] ticket for ${r.id} NOT stored for ${r.uuid} (retried at the next start or admin send)")
         }
         return ok
     }
 
-    /** After a row is queued (distribution, rank-up): read it back (the persisted commands) and send its ticket. */
+    private fun alTick(server: net.minecraft.server.MinecraftServer) {
+        var n = 0
+        while (n < POR_TICK) {
+            val r = cola.poll() ?: return
+            val k = clave(r.id, r.createdAt, huella(r.commands))
+            if (server.playerManager.getPlayer(r.uuid) != null && !r.id.startsWith(PREFIJO_PRUEBA)) {
+                aplazados.computeIfAbsent(r.uuid) { java.util.Collections.synchronizedList(mutableListOf()) }.add(r)
+                continue
+            }
+            try { guardar(r) } catch (e: Exception) {
+                CobbleRankedMod.logger.warn("[Buzon] ticket for ${r.id} failed: ${e.message}")
+            } finally { pendientes.remove(k) }
+            n++
+        }
+    }
+
+    /** After a row is queued (distribution, rank-up): read it back (the persisted commands) and queue its ticket. */
     suspend fun trasEncolar(rewardId: String) {
         if (!WinTradeGuard.esServidorDePago() || !BuzonPuente.disponible()) return
         val r = try { ServiceLocator.rewardRepository.findById(rewardId) } catch (e: Exception) {
-            CobbleRankedMod.logger.warn("[Buzon] could not read $rewardId to send its ticket (retried at the owner's next join): ${e.message}")
+            CobbleRankedMod.logger.warn("[Buzon] could not read $rewardId to send its ticket (retried at the next start): ${e.message}")
             null
         } ?: return
-        if (!cuentaAutomatica(r)) return
-        val server = ServiceLocator.server ?: return
-        ritmo.withLock {
-            server.execute { try { guardar(r) } catch (e: Exception) { CobbleRankedMod.logger.warn("[Buzon] ticket for $rewardId failed: ${e.message}") } }
-            kotlinx.coroutines.delay(10)
-        }
+        if (cuentaAutomatica(r)) encolar(r)
     }
 
-    /**
-     * Startup (payout servers): re-send (idempotent) every unclaimed row of the seasons that count, covering a crash
-     * between row and ticket. At startup nobody is online, so the Buzón's online badge count is never bumped by a
-     * duplicate that INSERT IGNORE drops (Codex cierre). 5 per server task, one task per tick.
-     */
+    /** Startup (payout servers): queue (idempotent) every unclaimed row of the seasons that count. */
     suspend fun conciliarAlArrancar() {
         if (!WinTradeGuard.esServidorDePago() || !BuzonPuente.disponible()) return
-        val actual = try { ServiceLocator.seasonRepository.findHistory(100).mapNotNull { it.name } } catch (e: Exception) {
+        val temporadas = try { ServiceLocator.seasonRepository.findHistory(100).map { it.name } } catch (e: Exception) {
             CobbleRankedMod.logger.warn("[Buzon] startup reconcile skipped: ${e.message}"); return
-        }
-        val temporadas = actual.filter { (numeroTemporada(it) ?: 0) >= DESDE_TEMPORADA }
-        val filas = temporadas.flatMap { t ->
-            try { ServiceLocator.rewardRepository.findUnclaimedBySeason(t) } catch (e: Exception) {
-                CobbleRankedMod.logger.warn("[Buzon] startup reconcile: could not read $t: ${e.message}"); emptyList()
+        }.filter { (numeroTemporada(it) ?: 0) >= DESDE_TEMPORADA }
+        var n = 0
+        for (t in temporadas) {
+            val filas = try { ServiceLocator.rewardRepository.findUnclaimedBySeason(t) } catch (e: Exception) {
+                CobbleRankedMod.logger.warn("[Buzon] startup reconcile: could not read $t: ${e.message}"); continue
             }
-        }.filter { cuentaAutomatica(it) }
-        var ok = 0
-        for (lote in filas.chunked(5)) {
-            val hecho = kotlinx.coroutines.CompletableDeferred<Unit>()
-            val server = ServiceLocator.server ?: return
-            server.execute {
-                try {
-                    // an owner already online is left for the next start: the Buzón bumps an online badge even when
-                    // INSERT IGNORE drops a duplicate
-                    lote.forEach { r -> if (server.playerManager.getPlayer(r.uuid) == null && (try { guardar(r) } catch (_: Exception) { false })) ok++ }
-                } finally { hecho.complete(Unit) }
-            }
-            hecho.await()
-            kotlinx.coroutines.delay(50)
+            filas.filter { cuentaAutomatica(it) }.forEach { if (encolar(it)) n++ }
         }
-        CobbleRankedMod.logger.info("[Buzon] startup reconcile: ${filas.size} unclaimed rows of $temporadas, $ok tickets in the Buzón (new or already there)")
+        CobbleRankedMod.logger.info("[Buzon] startup reconcile: $n tickets queued for $temporadas (sent while their owners are offline)")
     }
 
-    // ------------------------------------------------------------------ redeeming
+    // ------------------------------------------------------------------ events
 
     fun registrar() {
+        ServerTickEvents.END_SERVER_TICK.register { server -> if (cola.isNotEmpty()) alTick(server) }
+        ServerPlayConnectionEvents.DISCONNECT.register { handler, server ->
+            val u = handler.player.uuid
+            // next tick: the player is out of the list by then; the tick re-checks anyway
+            server.execute { aplazados.remove(u)?.let { l -> synchronized(l) { cola.addAll(l) } } }
+        }
         UseItemCallback.EVENT.register { player, world, hand ->
             val stack = player.getStackInHand(hand)
-            val id = idDe(stack) ?: return@register TypedActionResult.pass(stack)
+            val ref = refDe(stack) ?: return@register TypedActionResult.pass(stack)
             if (world.isClient || player !is ServerPlayerEntity) return@register TypedActionResult.pass(stack)
-            usar(player, id, emisionDe(stack))
+            usar(player, ref)
             TypedActionResult.fail(stack)
         }
     }
+
+    // ------------------------------------------------------------------ redeeming
 
     private fun aviso(p: ServerPlayerEntity, ok: Boolean, msg: String) {
         if (p.isRemoved) return
@@ -232,70 +266,73 @@ object BilletePremio {
             .append(Text.literal(msg).styled { it.withColor(if (ok) 0x55FF55 else 0xFF7777) }))
     }
 
-    /** Removes ONE ticket pointing to [id] from the player's inventory (server thread). */
-    private fun quitar(p: ServerPlayerEntity, id: String) {
+    /** Removes ONE ticket matching [ref] exactly (id, issue, fingerprint), never one marked incomplete. Server thread. */
+    private fun quitar(p: ServerPlayerEntity, ref: Ref) {
         val inv = p.inventory
         for (i in 0 until inv.size()) {
             val s = inv.getStack(i)
-            if (idDe(s) == id) { s.decrement(1); inv.markDirty(); return }
+            if (refDe(s) == ref && !incompleto(s)) { s.decrement(1); inv.markDirty(); return }
         }
     }
 
-    /** Tag `sc_ranked_incompleto` on the ticket(s) of [id]: proof of a partial delivery, never removed by a re-click. */
-    private const val MARCA_INCOMPLETO = "sc_ranked_incompleto"
-
-    private fun marcarIncompleto(p: ServerPlayerEntity, id: String) {
+    /** Marks the ticket(s) matching [ref]: proof of a partial delivery, never removed by a later click. */
+    private fun marcarIncompleto(p: ServerPlayerEntity, ref: Ref) {
         val inv = p.inventory
         for (i in 0 until inv.size()) {
             val s = inv.getStack(i)
-            if (idDe(s) != id) continue
-            val nbt = s.get(DataComponentTypes.CUSTOM_DATA)?.copyNbt() ?: NbtCompound()
+            if (refDe(s) != ref) continue
+            val nbt = nbtDe(s) ?: NbtCompound()
             nbt.putBoolean(MARCA_INCOMPLETO, true)
             s.set(DataComponentTypes.CUSTOM_DATA, NbtComponent.of(nbt))
             s.set(DataComponentTypes.CUSTOM_NAME, Text.literal("Premio a medias · enséñalo al staff").styled { it.withColor(0xFF7777).withItalic(false).withBold(true) })
         }
         inv.markDirty()
-        CobbleRankedMod.logger.error("[Buzon] ticket $id of ${p.name.string} (${p.uuid}) marked INCOMPLETE: see the DELIVERY INCOMPLETE line above")
+        CobbleRankedMod.logger.error("[Buzon] ticket ${ref.id} of ${p.name.string} (${p.uuid}) marked INCOMPLETE: see the DELIVERY INCOMPLETE line above")
     }
 
-    private fun esIncompleto(p: ServerPlayerEntity, id: String): Boolean {
+    private fun tieneIncompleto(p: ServerPlayerEntity, ref: Ref): Boolean {
         val inv = p.inventory
         for (i in 0 until inv.size()) {
             val s = inv.getStack(i)
-            if (idDe(s) == id && s.get(DataComponentTypes.CUSTOM_DATA)?.copyNbt()?.getBoolean(MARCA_INCOMPLETO) == true) return true
+            if (refDe(s) == ref && incompleto(s)) return true
         }
         return false
     }
 
-    private fun usar(p: ServerPlayerEntity, id: String, emision: Long?) {
-        if (!permitido(id)) {
+    private fun usar(p: ServerPlayerEntity, ref: Ref) {
+        if (!permitido(ref.id)) {
             aviso(p, false, "Este premio se cobra en Kanto o Kalos.")
+            return
+        }
+        if (tieneIncompleto(p, ref)) {
+            aviso(p, false, "Este billete quedó a medias: enséñaselo al staff.")
             return
         }
         if (!cobrando.add(p.uuid)) return
         ServiceLocator.modScope.launch {
             try {
-                val pagado = ServiceLocator.rewardManager.claimReward(p, id, avisar = false, emision = emision, alEntregar = { entero ->
-                    // server thread, after the commands ran. A partial delivery keeps the ticket as proof for staff
-                    // (the log line «DELIVERY INCOMPLETE» names the commands that did not run).
-                    if (entero) { quitar(p, id); aviso(p, true, "¡Premio cobrado!") }
-                    else { marcarIncompleto(p, id); aviso(p, false, "Parte del premio no se pudo entregar. Guarda este billete y avisa al staff.") }
-                })
+                val pagado = ServiceLocator.rewardManager.claimReward(p, ref.id, avisar = false, emision = ref.emision, huella = ref.huella,
+                    alEntregar = { entero ->
+                        // server thread, after the commands ran. A partial delivery keeps the ticket as proof for staff
+                        // (the log line «DELIVERY INCOMPLETE» names the commands that did not run).
+                        if (entero) { quitar(p, ref); aviso(p, true, "¡Premio cobrado!") }
+                        else { marcarIncompleto(p, ref); aviso(p, false, "Parte del premio no se pudo entregar. Guarda este billete y avisa al staff.") }
+                    })
                 if (!pagado) {
-                    val r = ServiceLocator.rewardRepository.findById(id)
+                    val r = ServiceLocator.rewardRepository.findById(ref.id)
                     ServiceLocator.server?.execute {
                         when {
-                            esIncompleto(p, id) -> aviso(p, false, "Este billete quedó a medias: enséñaselo al staff.")
-                            r == null -> { quitar(p, id); aviso(p, false, "Este premio ya no existe.") }
+                            r == null -> { quitar(p, ref); aviso(p, false, "Este premio ya no existe.") }
                             r.uuid != p.uuid -> aviso(p, false, "Este premio es de otro jugador.")
-                            emision != null && r.createdAt != emision -> { quitar(p, id); aviso(p, false, "Este billete es de un premio anterior que ya no vale.") }
-                            r.claimed -> { quitar(p, id); aviso(p, false, "Este premio ya se cobró.") }
+                            (ref.emision != null && r.createdAt != ref.emision) || (ref.huella != null && huella(r.commands) != ref.huella) ->
+                                { quitar(p, ref); aviso(p, false, "Este billete es de una versión anterior del premio y ya no vale.") }
+                            r.claimed -> { quitar(p, ref); aviso(p, false, "Este premio ya se cobró.") }
                             else -> aviso(p, false, "No se pudo cobrar ahora. Prueba otra vez en un momento.")
                         }
                     }
                 }
             } catch (e: Exception) {
-                CobbleRankedMod.logger.warn("[Buzon] ticket $id of ${p.name.string}: claim failed, ticket kept: ${e.message}")
+                CobbleRankedMod.logger.warn("[Buzon] ticket ${ref.id} of ${p.name.string}: claim failed, ticket kept: ${e.message}")
                 ServiceLocator.server?.execute { aviso(p, false, "No se pudo cobrar ahora. Prueba otra vez en un momento.") }
             } finally {
                 cobrando.remove(p.uuid)
