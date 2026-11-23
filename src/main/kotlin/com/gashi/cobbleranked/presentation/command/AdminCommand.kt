@@ -1185,17 +1185,27 @@ object AdminCommand {
                 fb("§c[Buzon] No se pudo leer pending_rewards: ${e.message}"); return@launch
             }
             if (seco) {
-                fb("§e[Buzon] SECO · $season: ${rows.size} premios sin cobrar (${rows.groupingBy { it.rewardType }.eachCount()})")
+                fb("§e[Buzon] SECO · $season: ${rows.size} premios sin cobrar (${rows.groupingBy { it.rewardType }.eachCount()}) · " +
+                    "servidor de pago: ${if (com.gashi.cobbleranked.feature.battle.WinTradeGuard.esServidorDePago()) "sí" else "no"}")
                 rows.take(40).forEach { r -> fb("§7 ${r.uuid} · ${com.gashi.cobbleranked.feature.reward.BilletePremio.titulo(r)} · " +
                     com.gashi.cobbleranked.feature.reward.BilletePremio.lineasPremio(r.commands).joinToString(", ")) }
                 return@launch
             }
-            source.server.execute {
-                var ok = 0; var fallo = 0
-                rows.forEach { r -> if (com.gashi.cobbleranked.feature.reward.BilletePremio.guardar(r)) ok++ else fallo++ }
-                CobbleRankedMod.logger.info("[Buzon] admin send $season: ${rows.size} unclaimed, $ok stored (new or already there), $fallo failed")
-                source.sendFeedback({ Text.literal("§a[Buzon] $season: ${rows.size} sin cobrar · $ok en el Buzón (nuevos o ya estaban) · $fallo fallidos") }, true)
+            // 5 tickets per server task, one task per tick: each store writes the Buzón journal to disk
+            val ok = java.util.concurrent.atomic.AtomicInteger()
+            val fallo = java.util.concurrent.atomic.AtomicInteger()
+            for (lote in rows.chunked(5)) {
+                val hecho = kotlinx.coroutines.CompletableDeferred<Unit>()
+                source.server.execute {
+                    try {
+                        lote.forEach { r -> if (com.gashi.cobbleranked.feature.reward.BilletePremio.guardar(r)) ok.incrementAndGet() else fallo.incrementAndGet() }
+                    } finally { hecho.complete(Unit) }
+                }
+                hecho.await()
+                kotlinx.coroutines.delay(50)
             }
+            CobbleRankedMod.logger.info("[Buzon] admin send $season: ${rows.size} unclaimed, ${ok.get()} stored (new or already there), ${fallo.get()} failed")
+            fb("§a[Buzon] $season: ${rows.size} sin cobrar · ${ok.get()} en el Buzón (nuevos o ya estaban) · ${fallo.get()} fallidos")
         }
         return Command.SINGLE_SUCCESS
     }

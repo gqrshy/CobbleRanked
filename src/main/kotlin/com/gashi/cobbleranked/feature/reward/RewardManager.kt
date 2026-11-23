@@ -52,9 +52,16 @@ class RewardManager(
         rewardRepo.findPendingRewards(uuid)
 
     suspend fun claimReward(player: ServerPlayerEntity, rewardId: String, avisar: Boolean = true, alEntregar: ((Boolean) -> Unit)? = null, soloDueno: Boolean = false): Boolean {
-        // Atomic claim: returns commands only if we successfully claimed (prevents double claims)
-        // 2.3.0 · soloDueno (Buzón ticket): the owner check is part of the atomic claim
-        val commands = if (soloDueno) rewardRepo.tryClaimForOwnerAndGetCommands(rewardId, player.uuid) else rewardRepo.tryClaimAndGetCommands(rewardId)
+        // 2.3.0 · Prizes run their commands in THIS server's economy: Pruebas shares the cobbleranked database with
+        // production, so only the production payout servers may consume a real row (test rows `prueba_*` anywhere).
+        if (!rewardId.startsWith(BilletePremio.PREFIJO_PRUEBA) && !com.gashi.cobbleranked.feature.battle.WinTradeGuard.esServidorDePago()) {
+            CobbleRankedMod.logger.info("[Rewards] claim of $rewardId by ${player.name.string} refused: not a payout server")
+            if (avisar && !player.isRemoved) player.sendMessage(net.minecraft.text.Text.literal("§cLos premios de ranked se cobran en Kanto o Kalos."))
+            return false
+        }
+        // Atomic claim: returns commands only if we successfully claimed (prevents double claims).
+        // 2.3.0 · The owner is part of the same atomic update on every path (mailbox and Buzón ticket alike).
+        val commands = rewardRepo.tryClaimForOwnerAndGetCommands(rewardId, player.uuid)
         if (commands == null) {
             CobbleRankedMod.logger.info("[Rewards] tryClaimAndGetCommands returned null for $rewardId — already claimed or row missing")
             if (avisar && !player.isRemoved) {

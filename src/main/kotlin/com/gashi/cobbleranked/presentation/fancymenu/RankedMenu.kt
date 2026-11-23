@@ -626,9 +626,13 @@ object RankedMenu {
             val sm = ServiceLocator.seasonManager
             val fuera = sm == null || sm.isOffSeason()
             val porDefecto = if (fuera) try { ServiceLocator.seasonRepository.findLastEnded()?.name } catch (_: Exception) { null } else temporadaActual()
-            val nums = (try { ServiceLocator.seasonRepository.findHistory(100).mapNotNull { BilletePremio.numeroTemporada(it.name) } } catch (_: Exception) { emptyList() })
-                .plus(listOfNotNull(BilletePremio.numeroTemporada(porDefecto))).distinct().sorted()
-            val season = pedidaTemp?.takeIf { it in nums }?.let { "Season $it" } ?: porDefecto
+            // number → exact season name as stored (stats are keyed by the name)
+            val nombres = (try { ServiceLocator.seasonRepository.findHistory(100).map { it.name } } catch (_: Exception) { emptyList() })
+                .plus(listOfNotNull(porDefecto))
+                .mapNotNull { nm -> BilletePremio.numeroTemporada(nm)?.let { it to nm } }
+                .toMap()
+            val nums = nombres.keys.sorted()
+            val season = pedidaTemp?.let { nombres[it] } ?: porDefecto
             val num = BilletePremio.numeroTemporada(season)
             val pasada = fuera || (season != null && season != porDefecto)
             val filas = season?.let { try { ServiceLocator.formatStatsRepository.findTopByFormat(f, it, 16) } catch (_: Exception) { null } }

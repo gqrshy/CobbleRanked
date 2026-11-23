@@ -91,7 +91,7 @@ object BilletePremio {
         val out = mutableListOf<String>()
         for (raw in commands.flatMap { it.split(" ; ", "||") }) {
             val c = raw.trim().removePrefix("/")
-            Regex("""(?i)economy\s+give\s+\S+\s+(\d+)""").find(c)?.let { out += "${miles(it.groupValues[1].toLong())} ₽"; continue }
+            Regex("""(?i)\b(?:economy|eco)\s+give\s+\S+\s+(\d+)""").find(c)?.let { out += "${miles(it.groupValues[1].toLong())} ₽"; continue }
             Regex("""(?i)crates\s+key\s+give\s+\S+\s+(\S+)\s+(\d+)""").find(c)?.let {
                 out += "${it.groupValues[2]}× ${nombreLlave(it.groupValues[1])}"; continue
             }
@@ -207,10 +207,10 @@ object BilletePremio {
         ServiceLocator.modScope.launch {
             try {
                 val pagado = ServiceLocator.rewardManager.claimReward(p, id, avisar = false, soloDueno = true, alEntregar = { entero ->
-                    // server thread, after the commands ran
-                    quitar(p, id)
-                    if (entero) aviso(p, true, "¡Premio cobrado!")
-                    else aviso(p, false, "Parte del premio no se pudo entregar. Avisa al staff: queda apuntado.")
+                    // server thread, after the commands ran. A partial delivery keeps the ticket as proof for staff
+                    // (the log line «DELIVERY INCOMPLETE» names the commands that did not run).
+                    if (entero) { quitar(p, id); aviso(p, true, "¡Premio cobrado!") }
+                    else aviso(p, false, "Parte del premio no se pudo entregar. Guarda este billete y avisa al staff.")
                 })
                 if (!pagado) {
                     val r = ServiceLocator.rewardRepository.findById(id)
@@ -218,7 +218,8 @@ object BilletePremio {
                         when {
                             r == null -> { quitar(p, id); aviso(p, false, "Este premio ya no existe.") }
                             r.uuid != p.uuid -> aviso(p, false, "Este premio es de otro jugador.")
-                            else -> { quitar(p, id); aviso(p, false, "Este premio ya se cobró.") }
+                            r.claimed -> { quitar(p, id); aviso(p, false, "Este premio ya se cobró.") }
+                            else -> aviso(p, false, "No se pudo cobrar ahora. Prueba otra vez en un momento.")
                         }
                     }
                 }

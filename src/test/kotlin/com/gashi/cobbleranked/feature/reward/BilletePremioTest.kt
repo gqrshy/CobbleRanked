@@ -54,6 +54,7 @@ class BilletePremioTest {
             BilletePremio.lineasPremio(cmds)
         )
         assertEquals(listOf("1× Llave Z"), BilletePremio.lineasPremio(listOf("crates key give {player} llave_z 1")))
+        assertEquals(listOf("25.000 ₽"), BilletePremio.lineasPremio(listOf("eco give {player} 25000")))
     }
 
     @Test
