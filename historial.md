@@ -1,5 +1,13 @@
 # historial · CobbleRanked
 
+## 2026-11-24 16:45 UTC · 2.4.1 telemetría: arreglos de la ronda 1 de Codex · EN CURSO (relevo)
+- **Codex r1** (3 lentes, `E:/tmp/ranked-wt-fase1/`): 27 hallazgos en 12 familias (3 bloqueantes: la victoria normal salía como cierre sin batalla porque Cobblemon ya quitó la batalla del registro; cierre de Hikari síncrono al apagar; historial en el pool del juego). Todos arreglados en ca3439a (2.4.1) y marcados en `hallazgos.jsonl`.
+- **Arreglos:** datos de combate leídos juntos en el hilo del servidor (el evento de victoria/huida los entrega; temporizadores = lectura diferida), estado por arranque, pools cerrados en hilo aparte, latido de `writers` independiente de captura y esquema, `telemetry.serverId` (si no, id de la cola ACTIVA: kanto/kalos/pruebasmods), purga por fin de cada temporada cada 6 h, historial con pool lector propio y semáforo, comodín `*`, «sin resultado» ≠ empate, filas de cancelación (had_battle=0), ELO guardado (con suelo), fin de temporada del calendario, contadores de protocolo por fase/posición.
+- **Verificado:** build + 137 JUnit (TelemetryRound1Test nuevo). Grants del bot aplicados para Pruebas + seasons/format_stats/conexion/wt_red_log y probados como scpd_bot (SELECT ok, writers/DELETE/UPDATE denegados); los de `wt_red_match/_score/_review` faltan (las tablas nacen con el reinicio de Kanto/Kalos).
+- **Pruebas:** 2.4.1 (md5 baf0caa6…) en mods, reinicio 16:39 UTC; otra sesión reinicia Pruebas a Cobblemon 1.8.4 justo después (Kanto/Kalos pasan a 1.8.4 mañana).
+- **Codex r2** (low, solo arreglos) lanzada en `E:/tmp/ranked-wt-fase1/codex-r2/`.
+Cierre: queda abierta — relevo «Ranked: fase 1 telemetría 2.4.1 (Codex r2, cierre, armado)»
+
 ## 2026-11-24 16:30 UTC · 2.4.0 telemetría anti win-trade (fase 1) · EN CURSO (relevo)
 - **Hecho:** commit 1582866: `feature/telemetry/` (MatchSnapshot, MatchCapture, MatchTelemetry con cola/hilo/pool propios, TelemetryStore, ShowdownLogStats), enganche en BattleCoordinator/EndHandler, config `antiWinTrade.telemetry`, `/rankedadmin historial`, `docs/ranked-grants.sql`.
 - **§3.2 previo:** `battleLog` trae el protocolo completo (líneas STALL de Kanto con `|switch|p1a: <uuid>`); fixtures reales de Kanto (victoria, rendición, dobles con área, triples) en `src/test/resources/showdown/`, recuento a mano = parser. Sin plan B.
