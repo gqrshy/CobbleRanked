@@ -1,5 +1,26 @@
 # historial · CobbleRanked
 
+## 2026-11-24 05:30 UTC · 2.3.26-2.3.35 · cierres 23-34 de Codex → «Sin hallazgos»; ARMADO para el reinicio
+- **Arreglado (cierres 23-33):** la relectura del premio de rango solo en `requeue` (fallo = rojo, nunca «0» verde) y
+  aviso de premio solo si se encoló; candado de red GET_LOCK quitado; canje de /ranked reintenta una vez dentro de la
+  misma emisión; avisos de compra/misión/canje al chat durante cualquier parte de una partida o si la pantalla cambió;
+  contador de navegación único (ranked, tienda, misiones) con la marca del clic; cabeza genérica sin nombre;
+  conciliación de billetes en su propia corrutina; `season redistribute/verify` y `buzon enviar` en la cola de
+  recuperación; al apagar: admisión cerrada lo primero en SERVER_STOPPING, pendientes rechazados con su nombre
+  completo, 60 s para el activo; búsqueda de perfiles solo en el hilo del servidor.
+- **Aceptado (aceptados.md):** por Felix (24-11 ~00:00 hora RD) toda la familia «navegación de pantallas» y el detalle
+  de `buzon enviar seco` limitado a 40; además ventanas de staff entre regiones, comandos heredados (setelo, rotate…),
+  recuentos de SeasonManager (sin tocar), comando activo al apagar, por id y no por emisión en /ranked.
+- **Verificado:** build + 91 JUnit en cada versión; Pruebas con 2.3.26/31/32/34/35 arranca sin excepciones del mod,
+  `normalized at startup: 0`, `buzon enviar "Season 4" seco` = 27; cierre 34 xhigh «Sin hallazgos» sobre ff3fbea...b41c418.
+- **Armado:** `plan-ranked2335-{Kanto,KalosFabric}.txt` (2.2.40 `85e63a8d…` → 2.3.35 `f487934d…`, copia por región en
+  `_pendiente-reinicio/ranked2335/`), vigilantes «ARMADO … 1 jars» 05:23 UTC. Entra en el reinicio diario (Kanto 07:30,
+  KalosFabric 07:40 UTC).
+- **Pendiente:** tras el reinicio, comprobar en los logs de las dos regiones la 2.3.35 sin errores, y entonces publicar
+  la novedad del Buzón (OK de Felix 24-11) y la 2.3.4 (OK de 23-11); git a main (`git-a-main.sh`); flechas de
+  temporadas en el pack (sesión «Pack: flechas de temporadas en Clasificación ranked»); prueba en juego del canje.
+Cierre: queda abierta — comprobación tras el reinicio 07:30 UTC y publicar las dos novedades (esta conversación)
+
 ## 2026-11-24 ~03:00 UTC · 2.3.20-2.3.25 · cierres 17-22 de Codex arreglados (EN CURSO, relevo)
 - **Arreglado:** catálogo de cosméticos sin aparcar hilos IO; `buzon prueba/enviar` comprueban que el Buzón está activo
   (`Buzon.activo` por reflexión); Top: un solo estado para cabecera y cuerpo, temporada pedida conservada si falla la
