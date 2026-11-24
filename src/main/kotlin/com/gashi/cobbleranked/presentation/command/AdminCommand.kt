@@ -1279,7 +1279,15 @@ object AdminCommand {
             val uuid = UUID.fromString(input)
             return uuid to (source.server.userCache?.getByUuid(uuid)?.orElse(null)?.name ?: input)
         } catch (_: IllegalArgumentException) { }
-        val profile = source.server.userCache?.findByName(input)?.orElse(null) ?: return null
+        // 2.3.31 · UserCache.findByName may add the profile and save usercache.json from this thread, racing the save
+        // a player join does on the server thread (Codex cierre 29): the lookup runs ON the server thread instead.
+        // This thread waits for it (bounded); the server thread may ask Mojang for an unknown name (staff tool, rare).
+        val profile = try {
+            source.server.submit(java.util.function.Supplier { source.server.userCache?.findByName(input)?.orElse(null) })
+                .get(15, java.util.concurrent.TimeUnit.SECONDS)
+        } catch (e: Exception) {
+            CobbleRankedMod.logger.warn("[AdminCommand] name lookup for $input failed: ${e.message}"); null
+        } ?: return null
         return profile.id to profile.name
     }
 
@@ -1504,15 +1512,18 @@ object AdminCommand {
         source.sendFeedback({
             Text.literal("§e[Rewards] Redistributing season rewards for §6$seasonName§e...")
         }, true)
-        runBlocking {
-            try {
-                val (success, fail) = sm.redistributeSeasonRewards(seasonName)
-                source.sendFeedback({
-                    Text.literal("§a[Rewards] Redistribute complete: §e$success§a queued, §c$fail§a failed (season $seasonName)")
-                }, true)
-            } catch (e: Exception) {
-                source.sendError(Text.literal("§cRedistribute failed: ${e.message}"))
-                CobbleRankedMod.logger.error("[AdminCommand] /season redistribute failed for $seasonName", e)
+        // 2.3.31 · same local queue as rewards reset/resetAll/requeue, in the order received and off the server
+        // thread: a reset typed before it always runs first (Codex cierre 29)
+        val (ok, err) = respuestas(source)
+        HILO_RECUPERACION.execute {
+            runBlocking {
+                try {
+                    val (success, fail) = sm.redistributeSeasonRewards(seasonName)
+                    ok("§a[Rewards] Redistribute complete: §e$success§a queued, §c$fail§a failed (season $seasonName)")
+                } catch (e: Exception) {
+                    err("§cRedistribute failed: ${e.message}")
+                    CobbleRankedMod.logger.error("[AdminCommand] /season redistribute failed for $seasonName", e)
+                }
             }
         }
         return Command.SINGLE_SUCCESS
@@ -1522,6 +1533,7 @@ object AdminCommand {
      * `/rankedadmin season verify <seasonName>` — inspect how many season rewards are
      * eligible vs queued vs claimed for an arbitrary season. Useful for confirming
      * that distribution completed correctly before/after a rotation.
+     * 2.3.31 · runs on the recovery queue after any reset/resetAll/requeue typed before it (Codex cierre 29).
      */
     private fun executeSeasonVerify(source: ServerCommandSource, seasonName: String): Int {
         val sm = ServiceLocator.seasonManager
@@ -1529,27 +1541,27 @@ object AdminCommand {
             source.sendError(Text.literal("§cSeason manager not initialised"))
             return 0
         }
-        runBlocking {
-            try {
-                val (eligible, queued, claimed) = sm.countDeliveredSeasonRewards(seasonName)
-                val pendingNotYetClaimed = (eligible - claimed - queued).coerceAtLeast(0)
-                source.sendFeedback({
-                    Text.literal(
+        val (_, err) = respuestas(source)
+        val privado = { m: String -> source.server.execute { source.sendFeedback({ Text.literal(m) }, false) } }
+        HILO_RECUPERACION.execute {
+            runBlocking {
+                try {
+                    val (eligible, queued, claimed) = sm.countDeliveredSeasonRewards(seasonName)
+                    val pendingNotYetClaimed = (eligible - claimed - queued).coerceAtLeast(0)
+                    privado(
                         "§6[Season Verify] §f$seasonName\n" +
                             "  §eEligible:        §f$eligible\n" +
                             "  §aClaimed:         §f$claimed\n" +
                             "  §bQueued unclaimed:§f $queued\n" +
                             "  §cMissing rows:   §f$pendingNotYetClaimed"
                     )
-                }, false)
-                if (pendingNotYetClaimed > 0) {
-                    source.sendFeedback({
-                        Text.literal("§e→ Run §6/rankedadmin season redistribute $seasonName §eto queue missing rewards.")
-                    }, false)
+                    if (pendingNotYetClaimed > 0) {
+                        privado("§e→ Run §6/rankedadmin season redistribute $seasonName §eto queue missing rewards.")
+                    }
+                } catch (e: Exception) {
+                    err("§cVerify failed: ${e.message}")
+                    CobbleRankedMod.logger.error("[AdminCommand] /season verify failed for $seasonName", e)
                 }
-            } catch (e: Exception) {
-                source.sendError(Text.literal("§cVerify failed: ${e.message}"))
-                CobbleRankedMod.logger.error("[AdminCommand] /season verify failed for $seasonName", e)
             }
         }
         return Command.SINGLE_SUCCESS
