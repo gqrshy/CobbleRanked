@@ -16,6 +16,8 @@ object BuzonPuente {
 
     @Volatile private var probado = false
     @Volatile private var guardar: Method? = null
+    /** 2.3.20 · CustomCoreSCC's `Buzon.activo` (false = hub-mode, `buzon.activo=false` or a failed init). */
+    @Volatile private var activo: java.lang.reflect.Field? = null
 
     @Synchronized
     private fun probar() {
@@ -23,6 +25,7 @@ object BuzonPuente {
         try {
             val c = Class.forName("com.venned.customcorescc.buzon.Buzon")
             guardar = c.getMethod("guardarSinConexion", UUID::class.java, Any::class.java, String::class.java)
+            activo = try { c.getDeclaredField("activo").apply { isAccessible = true } } catch (_: Throwable) { null }
             CobbleRankedMod.logger.info("[Buzon] CustomCoreSCC Buzón found: ranked prizes also go to the Buzón as tickets")
         } catch (t: Throwable) {
             CobbleRankedMod.logger.warn("[Buzon] CustomCoreSCC Buzón not available ($t): prizes stay only in /ranked")
@@ -34,6 +37,16 @@ object BuzonPuente {
     fun disponible(): Boolean {
         if (!probado) probar()
         return guardar != null
+    }
+
+    /**
+     * 2.3.20 · The Buzón is present AND can store right now (initialised and switched on in this server). An unreadable
+     * flag (a future CustomCoreSCC without the field) counts as not operational: the admin commands then refuse rather
+     * than announce tickets that would be rejected later.
+     */
+    fun operativo(): Boolean {
+        if (!disponible()) return false
+        return try { activo?.getBoolean(null) == true } catch (_: Throwable) { false }
     }
 
     /** Server thread only. True = the stack is journaled in the owner's Buzón; false = not stored. */

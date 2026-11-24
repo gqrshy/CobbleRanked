@@ -1177,8 +1177,9 @@ object AdminCommand {
             source.sendError(Text.literal("[Buzon] Solo los servidores de pago (Kanto/Kalos) envían billetes."))
             return 0
         }
-        if (!com.gashi.cobbleranked.integration.buzon.BuzonPuente.disponible()) {
-            source.sendError(Text.literal("[Buzon] El Buzón de CustomCoreSCC no está en este servidor."))
+        // 2.3.20 · a real send needs a Buzón that can store now (present, initialised, buzon.activo); a dry run only counts
+        if (!seco && !com.gashi.cobbleranked.integration.buzon.BuzonPuente.operativo()) {
+            source.sendError(Text.literal("[Buzon] El Buzón de CustomCoreSCC no está activo en este servidor (falta, está apagado o no arrancó)."))
             return 0
         }
         ServiceLocator.modScope.launch {
@@ -1208,6 +1209,11 @@ object AdminCommand {
     private fun executeBuzonPrueba(source: ServerCommandSource, name: String): Int {
         val p = source.server.playerManager.getPlayer(name)
         if (p == null) { source.sendError(Text.literal("[Buzon] $name no está conectado aquí.")); return 0 }
+        // 2.3.20 · checked BEFORE the test row is inserted: a Buzón that cannot store would leave a pending row in /ranked
+        if (!com.gashi.cobbleranked.integration.buzon.BuzonPuente.operativo()) {
+            source.sendError(Text.literal("[Buzon] El Buzón de CustomCoreSCC no está activo en este servidor (falta, está apagado o no arrancó)."))
+            return 0
+        }
         val reward = com.gashi.cobbleranked.core.model.reward.PendingReward(
             id = com.gashi.cobbleranked.feature.reward.BilletePremio.PREFIJO_PRUEBA + p.uuid.toString().take(8) + "_" + System.currentTimeMillis(),
             uuid = p.uuid,

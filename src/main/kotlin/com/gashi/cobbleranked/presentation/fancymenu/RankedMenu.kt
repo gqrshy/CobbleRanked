@@ -686,6 +686,9 @@ object RankedMenu {
 
     // 2.3.0 · [pedidaTemp] = season number to show (null = current, or the last ended one off-season). Every season in
     // the `seasons` table can be browsed (Felix 23-11: players could not see past seasons).
+    /** 2.3.20 · What the leaderboard screen established for the chosen season (header and body read the same one). */
+    private enum class EstadoTop { NO_EXISTE, ERROR, SIN_TEMPORADA, VACIA, FILAS }
+
     private fun top(player: ServerPlayerEntity, f: BattleFormat, pedida: Int, pedidaTemp: Int? = null) {
         if (!ServiceLocator.permissionService.hasPermission(player, Permissions.Player.USE)) return
         val n = navegar(player.uuid)
@@ -698,7 +701,8 @@ object RankedMenu {
             val historia = temporadas.map { it.name }
             // off-season: the last ended one; if that read fails, the highest CLOSED season of the history (another
             // region may already have opened the next one, which stays out of this fallback)
-            val porDefecto = if (fuera) (try { ServiceLocator.seasonRepository.findLastEnded()?.name } catch (_: Exception) { null }
+            var ultimaOk = true
+            val porDefecto = if (fuera) (try { ServiceLocator.seasonRepository.findLastEnded()?.name } catch (_: Exception) { ultimaOk = false; null }
                 ?: temporadas.filter { !it.isActive && BilletePremio.numeroTemporada(it.name) != null }
                     .maxByOrNull { BilletePremio.numeroTemporada(it.name) ?: -1 }?.name)
                 else temporadaActual()
@@ -716,6 +720,15 @@ object RankedMenu {
             val pasada = season != null && (fuera || season != porDefecto) && temporadas.none { it.name == season && it.isActive }
             // an unknown season shows an empty table (selector stays on the default season to get out of it)
             val filas = if (sinHistorial) null else if (noExiste) emptyList() else season?.let { try { ServiceLocator.formatStatsRepository.findTopByFormat(f, it, 16) } catch (_: Exception) { null } }
+            // 2.3.20 · ONE state for the header and the body, from the same reads (Codex cierre 17)
+            val estado = when {
+                noExiste -> EstadoTop.NO_EXISTE
+                sinHistorial -> EstadoTop.ERROR
+                season == null -> if (historialOk && ultimaOk) EstadoTop.SIN_TEMPORADA else EstadoTop.ERROR
+                filas == null -> EstadoTop.ERROR
+                filas.isEmpty() -> EstadoTop.VACIA
+                else -> EstadoTop.FILAS
+            }
             // names of the rows on the page shown (bounded wait; see resolverNombres)
             filas?.takeIf { it.isNotEmpty() }?.let { l ->
                 val pg = pedida.coerceIn(0, paginas(l.size, 8) - 1)
@@ -735,20 +748,30 @@ object RankedMenu {
                 val lista = filas.orEmpty()
                 val yo = lista.indexOfFirst { it.uuid == player.uuid }
                 // the header says what the query of the chosen season established, nothing else
-                fm.set("sc_rk_t_puesto", when {
-                    season == null -> "Sin temporada"
-                    filas == null -> "No disponible"
-                    yo >= 0 -> (yo + 1).toString()
-                    lista.isEmpty() -> "Sin partidas"
-                    else -> "Fuera del top 16"
+                fm.set("sc_rk_t_puesto", when (estado) {
+                    EstadoTop.NO_EXISTE -> "-"
+                    EstadoTop.ERROR -> "No disponible"
+                    EstadoTop.SIN_TEMPORADA -> "Sin temporada"
+                    EstadoTop.VACIA -> "Sin partidas"
+                    EstadoTop.FILAS -> if (yo >= 0) (yo + 1).toString() else "Fuera del top 16"
                 })
                 fm.set("sc_rk_t_hay_nota", noExiste || (pasada && lista.isNotEmpty()))
                 if (noExiste) fm.set("sc_rk_t_nota", Fm.texto("No encontrada", 96)) else
                 if (pasada && lista.isNotEmpty()) fm.set("sc_rk_t_nota", Fm.texto("Resultado final", 96))
                 fm.set("sc_rk_t_vacio", lista.isEmpty())
                 if (lista.isEmpty()) {
-                    fm.set("sc_rk_t_msg", if (noExiste) "Esa temporada no existe" else if (filas == null) "Clasificación no disponible" else if (pasada) "Nadie jugó este formato" else "Aún no hay nadie clasificado")
-                    fm.set("sc_rk_t_msg2", if (noExiste) "Usa las flechas para elegir otra" else if (pasada) "en la ${temporada(season)}" else "Juega combates competitivos para entrar")
+                    fm.set("sc_rk_t_msg", when (estado) {
+                        EstadoTop.NO_EXISTE -> "Esa temporada no existe"
+                        EstadoTop.ERROR -> "Clasificación no disponible"
+                        EstadoTop.SIN_TEMPORADA -> "Aún no hay temporadas"
+                        else -> if (pasada) "Nadie jugó este formato" else "Aún no hay nadie clasificado"
+                    })
+                    fm.set("sc_rk_t_msg2", when (estado) {
+                        EstadoTop.NO_EXISTE -> "Usa las flechas para elegir otra"
+                        EstadoTop.ERROR -> "Vuelve a intentarlo en un rato"
+                        EstadoTop.SIN_TEMPORADA -> "La clasificación empieza con la primera"
+                        else -> if (pasada) "en la ${temporada(season)}" else "Juega combates competitivos para entrar"
+                    })
                 }
                 val np = paginas(lista.size, 8)
                 val pag = pedida.coerceIn(0, np - 1)
@@ -825,7 +848,7 @@ object RankedMenu {
         formatoElegido[player.uuid] = f
         val n = navegar(player.uuid)
         ServiceLocator.modScope.launch(Dispatchers.IO) {
-            PremioRk.precargar() // 2.1.12 · SCCosmetics names/items read here (IO), never on the server thread
+            PremioRk.precargarSuspendido() // 2.3.20 · suspends on the one catalogue load (no IO thread held)
             try {
                 val cfg = ServiceLocator.config.rewards
                 val season = temporadaActual()
@@ -951,7 +974,7 @@ object RankedMenu {
         val tipo = if (tipoPedido in listOf("rango", "temporada", "hitos")) tipoPedido else "rango"
         val n = navegar(player.uuid)
         ServiceLocator.modScope.launch(Dispatchers.IO) {
-            PremioRk.precargar() // 2.1.12 · SCCosmetics names/items read here (IO), never on the server thread
+            PremioRk.precargarSuspendido() // 2.3.20 · suspends on the one catalogue load (no IO thread held)
             try {
                 val cfg = ServiceLocator.config.rewards
                 val todo = mutableListOf<CasillaRk>()
@@ -1143,7 +1166,7 @@ object RankedMenu {
     /** Console dry run (nobody online needed): logs the rank cards of [nombre] as the screen would get them. */
     fun pruebaRangos(uuid: UUID, nombre: String) {
         ServiceLocator.modScope.launch(Dispatchers.IO) {
-            PremioRk.precargar() // 2.1.12 · SCCosmetics names/items read here (IO), never on the server thread
+            PremioRk.precargarSuspendido() // 2.3.20 · suspends on the one catalogue load (no IO thread held)
             val hechas = cobradas(uuid)
             CobbleRankedMod.logger.info("[RankedMenu prueba] $nombre: ya cobrados una vez = ${hechas ?: "no se pudo leer"}")
             for (t in RankTier.entries) {
@@ -1192,7 +1215,7 @@ object RankedMenu {
     private fun buzon(player: ServerPlayerEntity, pedida: Int, despues: ((Fm) -> Unit)? = null) {
         val n = navegar(player.uuid)
         ServiceLocator.modScope.launch(Dispatchers.IO) {
-            PremioRk.precargar() // 2.1.12 · SCCosmetics names/items read here (IO), never on the server thread
+            PremioRk.precargarSuspendido() // 2.3.20 · suspends on the one catalogue load (no IO thread held)
             val lista = try { cargarPendientes(player.uuid, temporadaActual()) } catch (e: Exception) {
                 CobbleRankedMod.logger.error("[RankedMenu] mailbox load failed: ${e.message}", e); null
             }
@@ -1285,7 +1308,7 @@ object RankedMenu {
         vales.computeIfPresent(player.uuid) { _, m -> m - vale } // one use
         if (!reclamando.add(player.uuid)) return
         ServiceLocator.modScope.launch(Dispatchers.IO) {
-            PremioRk.precargar() // 2.1.12 · SCCosmetics names/items read here (IO), never on the server thread
+            PremioRk.precargarSuspendido() // 2.3.20 · suspends on the one catalogue load (no IO thread held)
             var ok = false
             var bloqueada = false
             var titulo = ""
@@ -1321,7 +1344,7 @@ object RankedMenu {
         if (vale == null || valeTodo.remove(player.uuid, vale).not()) return buzon(player, 0)
         if (!reclamando.add(player.uuid)) return
         ServiceLocator.modScope.launch(Dispatchers.IO) {
-            PremioRk.precargar() // 2.1.12 · SCCosmetics names/items read here (IO), never on the server thread
+            PremioRk.precargarSuspendido() // 2.3.20 · suspends on the one catalogue load (no IO thread held)
             var hechos = 0
             var total = 0
             var bloqueadas = 0

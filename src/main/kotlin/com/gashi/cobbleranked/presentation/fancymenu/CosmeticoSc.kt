@@ -60,7 +60,8 @@ internal class CosmeticoSc(
         }
     }
 
-    /** Blocking form of [asegurarSuspendido] (menus' IO blocks, the background refresh). Never on the server thread. */
+    /** Blocking form of [asegurarSuspendido], tests only (2.3.20): the menus suspend on the load and the background
+     *  refresh blocks only its own [HILO] thread, so no Dispatchers.IO thread is ever parked waiting for it. */
     fun asegurar() {
         if (fresca()) return
         kotlinx.coroutines.runBlocking { asegurarSuspendido() }
@@ -70,8 +71,8 @@ internal class CosmeticoSc(
         if (!refrescando.compareAndSet(false, true)) return
         try {
             HILO.execute {
-                // 2.3.18 · the same locked load as asegurar(): never two reads of the catalogue at once
-                try { asegurar() } finally { refrescando.set(false) }
+                // 2.3.20 · the same suspended, locked load as the menus; only this dedicated thread blocks on it
+                try { kotlinx.coroutines.runBlocking { asegurarSuspendido() } } finally { refrescando.set(false) }
             }
         } catch (_: Exception) { refrescando.set(false) }
     }

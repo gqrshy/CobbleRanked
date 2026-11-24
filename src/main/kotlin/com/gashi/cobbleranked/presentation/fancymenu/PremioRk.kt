@@ -95,8 +95,7 @@ internal data class PremioRk(
         /** Test hook: the catalogue to read (null = the live server's config/SCCosmetics). */
         @Volatile internal var catalogo: CosmeticoSc? = null
 
-        /** Blocking: loads the SCCosmetics catalogue snapshot if missing/stale. Call it in the menu's IO blocks, before
-         *  switching to the server thread, so [de] never waits on the disk there. */
+        /** Blocking form, tests only (2.3.20): the menus call [precargarSuspendido] so no IO thread waits on the load. */
         fun precargar() { try { (catalogo ?: CosmeticoSc.vivo).asegurar() } catch (_: Throwable) {} }
 
         /** 2.3.19 · Suspending [precargar]: waits for a load in progress without holding a thread. */
