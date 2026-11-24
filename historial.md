@@ -1,13 +1,14 @@
 # historial · CobbleRanked
 
-## 2026-11-24 20:50 UTC · 2.4.9-2.4.11 telemetría: cierres 7, 8 y 9 de Codex · EN CURSO
+## 2026-11-24 21:40 UTC · 2.4.9-2.4.13 telemetría: cierres 7 a 11 de Codex · EN CURSO
 - **Cierre 7** (H96/H97) → 2.4.9 (d6a8c12): batalla retenida desde su creación (HeldBattles) para cierres en los que Cobblemon ya la quitó; ganador sin perdedor deja de guardarse como victoria.
 - **Cierre 8** (H98-H100 + H17) → 2.4.10 (917d22a): batallas retenidas solo con la captura activa, se sueltan tras leerlas, barrido cada minuto y vaciado al parar; el estado Ended y MATCH_ENDED vuelven a recibir el mismo resultado; plan §7.1 con inventario explícito de escritores (H17).
 - **Verificado:** 178 JUnit (los tests de tiempos fallaron 2 de 4 pasadas completas con el PC cargado y pasan solos y en la pasada siguiente); Pruebas arrancó 2.4.9 (20:25 UTC, writers `pruebasmods 2.4.9`); cambio a 2.4.10 en marcha.
 - Pruebas verificado en 2.4.10 (20:50 UTC, «[Telemetria] lista», writers `pruebasmods 2.4.10`).
 - **Cierre 9** (H101-H106) → 2.4.11 (14ceea4): la rendición propia de Cobblemon se guarda como FORFEIT y la derrota por inactividad como AFK (solo en la telemetría; el juego, ELO y castigo de cola no cambian); historial de staff con tiempos exactos; tres tests reforzados para que prueben su camino real. 182 JUnit verdes. Pruebas pasando a 2.4.11.
-- **Cierre 10** (`xhigh --cierre`) lanzado en `E:/tmp/ranked-wt-fase1/codex-cierre10/`.
-Cierre: queda abierta — esta conversación (cierre 10, armado de Kanto/Kalos, primeras filas tras el reinicio)
+- **Cierre 10** (H3, H107-H114) → 2.4.12 (6e5e2d8): causa real de cada cierre en la telemetría (AFK, DISCONNECT, BATTLE_GONE, ENGINE_STALL, RECOVERY_FAIL, KNOCKOUT); cada arranque del escritor con sus propios contadores; con la captura apagada no se hace ninguna copia ni reflexión extra. 186 JUnit; Pruebas verificado en 2.4.12 (21:22 UTC).
+- **Cierre 11** (H115-H120) → 2.4.13 (d7e4699): al apagar, la telemetría solo cierra la admisión antes de `ServiceLocator.shutdown()` y drena después (antes retrasaba 3 s la cancelación del juego: ELO guardado sin premios); ninguna sentencia SQL tras la parada (escritura, latido, purga); dos tests reforzados. 190 JUnit. Pruebas verificado en 2.4.13 (21:43 UTC, «lista», writers `pruebasmods 2.4.13`); cierre 12 lanzado en `E:/tmp/ranked-wt-fase1/codex-cierre12/`.
+Cierre: queda abierta — esta conversación (cierre 12, armado de Kanto/Kalos, primeras filas tras el reinicio)
 
 ## 2026-11-24 20:00 UTC · Regulación nueva de dobles (Season 5, solo config `season_presets/default.yml`)
 - **Pedido:** dobles con la lista de Felix (1 restringido máx., míticos/movimientos/objetos/habilidades fuera, solo mega y tera); individuales sin tocar.
