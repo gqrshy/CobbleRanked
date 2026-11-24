@@ -1,5 +1,15 @@
 # historial · CobbleRanked
 
+## 2026-11-24 19:30 UTC · 2.4.4-2.4.7 telemetría: cierres 2-5 de Codex · EN CURSO (relevo)
+- **Cierre 2** (21): 9 arreglados en 2.4.4 (48792ab: forceend en el hilo del servidor, empate por KO total, cancelación con batalla = had_battle 1, `started_at` = creación de la batalla + columna `matched_at`, una sola copia del protocolo, captura ligada al arranque del escritor, stop(0), temporadas cerradas por nombre, historial con índices por lado). **Los 12 del analizador de Showdown (H54-H65 y familia H40-H46) aceptados:** `log_stats` es provisional, solo lo lee `juego_pasivo` (peso 0) y la fase 2 lo recalcula desde `match_log` (plan §3.2 actualizado).
+- **Cierre 3** (7) → 2.4.5 (13bcb95): generación fijada antes de capturar, nada fuera del hilo del servidor al apagar, `MatchResult` sin campo nuevo (draw va por el cierre), migración de filas viejas, `historial <j> *`.
+- **Cierre 4** (4) → 2.4.6 (5411753): hora antes que id, relojes parados en la cancelación, `region` 64, migración por lotes. **Cierre 5** (3) → 2.4.7 (4613048): `endMatch(UUID, MatchResult)` con la firma de 2.3.35 (javap) + `closeMatch`, búsquedas de historial canceladas al vencer.
+- **Verificado:** 170 JUnit; Pruebas arranca 2.4.4, 2.4.5, 2.4.6 y 2.4.7 (`[Telemetria] lista`, writers `pruebasmods 2.4.7`, `matched_at`, índices `wtm_ua/_ub` usados por EXPLAIN, `region` varchar(64)). Ledger 0 abiertos tras el cierre 5.
+- **Incidencia:** el reinicio de Pruebas de 19:16 UTC echó a `ClaudeTester` (cliente de otra sesión). Plantilla nueva `E:/tmp/ranked-wt-fase1/swap-guard-template.sh` aborta si hay jugadores.
+- **Cierre 6** (`xhigh --cierre`, 2.4.7) lanzado 19:22 UTC en `E:/tmp/ranked-wt-fase1/codex-cierre6/`.
+- **Pendiente para Felix (no bloqueante):** `cancelMatch` deja viva una batalla ya creada (desde 2.3.35; cambio de juego fuera de la fase 1).
+Cierre: queda abierta — relevo «Ranked: fase 1 telemetría 2.4.7 (cierre 6 Codex, armado)» (encargo `E:/tmp/relevos/2026-11-24-ranked-fase1-f.md`)
+
 ## 2026-11-24 17:35 UTC · 2.4.3 telemetría: arreglos del cierre 1 de Codex · EN CURSO
 - **Codex cierre 1** (xhigh, `E:/tmp/ranked-wt-fase1/codex-cierre1/`): 17 abiertos (H6, H31, H33-H47; bloqueante H33: la purga con `INSERT … SELECT FROM seasons` podía bloquear la rotación y el v1).
 - **Arreglos (8a40778, 2.4.3):** purga en hilo y pool propios, temporadas cerradas leídas con SELECT simple y hora tomada después; copia propia e inmutable del protocolo; la batalla se lee solo tras admitir el cierre (fuera stashFacts); avisos de cola desde el escritor; season_v1 desde la reserva real (EndHandler.bookingOf); contador Showdown: Roar/Ally Switch con efecto, Safeguard/terrenos/boost 0 sin efecto, Eject Button/Emergency Exit forzados, autogolpe de confusión = acción perdida, Damp culpa al [of], Future Sight y Dancer al bando que golpea; grants del bot solo SELECT en fase 1.
