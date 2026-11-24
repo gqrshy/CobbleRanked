@@ -973,6 +973,12 @@ class SeasonManager(
     /** Get configured timezone display string */
     fun getTimezone(): String = config.timezone
 
+    /** 2.4.0 · Scheduled end (epoch ms) of the season named [name], with the schedule's own date, time and zone. */
+    fun scheduledEndMillis(name: String?): Long? = runCatching {
+        if (name == null) return null
+        config.schedule.firstOrNull { it.name == name }?.getEndDateTime(config.getZoneId())?.toInstant()?.toEpochMilli()
+    }.getOrNull()
+
     fun getRemainingDays(): Int {
         val scheduled = currentScheduledSeason ?: return 0
         val now = config.now()

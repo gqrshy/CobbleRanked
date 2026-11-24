@@ -1,5 +1,6 @@
 package com.gashi.cobbleranked.feature.battle.handler
 
+import kotlin.math.roundToInt
 import com.cobblemon.mod.common.pokemon.Pokemon
 import com.gashi.cobbleranked.CobbleRankedMod
 import com.gashi.cobbleranked.ServiceLocator
@@ -222,11 +223,15 @@ class EndHandler(
             )
 
             // 2.4.0 · telemetry (best effort): the ELO both writes above actually stored.
+            // The value updateStats saved is newRating rounded (withWin/withLoss/withFlee), floor included;
+            // the delta is measured against the stored value before the match, not the displayed change.
             try {
+                val wAfter = adjustedWinnerChange.newRating.rating.roundToInt()
+                val lAfter = loserChange.newRating.rating.roundToInt()
                 com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.noteElo(
                     match.id.toString(),
-                    winnerUuid.toString(), winnerStats.elo + winnerEloChange, winnerEloChange,
-                    loserUuid.toString(), loserStats.elo + loserEloChange, loserEloChange
+                    winnerUuid.toString(), wAfter, wAfter - winnerStats.elo,
+                    loserUuid.toString(), lAfter, lAfter - loserStats.elo
                 )
             } catch (_: Throwable) {}
 

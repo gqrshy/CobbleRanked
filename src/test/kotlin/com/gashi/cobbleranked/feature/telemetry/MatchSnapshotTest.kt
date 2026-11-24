@@ -71,7 +71,7 @@ class MatchSnapshotTest {
     fun closeWithoutBattleBlanksCombatFields() {
         val s = snap(EndReason.DISCONNECT, battleId = null)!!
         assertFalse(s.hadBattle)
-        assertNull(s.battleId); assertNull(s.turns); assertNull(s.battleLogRef)
+        assertNull(s.battleId); assertNull(s.turns); assertNull(s.battleLog)
         assertNull(s.a.alive); assertNull(s.b.hpPct); assertNull(s.b.team)
         assertEquals(1, s.b.rank, "rank still comes from the cache")
     }

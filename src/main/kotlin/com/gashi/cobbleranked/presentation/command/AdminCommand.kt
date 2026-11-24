@@ -469,6 +469,13 @@ object AdminCommand {
                     .then(argument("player", StringArgumentType.word())
                         .suggests(playerSuggestions)
                         .executes { ctx -> executeHistorial(ctx.source, StringArgumentType.getString(ctx, "player"), null, 10) }
+                        .then(literal("*")
+                            .then(argument("n", IntegerArgumentType.integer(1, 50))
+                                .executes { ctx ->
+                                    executeHistorial(ctx.source, StringArgumentType.getString(ctx, "player"), null, IntegerArgumentType.getInteger(ctx, "n"))
+                                }
+                            )
+                        )
                         .then(argument("rival", StringArgumentType.word())
                             .suggests(playerSuggestions)
                             .executes { ctx ->
@@ -1226,61 +1233,83 @@ object AdminCommand {
 
     /**
      * 2.4.0 · Last matches of a player from the telemetry table (wt_<scope>_match): relative date, format,
-     * result, ELO ±, turns, duration, reason, remaining HP and the bot score. Everything (name lookup, which
-     * may ask Mojang, and the query) runs off the server thread; only the replies go back to it.
+     * result, ELO ±, turns, duration, reason, remaining HP and the bot score.
+     * Server thread: online players and uuid inputs are resolved here, from the live player list.
+     * IO: names still missing go to the user cache (bounded: 2 lookups per command), and the query runs on
+     * the telemetry history reader (its own pool of size 1, one query at a time per server; never the game
+     * pool). Rows are formatted back on the server thread, where names are looked up again.
      */
     private fun executeHistorial(source: ServerCommandSource, playerIn: String, rivalIn: String?, n: Int): Int {
         val server = source.server
-        fun resolve(input: String): Pair<UUID, String>? {
+        fun online(input: String): Pair<UUID, String>? {
             server.playerManager.getPlayer(input)?.let { return it.uuid to it.name.string }
             runCatching { UUID.fromString(input) }.getOrNull()?.let { u ->
-                return u to (server.userCache?.getByUuid(u)?.orElse(null)?.name ?: input)
+                return u to (server.playerManager.getPlayer(u)?.name?.string ?: input.take(8))
             }
-            return server.userCache?.findByName(input)?.orElse(null)?.let { it.id to it.name }
+            return null
         }
-        fun nameOf(u: String): String = runCatching { UUID.fromString(u) }.getOrNull()?.let { id ->
-            server.playerManager.getPlayer(id)?.name?.string ?: server.userCache?.getByUuid(id)?.orElse(null)?.name
-        } ?: u.take(8)
+        val playerNow = online(playerIn)
+        val rivalNow = rivalIn?.let { online(it) }
         ServiceLocator.modScope.launch(Dispatchers.IO) {
             val lines = mutableListOf<String>()
+            var rows: List<com.gashi.cobbleranked.feature.telemetry.TelemetryStore.HistRow>? = null
+            var me: UUID? = null
             try {
-                val player = try { resolve(playerIn) } catch (_: Exception) { null }
-                val rival = rivalIn?.takeIf { it != "*" }?.let { r -> try { resolve(r) } catch (_: Exception) { null } ?: run {
-                    lines += "§c[Historial] Rival no encontrado: $r"; null
-                } }
-                val scope = com.gashi.cobbleranked.feature.battle.WinTradeGuard.logScope()
-                val db = ServiceLocator.database as? com.gashi.cobbleranked.infrastructure.database.sql.SqlDatabase
+                fun cached(input: String): Pair<UUID, String>? =
+                    runCatching { server.userCache?.findByName(input)?.orElse(null)?.let { it.id to it.name } }.getOrNull()
+                val player = playerNow ?: cached(playerIn)
+                val rival = rivalIn?.let { rivalNow ?: cached(it) }
                 when {
                     player == null -> lines += "§c[Historial] Jugador no encontrado: $playerIn"
-                    rivalIn != null && rivalIn != "*" && rival == null -> {}
-                    scope == null || db == null -> lines += "§c[Historial] Sin base de datos SQL o ámbito no válido."
+                    rivalIn != null && rival == null -> lines += "§c[Historial] Rival no encontrado: $rivalIn"
+                    rival != null && rival.first == player.first -> lines += "§c[Historial] El rival no puede ser el mismo jugador."
                     else -> {
-                        val rows = db.withConnection { c ->
-                            com.gashi.cobbleranked.feature.telemetry.TelemetryStore.history(c, scope, player.first.toString(), rival?.first?.toString(), n)
-                        }
-                        lines += "§6[Historial] ${player.second}${rival?.let { " contra ${it.second}" } ?: ""} — ${rows.size} partida(s) ($scope):"
-                        if (rows.isEmpty()) lines += "§7  (sin partidas registradas desde la 2.4.0)"
-                        val now = System.currentTimeMillis()
-                        val me = player.first.toString()
-                        rows.forEach { r ->
-                            val other = if (r.uuidA == me) r.uuidB else r.uuidA
-                            val myHp = if (r.uuidA == me) r.aHp else r.bHp
-                            val oHp = if (r.uuidA == me) r.bHp else r.aHp
-                            val delta = if (r.uuidA == me) r.aDelta else r.bDelta
-                            val res = when (r.winner) { null -> "§7empató con"; me -> "§aganó a"; else -> "§cperdió con" }
-                            val ago = com.gashi.cobbleranked.feature.battle.WinTradeMessages.duration(now - r.endedAt)
-                            val dur = r.startedAt?.let { com.gashi.cobbleranked.feature.battle.WinTradeMessages.duration(r.endedAt - it) } ?: "?"
-                            val elo = delta?.let { (if (it >= 0) "+" else "") + it } ?: if (r.type == "RANKED") "sin dato" else "—"
-                            val v1 = if (r.voidedV1 == true) " §c[anulada v1]" else ""
-                            lines += "  §7hace $ago §f${r.format ?: "?"} $res §e${nameOf(other)} §7ELO $elo · ${r.turns ?: "?"} turnos · $dur · " +
-                                "${r.endReason} · vida ${myHp ?: "?"}%/${oHp ?: "?"}% · bot ${r.score ?: "—"}$v1"
+                        me = player.first
+                        when (val r = com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.readHistory { c, scope ->
+                            scope to com.gashi.cobbleranked.feature.telemetry.TelemetryStore.history(c, scope, player.first.toString(), rival?.first?.toString(), n)
+                        }) {
+                            is com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.Read.Ok -> {
+                                rows = r.value.second
+                                lines += "§6[Historial] ${player.second}${rival?.let { " contra ${it.second}" } ?: ""} — ${r.value.second.size} partida(s) (${r.value.first}):"
+                                if (r.value.second.isEmpty()) lines += "§7  (sin partidas registradas desde la 2.4.0)"
+                            }
+                            com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.Read.Busy ->
+                                lines += "§e[Historial] Hay otra consulta de historial en curso en este servidor. Prueba en unos segundos."
+                            com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.Read.NotReady ->
+                                lines += "§e[Historial] Las tablas de telemetría aún no están listas (arrancando, sin conexión o parada). Prueba en un minuto."
                         }
                     }
                 }
             } catch (e: Exception) {
                 lines += "§c[Historial] Error leyendo la base de datos: ${e.message}"
             }
-            server.execute { lines.forEach { l -> source.sendFeedback({ Text.literal(l) }, false) } }
+            server.execute {
+                fun nameOf(u: String): String = runCatching { UUID.fromString(u) }.getOrNull()?.let { id ->
+                    server.playerManager.getPlayer(id)?.name?.string ?: server.userCache?.getByUuid(id)?.orElse(null)?.name
+                } ?: u.take(8)
+                val out = ArrayList(lines)
+                val mine = me?.toString()
+                val now = System.currentTimeMillis()
+                rows?.forEach { r ->
+                    val other = if (r.uuidA == mine) r.uuidB else r.uuidA
+                    val myHp = if (r.uuidA == mine) r.aHp else r.bHp
+                    val oHp = if (r.uuidA == mine) r.bHp else r.aHp
+                    val delta = if (r.uuidA == mine) r.aDelta else r.bDelta
+                    val res = when {
+                        r.winner == mine -> "§aganó a"
+                        r.winner != null -> "§cperdió con"
+                        r.endReason == "DRAW" -> "§7empató con"
+                        else -> "§8sin resultado con"
+                    }
+                    val ago = com.gashi.cobbleranked.feature.battle.WinTradeMessages.duration(now - r.endedAt)
+                    val dur = r.startedAt?.let { com.gashi.cobbleranked.feature.battle.WinTradeMessages.duration(r.endedAt - it) } ?: "?"
+                    val elo = delta?.let { (if (it >= 0) "+" else "") + it } ?: if (r.type == "RANKED" && r.winner != null) "sin dato" else "—"
+                    val v1 = if (r.voidedV1 == true) " §c[anulada v1]" else ""
+                    out += "  §7hace $ago §f${r.format ?: "?"} $res §e${nameOf(other)} §7ELO $elo · ${r.turns ?: "?"} turnos · $dur · " +
+                        "${r.endReason} · vida ${myHp ?: "?"}%/${oHp ?: "?"}% · bot ${r.score ?: "—"}$v1"
+                }
+                out.forEach { l -> source.sendFeedback({ Text.literal(l) }, false) }
+            }
         }
         return Command.SINGLE_SUCCESS
     }

@@ -39,7 +39,10 @@ data class AntiWinTradeConfig(
 
 @Serializable
 data class TelemetryConfig(
+    /** false = no match rows; the schema and the writers heartbeat still run. */
     val enabled: Boolean = true,
+    /** Name of this server in rows and in writers. Empty = the enabled queue mode's id (global, then cross-server). */
+    val serverId: String = "",
     /** Also store the gzip of the Showdown protocol (wt_<scope>_match_log). */
     val storeLog: Boolean = true,
     /** Protocol logs are kept for the running season plus this many days after it closes. */

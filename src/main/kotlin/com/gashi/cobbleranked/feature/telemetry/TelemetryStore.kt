@@ -84,6 +84,57 @@ object TelemetryStore {
         }
     }
 
+    /** Only the writers table (the heartbeat must work even while the rest of the schema is failing). */
+    fun createWritersTable(conn: Connection, scope: String, mysql: Boolean) {
+        conn.createStatement().use { st ->
+            st.queryTimeout = 10
+            st.execute(
+                "CREATE TABLE IF NOT EXISTS ${writersT(scope)} (server_id VARCHAR(64) NOT NULL PRIMARY KEY, " +
+                    "scope VARCHAR(16) NOT NULL, version VARCHAR(32) NOT NULL, heartbeat_at BIGINT NOT NULL)"
+            )
+        }
+    }
+
+    /**
+     * Retention by season END (plan §3.1). Each season's end is its last match row in this scope
+     * (MAX(created_at) per season_started). For every season other than [current] that ended before
+     * [endedBefore], its protocol logs are deleted in batches of [batch] (ids selected first, then deleted
+     * by id: works on MariaDB and SQLite), at most [maxBatches] statements per call. Rows with no season
+     * name go once they are older than [endedBefore]. Returns the rows deleted.
+     */
+    fun purgeEndedSeasons(conn: Connection, scope: String, current: String?, endedBefore: Long, batch: Int = 500, maxBatches: Int = 40): Int {
+        val ended = ArrayList<String>()
+        conn.prepareStatement("SELECT season_started, MAX(created_at) FROM ${matchT(scope)} WHERE season_started IS NOT NULL GROUP BY season_started").use { st ->
+            st.queryTimeout = 30
+            st.executeQuery().use { rs -> while (rs.next()) { val n = rs.getString(1); if (n != current && rs.getLong(2) < endedBefore) ended += n } }
+        }
+        var total = 0
+        var left = maxBatches
+        fun drain(select: String, bind: (java.sql.PreparedStatement) -> Unit) {
+            while (left > 0) {
+                left--
+                val ids = conn.prepareStatement(select).use { st ->
+                    st.queryTimeout = 30
+                    bind(st)
+                    st.executeQuery().use { rs -> val l = ArrayList<String>(); while (rs.next()) l += rs.getString(1); l }
+                }
+                if (ids.isEmpty()) return
+                conn.prepareStatement("DELETE FROM ${logT(scope)} WHERE match_id IN (${ids.joinToString(",") { "?" }})").use { st ->
+                    st.queryTimeout = 30
+                    ids.forEachIndexed { i, id -> st.setString(i + 1, id) }
+                    total += st.executeUpdate()
+                }
+                if (ids.size < batch) return
+            }
+        }
+        for (season in ended) {
+            drain("SELECT l.match_id FROM ${logT(scope)} l JOIN ${matchT(scope)} m ON m.match_id = l.match_id WHERE m.season_started = ? LIMIT $batch") { it.setString(1, season) }
+        }
+        drain("SELECT l.match_id FROM ${logT(scope)} l LEFT JOIN ${matchT(scope)} m ON m.match_id = l.match_id " +
+            "WHERE (m.match_id IS NULL OR m.season_started IS NULL) AND l.created_at < ? LIMIT $batch") { it.setLong(1, endedBefore) }
+        return total
+    }
+
     private fun index(st: java.sql.Statement, sql: String) {
         try { st.execute(sql) } catch (e: java.sql.SQLException) {
             val m = e.message ?: ""
@@ -205,24 +256,28 @@ object TelemetryStore {
 
     data class HistRow(
         val matchId: String, val endedAt: Long, val startedAt: Long?, val format: String?, val type: String?,
-        val endReason: String, val turns: Int?, val uuidA: String, val uuidB: String, val winner: String?,
+        val endReason: String, val turns: Int?, val hadBattle: Boolean, val uuidA: String, val uuidB: String, val winner: String?,
         val aHp: Int?, val bHp: Int?, val aDelta: Int?, val bDelta: Int?, val voidedV1: Boolean?, val score: Int?
     )
 
     /** Last [n] matches of [uuid] (optionally only against [rival]), newest first, with the latest bot score. */
     fun history(conn: Connection, scope: String, uuid: String, rival: String?, n: Int): List<HistRow> {
         val m = matchT(scope)
-        val sql = "SELECT m.match_id, m.ended_at, m.started_at, m.format, m.type, m.end_reason, m.turns, m.uuid_a, m.uuid_b, " +
+        require(rival == null || rival != uuid) { "rival = player" }
+        val sql = "SELECT m.match_id, m.ended_at, m.started_at, m.format, m.type, m.end_reason, m.turns, m.had_battle, m.uuid_a, m.uuid_b, " +
             "m.winner_uuid, m.a_hp_pct, m.b_hp_pct, m.a_delta, m.b_delta, m.voided_v1, " +
             "(SELECT s.score FROM ${scoreT(scope)} s WHERE s.match_id = m.match_id ORDER BY s.rules_version DESC LIMIT 1) AS score " +
-            "FROM $m m WHERE (m.uuid_a = ? OR m.uuid_b = ?)" +
-            (if (rival != null) " AND (m.uuid_a = ? OR m.uuid_b = ?)" else "") +
+            "FROM $m m WHERE " +
+            (if (rival != null) "m.uuid_a = ? AND m.uuid_b = ?" else "(m.uuid_a = ? OR m.uuid_b = ?)") +
             " ORDER BY m.ended_at DESC LIMIT ?"
         return conn.prepareStatement(sql).use { st ->
             st.queryTimeout = STATEMENT_TIMEOUT_S
             var i = 1
-            st.setString(i++, uuid); st.setString(i++, uuid)
-            if (rival != null) { st.setString(i++, rival); st.setString(i++, rival) }
+            if (rival != null) {
+                // The pair is stored ordered by uuid string (uuid_a < uuid_b), as in MatchSnapshot.build.
+                val (x, y) = listOf(uuid, rival).sorted()
+                st.setString(i++, x); st.setString(i++, y)
+            } else { st.setString(i++, uuid); st.setString(i++, uuid) }
             st.setInt(i, n.coerceIn(1, 50))
             st.executeQuery().use { rs ->
                 fun int(c: String): Int? = rs.getInt(c).let { if (rs.wasNull()) null else it }
@@ -230,7 +285,7 @@ object TelemetryStore {
                 val out = ArrayList<HistRow>()
                 while (rs.next()) out += HistRow(
                     rs.getString("match_id"), rs.getLong("ended_at"), long("started_at"), rs.getString("format"),
-                    rs.getString("type"), rs.getString("end_reason"), int("turns"), rs.getString("uuid_a"),
+                    rs.getString("type"), rs.getString("end_reason"), int("turns"), int("had_battle") == 1, rs.getString("uuid_a"),
                     rs.getString("uuid_b"), rs.getString("winner_uuid"), int("a_hp_pct"), int("b_hp_pct"),
                     int("a_delta"), int("b_delta"), int("voided_v1")?.let { it != 0 }, int("score")
                 )

@@ -10,7 +10,11 @@ package com.gashi.cobbleranked.feature.telemetry
  * stat change or another effect; a spread move that hits one foe and is immune on the other is ONE action
  * WITH effect. `|cant|` is a lost action. Switches: before turn 1 = leads (ignored); replacing a fainted
  * Pokémon or `|drag|` = forced; a switch inside its own side's move action = pivot (U-turn…); anything else
- * = voluntary. `dmgPct` = sum of the % of HP the side's direct move damage took from each foe Pokémon,
+ * = voluntary (a voluntary switch is also an action of its side). Faint replacements are tracked per
+ * POSITION (p1a, p1b…), so in doubles a partner's U-turn before the hole is filled stays a pivot.
+ * Action boundaries follow the protocol: the empty `|` line opens the residual phase (poison, weather,
+ * Leech Seed… before `|upkeep|`), so residual effects never land on the last move; `-activate|X|confusion`
+ * opens X's next attempt. `dmgPct` = sum of the % of HP the side's direct move damage took from each foe Pokémon,
  * divided by the foe team size (0-100). Residual damage (`[from]` poison, weather, items) never counts.
  *
  * `|split|pN` is followed by the secret line (exact HP) and the public one (%): only the public one is read,
@@ -83,7 +87,7 @@ object ShowdownLogStats {
         val names = HashMap<String, String>()               // p1 -> uuid
         val teamSize = HashMap<String, Int>()
         val hp = HashMap<String, Double>()                  // pokemon key -> % hp
-        val pendingReplace = HashMap<String, Int>()
+        val pendingReplace = HashMap<String, Int>()         // position (p1a) -> fainted, not yet replaced
         var turn = 0
         var sawEnd = false
         var winner: String? = null
@@ -109,6 +113,7 @@ object ShowdownLogStats {
                     "split" -> { skipNext = true }
                     "player" -> if (parts.size > 3 && parts[3].isNotBlank()) names[parts[2]] = parts[3]
                     "teamsize" -> if (parts.size > 3) parts[3].toIntOrNull()?.let { teamSize[parts[2]] = it }
+                    "" -> close()                                       // residual phase / new block
                     "turn" -> { close(); turn = parts.getOrNull(2)?.toIntOrNull() ?: turn }
                     "win" -> { close(); sawEnd = true; winner = parts.getOrNull(2) }
                     "tie" -> { close(); sawEnd = true }
@@ -133,11 +138,12 @@ object ShowdownLogStats {
                         parts.getOrNull(4)?.let { hp[pokeKey(who)] = condPct(it) ?: 100.0 }
                         if (turn == 0) continue                      // leads
                         val c = current
+                        val pos = slotOf(who)
                         when {
                             tag == "drag" -> side(s).forcedSwitches++
-                            (pendingReplace[s] ?: 0) > 0 -> { side(s).forcedSwitches++; pendingReplace[s] = pendingReplace[s]!! - 1 }
-                            c != null && c.side == s && c.slot == slotOf(who) -> { side(s).pivots++; c.effect = true }
-                            else -> { close(); side(s).voluntarySwitches++ }
+                            (pendingReplace[pos] ?: 0) > 0 -> { side(s).forcedSwitches++; pendingReplace.remove(pos) }
+                            c != null && c.side == s && c.slot == pos -> { side(s).pivots++; c.effect = true }
+                            else -> { close(); side(s).actions++; side(s).voluntarySwitches++ }
                         }
                     }
                     else -> {
@@ -154,7 +160,8 @@ object ShowdownLogStats {
                                 side(c.side).dmgDealtRaw += ((before ?: 100.0) - pct).coerceAtLeast(0.0)
                             }
                         }
-                        if (tag == "faint" && tSide != null) pendingReplace[tSide] = (pendingReplace[tSide] ?: 0) + 1
+                        if (tag == "faint" && tSide != null) pendingReplace[slotOf(target)] = 1
+                        if (tag == "-activate" && parts.getOrNull(3) == "confusion") { close(); continue }
                         val c = current
                         val blocked = tag == "-activate" && parts.getOrNull(3)?.let { p -> PROTECTS.any { p.endsWith(it) } } == true
                         if (c != null && tag in EFFECT_TAGS && !blocked && !(hasFrom && tSide == c.side && tag == "-damage")) {

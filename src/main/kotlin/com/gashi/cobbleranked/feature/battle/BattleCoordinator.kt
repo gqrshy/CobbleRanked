@@ -592,6 +592,12 @@ class BattleCoordinator(
             CobbleRankedMod.logger.debug("cancelMatch: match ${match.id} is already ending, skipping")
             return
         }
+        // 2.4.0 · telemetry: a close without battle (had_battle = 0, end_reason CANCEL). O(1), never throws.
+        try {
+            com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.submit(
+                com.gashi.cobbleranked.feature.telemetry.MatchCapture.captureCancel(match)
+            )
+        } catch (_: Throwable) {}
 
         try {
             val cancelMessage = LangService.getText("match_cancelled_message", "{reason}" to reason)

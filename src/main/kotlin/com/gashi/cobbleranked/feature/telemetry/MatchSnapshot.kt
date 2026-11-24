@@ -25,8 +25,12 @@ data class MatchSnapshot(
     val b: Participant,
     val winnerUuid: String?,
     val top10Elo: Int?,
-    /** Live reference to Cobblemon's battle log; copied later, on the server thread, once the battle is over. */
-    val battleLogRef: List<String>?
+    /** Immutable copy of Cobblemon's battle log taken on the server thread (null = unknown / not captured). */
+    val battleLog: List<String>?,
+    /** The copy kept only the newest MatchTelemetry.MAX_LOG_ENTRIES entries. */
+    val logCut: Boolean = false,
+    /** A battle existed but its facts (turns, actors, log) could not be read on the server thread yet. */
+    val needsFacts: Boolean = false
 ) {
     data class Participant(
         val uuid: String,
@@ -77,7 +81,9 @@ data class MatchSnapshot(
             rank: (UUID) -> Int?,
             elo: (UUID) -> Int?,
             top10Elo: () -> Int?,
-            battleLog: () -> List<String>?
+            battleLog: () -> List<String>?,
+            logCut: Boolean = false,
+            needsFacts: Boolean = false
         ): MatchSnapshot? {
             if (players.size != 2 || players[0] == players[1]) return null
             val (ua, ub) = players.sortedBy { it.toString() }
@@ -113,8 +119,23 @@ data class MatchSnapshot(
                 b = part(ub),
                 winnerUuid = win?.toString(),
                 top10Elo = field(top10Elo),
-                battleLogRef = if (hadBattle) field(battleLog) else null
+                battleLog = if (hadBattle) field(battleLog) else null,
+                logCut = hadBattle && logCut,
+                needsFacts = hadBattle && needsFacts
             )
+        }
+
+        /** Fill the combat fields of a snapshot taken without them (see MatchCapture.completeOnServerThread). */
+        fun withFacts(s: MatchSnapshot, turns: Int?, actor: (UUID) -> ActorView?, log: List<String>?, logCut: Boolean): MatchSnapshot {
+            if (!s.hadBattle) return s.copy(needsFacts = false)
+            fun fill(p: Participant): Participant {
+                val v = runCatching { UUID.fromString(p.uuid) }.getOrNull()?.let { u -> field { actor(u) } } ?: return p
+                return p.copy(
+                    alive = v.alive, teamSize = v.teamSize, hpPct = v.hpPct?.coerceIn(0, 100),
+                    team = v.team?.let { t -> runCatching { teamJson(t) }.getOrNull() }
+                )
+            }
+            return s.copy(turns = turns, a = fill(s.a), b = fill(s.b), battleLog = log, logCut = logCut, needsFacts = false)
         }
 
         /** ["garchomp","entei"] with names reduced to [a-z0-9-], max 6 entries / 24 chars each. */

@@ -23,7 +23,8 @@ class ShowdownLogStatsTest {
         assertEquals(B, r.winnerName)
         val a = r.sides.getValue(A); val b = r.sides.getValue(B)
         // Checked by hand against the raw log (independent awk count, 2026-11-24).
-        assertEquals(15, a.actions); assertEquals(8, a.voluntarySwitches); assertEquals(3, a.cant)
+        // 2.4.1: a voluntary switch is an action too (15 moves/cant + 8 switches).
+        assertEquals(23, a.actions); assertEquals(8, a.voluntarySwitches); assertEquals(3, a.cant)
         assertEquals(31, b.actions); assertEquals(0, b.voluntarySwitches)
         // B: 4 moves into an immune Pokémon (Thunder Fang into Ground x3, Smog into Steel) + 1 miss; A: 1 miss.
         assertEquals(5, b.noEffect); assertEquals(1, a.noEffect)
