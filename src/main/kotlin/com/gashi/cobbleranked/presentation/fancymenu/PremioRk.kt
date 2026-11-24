@@ -99,6 +99,9 @@ internal data class PremioRk(
          *  switching to the server thread, so [de] never waits on the disk there. */
         fun precargar() { try { (catalogo ?: CosmeticoSc.vivo).asegurar() } catch (_: Throwable) {} }
 
+        /** 2.3.19 · Suspending [precargar]: waits for a load in progress without holding a thread. */
+        suspend fun precargarSuspendido() { try { (catalogo ?: CosmeticoSc.vivo).asegurarSuspendido() } catch (_: Throwable) {} }
+
         private fun cosmetico(id: String): PremioRk {
             val info = try { (catalogo ?: CosmeticoSc.vivo).info(id) } catch (_: Throwable) { null }
             if (info == null) return PremioRk("minecraft:leather_helmet", "", "Cosmético " + id.replace('_', ' '), 1, cosmetico = true)

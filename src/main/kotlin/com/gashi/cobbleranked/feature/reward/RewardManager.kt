@@ -281,6 +281,13 @@ class RewardManager(
     }
 
     suspend fun claimMilestone(player: ServerPlayerEntity, format: BattleFormat, milestoneId: String, avisar: Boolean = true, alEntregar: ((Boolean) -> Unit)? = null): Boolean {
+        // 2.3.19 · claimed_milestones is shared with Pruebas too: a milestone is paid (and marked) only on a production
+        // payout server, never in another economy (same rule as the pending_rewards rows).
+        if (!com.gashi.cobbleranked.feature.battle.WinTradeGuard.esServidorDePago()) {
+            CobbleRankedMod.logger.info("[Rewards] milestone $milestoneId claim by ${player.name.string} refused: not a payout server")
+            if (avisar) ServiceLocator.server?.execute { if (!player.isRemoved) player.sendMessage(net.minecraft.text.Text.literal("§cLos premios de ranked se cobran en Kanto o Kalos.")) }
+            return false
+        }
         val milestone = ServiceLocator.config.rewards.getMilestonesForFormat(format)
             .find { it.id == milestoneId }
         if (milestone == null) {

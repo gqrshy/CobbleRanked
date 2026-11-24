@@ -694,10 +694,13 @@ object RankedMenu {
             val fuera = sm == null || sm.isOffSeason()
             // number → exact season name as stored (stats are keyed by the name)
             var historialOk = true
-            val historia = try { ServiceLocator.seasonRepository.findHistory(100).map { it.name } } catch (_: Exception) { historialOk = false; emptyList() }
-            // off-season: the last ended one; if that read fails, the highest season of the history (none is active)
+            val temporadas = try { ServiceLocator.seasonRepository.findHistory(100) } catch (_: Exception) { historialOk = false; emptyList() }
+            val historia = temporadas.map { it.name }
+            // off-season: the last ended one; if that read fails, the highest CLOSED season of the history (another
+            // region may already have opened the next one, which stays out of this fallback)
             val porDefecto = if (fuera) (try { ServiceLocator.seasonRepository.findLastEnded()?.name } catch (_: Exception) { null }
-                ?: historia.maxByOrNull { BilletePremio.numeroTemporada(it) ?: -1 }?.takeIf { BilletePremio.numeroTemporada(it) != null })
+                ?: temporadas.filter { !it.isActive && BilletePremio.numeroTemporada(it.name) != null }
+                    .maxByOrNull { BilletePremio.numeroTemporada(it.name) ?: -1 }?.name)
                 else temporadaActual()
             val nombres = historia
                 .plus(listOfNotNull(porDefecto))
@@ -709,7 +712,8 @@ object RankedMenu {
             val sinHistorial = !historialOk && pedidaValida != null && nombres[pedidaValida] == null
             val season = pedidaValida?.let { nombres[it] } ?: porDefecto
             val num = BilletePremio.numeroTemporada(season)
-            val pasada = fuera || (season != null && season != porDefecto)
+            // «Resultado final» only for a season that is not the active one (by the seasons table when it was read)
+            val pasada = season != null && (fuera || season != porDefecto) && temporadas.none { it.name == season && it.isActive }
             // an unknown season shows an empty table (selector stays on the default season to get out of it)
             val filas = if (sinHistorial) null else if (noExiste) emptyList() else season?.let { try { ServiceLocator.formatStatsRepository.findTopByFormat(f, it, 16) } catch (_: Exception) { null } }
             // names of the rows on the page shown (bounded wait; see resolverNombres)
@@ -730,7 +734,14 @@ object RankedMenu {
                 fm.set("sc_rk_t_tsig", (if (i >= 0 && i < nums.size - 1) nums[i + 1] else num ?: 0).toString())
                 val lista = filas.orEmpty()
                 val yo = lista.indexOfFirst { it.uuid == player.uuid }
-                fm.set("sc_rk_t_puesto", if (yo >= 0) (yo + 1).toString() else if (fuera && lista.isEmpty()) "Sin temporada" else "Fuera del top 16")
+                // the header says what the query of the chosen season established, nothing else
+                fm.set("sc_rk_t_puesto", when {
+                    season == null -> "Sin temporada"
+                    filas == null -> "No disponible"
+                    yo >= 0 -> (yo + 1).toString()
+                    lista.isEmpty() -> "Sin partidas"
+                    else -> "Fuera del top 16"
+                })
                 fm.set("sc_rk_t_hay_nota", noExiste || (pasada && lista.isNotEmpty()))
                 if (noExiste) fm.set("sc_rk_t_nota", Fm.texto("No encontrada", 96)) else
                 if (pasada && lista.isNotEmpty()) fm.set("sc_rk_t_nota", Fm.texto("Resultado final", 96))
@@ -1263,9 +1274,9 @@ object RankedMenu {
     private const val SOLO_EN_PAGO = "Los premios de ranked se cobran en Kanto o Kalos."
 
     /** A real prize row on a server that may not pay it (Pruebas): still pending, only refused here. */
-    private fun bloqueadaAqui(p: Pendiente) = p is Pendiente.Fila &&
-        !p.reward.id.startsWith(com.gashi.cobbleranked.feature.reward.BilletePremio.PREFIJO_PRUEBA) &&
-        !com.gashi.cobbleranked.feature.battle.WinTradeGuard.esServidorDePago()
+    // 2.3.19: milestones too (claimed_milestones is shared with production)
+    private fun bloqueadaAqui(p: Pendiente) = !com.gashi.cobbleranked.feature.battle.WinTradeGuard.esServidorDePago() &&
+        (p is Pendiente.Hito || (p is Pendiente.Fila && !p.reward.id.startsWith(com.gashi.cobbleranked.feature.reward.BilletePremio.PREFIJO_PRUEBA)))
 
     /** One reward: the voucher names it, the server re-reads the player's own pending list and claims atomically. */
     private fun reclamar(player: ServerPlayerEntity, vale: String?) {

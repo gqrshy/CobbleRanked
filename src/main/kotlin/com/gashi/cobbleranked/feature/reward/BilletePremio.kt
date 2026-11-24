@@ -321,7 +321,7 @@ object BilletePremio {
                 terminar(id, uuid); return@launch
             }
             // cosmetic names for the ticket text (IO, here; one shared load), only when the prize has a cosmetic
-            if (tieneCosmetico(ahora.commands)) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.gashi.cobbleranked.presentation.fancymenu.PremioRk.precargar() }
+            if (tieneCosmetico(ahora.commands)) com.gashi.cobbleranked.presentation.fancymenu.PremioRk.precargarSuspendido()
             cola.add(ahora)
         }
     }

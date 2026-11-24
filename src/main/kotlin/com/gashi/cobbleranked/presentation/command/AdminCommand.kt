@@ -1189,7 +1189,7 @@ object AdminCommand {
                 fb("§e[Buzon] SECO · $season: ${rows.size} premios sin cobrar (${rows.groupingBy { it.rewardType }.eachCount()}) · " +
                     "servidor de pago: ${if (com.gashi.cobbleranked.feature.battle.WinTradeGuard.esServidorDePago()) "sí" else "no"}")
                 if (rows.any { com.gashi.cobbleranked.feature.reward.BilletePremio.tieneCosmetico(it.commands) })
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.gashi.cobbleranked.presentation.fancymenu.PremioRk.precargar() } // cosmetic names (blocking IO)
+                    com.gashi.cobbleranked.presentation.fancymenu.PremioRk.precargarSuspendido() // cosmetic names (one shared load, suspended)
                 rows.take(40).forEach { r -> fb("§7 ${r.uuid} · ${com.gashi.cobbleranked.feature.reward.BilletePremio.titulo(r)} · " +
                     com.gashi.cobbleranked.feature.reward.BilletePremio.seccionesPremio(r.commands).joinToString(" | ") { sec ->
                         (sec.condicion?.let { "$it " } ?: "") + sec.lineas.joinToString(", ") }) }

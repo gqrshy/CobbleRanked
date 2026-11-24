@@ -4,6 +4,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.sync.withLock
 
 /**
  * 2.1.12 · An SCCosmetics cosmetic (`cosmetics admin grant|grantOffline <player> <id>`) as the PokéNav shows it: the
@@ -43,15 +44,26 @@ internal class CosmeticoSc(
         return f?.datos?.get(id)
     }
 
-    /**
-     * Blocking: builds the snapshot if missing or stale. Never call it on the server thread. 2.3.17: one load at a
-     * time; concurrent callers wait for it and then find the fresh snapshot.
-     */
-    @Synchronized
+    /** 2.3.19 · ONE catalogue load at a time; waiters suspend on it (no thread held) and then find the fresh snapshot. */
+    private val carga = kotlinx.coroutines.sync.Mutex()
+
+    private fun fresca(): Boolean = foto?.let { System.currentTimeMillis() - it.hecha <= TTL_MS } == true
+
+    /** Suspending: builds the snapshot if missing or stale (the disk read runs on Dispatchers.IO). */
+    suspend fun asegurarSuspendido() {
+        if (fresca()) return
+        carga.withLock {
+            if (fresca()) return
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                try { foto = Foto(leerTodo(), System.currentTimeMillis()) } catch (_: Exception) {}
+            }
+        }
+    }
+
+    /** Blocking form of [asegurarSuspendido] (menus' IO blocks, the background refresh). Never on the server thread. */
     fun asegurar() {
-        val f = foto
-        if (f != null && System.currentTimeMillis() - f.hecha <= TTL_MS) return
-        try { foto = Foto(leerTodo(), System.currentTimeMillis()) } catch (_: Exception) {}
+        if (fresca()) return
+        kotlinx.coroutines.runBlocking { asegurarSuspendido() }
     }
 
     private fun refrescarEnSegundoPlano() {
