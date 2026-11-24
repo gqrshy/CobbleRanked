@@ -293,4 +293,26 @@ class TelemetryRound4Test {
             assertEquals(500L, hist["new"]!!.startedAt)
         }
     }
+    // ---- Cierre 4 · migración por lotes, sin escribir si no hay filas viejas ----
+
+    @Test
+    fun oldRowsMoveInBatchesAndAMigratedTableIsLeftAlone() {
+        DriverManager.getConnection("jdbc:sqlite::memory:").use { c ->
+            TelemetryStore.createSchema(c, "zzb", false)
+            c.autoCommit = false
+            c.prepareStatement("INSERT INTO wt_zzb_match (match_id, started_at, ended_at, end_reason, had_battle, uuid_a, uuid_b, created_at) VALUES (?, ?, 900, 'TIMEOUT', 1, 'a', 'b', 900)").use { st ->
+                repeat(1_234) { i -> st.setString(1, "old-$i"); st.setLong(2, 100L + i); st.addBatch() }
+                st.executeBatch()
+            }
+            c.commit(); c.autoCommit = true
+            TelemetryStore.moveOldMatchingTimes(c, "zzb")
+            fun left() = c.createStatement().use { st -> st.executeQuery("SELECT COUNT(*) FROM wt_zzb_match WHERE started_at IS NOT NULL OR matched_at IS NULL").use { it.next(); it.getInt(1) } }
+            assertEquals(0, left())
+            assertEquals(100L + 77, c.createStatement().use { st -> st.executeQuery("SELECT matched_at FROM wt_zzb_match WHERE match_id = 'old-77'").use { it.next(); it.getLong(1) } })
+            val before = c.createStatement().use { st -> st.executeQuery("SELECT total_changes()").use { it.next(); it.getInt(1) } }
+            TelemetryStore.moveOldMatchingTimes(c, "zzb")
+            val after = c.createStatement().use { st -> st.executeQuery("SELECT total_changes()").use { it.next(); it.getInt(1) } }
+            assertEquals(before, after, "nothing written once migrated")
+        }
+    }
 }

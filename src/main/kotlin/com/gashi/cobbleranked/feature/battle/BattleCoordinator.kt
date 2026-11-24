@@ -591,8 +591,9 @@ class BattleCoordinator(
         if (stateManager.getMatch(match.id) == null || endingMatches.contains(match.id)) {
             false
         } else {
-            matchBattles[match.id] = battleId
+            // 2.4.5 · Time first, then the id: a close that sees the id (ConcurrentHashMap happens-before) sees the time.
             battleStartTimes[match.id] = System.currentTimeMillis()
+            matchBattles[match.id] = battleId
             stateManager.updateState(match.id, MatchState.InProgress(battleId))
             true
         }
@@ -615,6 +616,12 @@ class BattleCoordinator(
         // the battle was created and tracked): then had_battle = 1 and its facts are read like any other close.
         try {
             val createdBattle = matchBattles[match.id] ?: (stateManager.getMatch(match.id)?.state as? MatchState.InProgress)?.battleId
+            // 2.4.5 · Stop its clocks before the capture, as endMatch does: nothing they fire after the cancel
+            // decision can reach the row (they would only hit an unregistered match anyway).
+            if (createdBattle != null) {
+                TurnTimerService.cleanupBattle(createdBattle)
+                BattleTimerService.cleanupBattle(createdBattle)
+            }
             val snap = com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.admit(
                 com.gashi.cobbleranked.feature.telemetry.MatchCapture.captureCancel(match, createdBattle, battleStartTimes[match.id])
             )

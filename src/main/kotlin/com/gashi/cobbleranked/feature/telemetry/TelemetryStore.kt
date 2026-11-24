@@ -45,7 +45,7 @@ object TelemetryStore {
                     (if (mysql) "seq BIGINT NOT NULL AUTO_INCREMENT, " else "seq INTEGER NULL, ") +
                     "match_id VARCHAR(64) NOT NULL PRIMARY KEY, battle_id VARCHAR(36) NULL, " +
                     "season_started VARCHAR(64) NULL, season_v1 VARCHAR(64) NULL, format VARCHAR(32) NULL, " +
-                    "type VARCHAR(16) NULL, region VARCHAR(32) NULL, started_at BIGINT NULL, ended_at BIGINT NOT NULL, " +
+                    "type VARCHAR(16) NULL, region VARCHAR(64) NULL, started_at BIGINT NULL, ended_at BIGINT NOT NULL, " +
                     "season_end_scheduled BIGINT NULL, turns INT NULL, end_reason VARCHAR(16) NOT NULL, " +
                     "had_battle TINYINT NOT NULL, uuid_a VARCHAR(36) NOT NULL, uuid_b VARCHAR(36) NOT NULL, " +
                     "winner_uuid VARCHAR(36) NULL, ${participant("a")}, ${participant("b")}, top10_elo INT NULL, " +
@@ -114,18 +114,41 @@ object TelemetryStore {
             // 2.4.4 · started_at is now the battle creation; the matching time moved to its own column.
             val matched = column(matchT(scope), "matched_at")
             if (matched == null) st.execute("ALTER TABLE ${matchT(scope)} ADD COLUMN matched_at BIGINT NULL") else matched.close()
-            // Rows written before 2.4.4 kept the MATCHING time in started_at: move it to matched_at and leave the
-            // battle start unknown (NULL), so no duration is read off the preparation. Every 2.4.4+ row has
-            // matched_at, so this only ever touches old rows; safe to re-run (also if a previous run was cut).
-            st.queryTimeout = 30
-            st.executeUpdate(
-                "UPDATE ${matchT(scope)} SET matched_at = started_at, started_at = NULL WHERE matched_at IS NULL AND started_at IS NOT NULL"
-            )
             if (mysql) {
                 val sha = column(logT(scope), "sha256")
                 val notNull = sha?.let { rs -> (rs.getString("IS_NULLABLE") == "NO").also { rs.close() } } == true
                 if (notNull) st.execute("ALTER TABLE ${logT(scope)} MODIFY sha256 CHAR(64) NULL")
+                // 2.4.5 · region holds the full server id (writers keeps up to 64 chars).
+                val reg = column(matchT(scope), "region")
+                val size = reg?.let { rs -> rs.getInt("COLUMN_SIZE").also { rs.close() } } ?: 64
+                if (size < 64) st.execute("ALTER TABLE ${matchT(scope)} MODIFY region VARCHAR(64) NULL")
             }
+        }
+        moveOldMatchingTimes(conn, scope)
+    }
+
+    /**
+     * Rows written before 2.4.4 kept the MATCHING time in started_at: move it to matched_at and leave the battle
+     * start unknown (NULL), so no duration is read off the preparation. Every 2.4.4+ row has matched_at. 2.4.5 ·
+     * A plain (non-locking) SELECT finds them first; when there are none nothing is written. The old rows are
+     * then moved in batches of 500 by primary key, never one UPDATE over the whole table. Safe to re-run.
+     */
+    internal fun moveOldMatchingTimes(conn: Connection, scope: String) {
+        val m = matchT(scope)
+        while (true) {
+            val ids = conn.prepareStatement("SELECT match_id FROM $m WHERE matched_at IS NULL AND started_at IS NOT NULL LIMIT 500").use { st ->
+                st.queryTimeout = 30
+                st.executeQuery().use { rs -> val l = ArrayList<String>(); while (rs.next()) l += rs.getString(1); l }
+            }
+            if (ids.isEmpty()) return
+            conn.prepareStatement(
+                "UPDATE $m SET matched_at = started_at, started_at = NULL WHERE matched_at IS NULL AND match_id IN (${ids.joinToString(",") { "?" }})"
+            ).use { st ->
+                st.queryTimeout = 30
+                ids.forEachIndexed { i, id -> st.setString(i + 1, id) }
+                st.executeUpdate()
+            }
+            if (ids.size < 500) return
         }
     }
 
