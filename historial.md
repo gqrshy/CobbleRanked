@@ -1,5 +1,18 @@
 # historial · CobbleRanked
 
+## 2026-11-24 19:50 UTC · 2.4.8 telemetría: cierre 6 de Codex · PAUSADA (Felix cambia de cuenta)
+- **Cierre 6** (3): H94/H95 (regresión H50) arreglados en dd1563d: la telemetría solo reutiliza la copia del protocolo que hace su propio cierre; una lista pasada al `endMatch` público no se guarda (se copia el log vivo); `MATCH_ENDED` recibe un `ArrayList` propio hecho fuera del hilo del servidor (como 2.3.35). H48 aceptado (batalla creada tras vencer la espera de 60 s: se cierra en el mismo tick, sin turnos).
+- **Verificado:** 170 JUnit; Pruebas arranca 2.4.8 (19:39 UTC, writers `pruebasmods 2.4.8`).
+- **Cierre 7** (`xhigh --cierre`) lanzado 19:36 UTC en `E:/tmp/ranked-wt-fase1/codex-cierre7/` (si el cambio de cuenta lo corta, relanzarlo igual con el mismo brief).
+- **Relevo:** «Ranked: fase 1 telemetría 2.4.8 (cierre 7, armado)», encargo `E:/tmp/relevos/2026-11-24-ranked-fase1-f.md`. En paralelo «Ranked: regulación nueva de dobles», encargo `E:/tmp/relevos/2026-11-24-ranked-regulacion-dobles.md`.
+Cierre: queda abierta — relevo «Ranked: fase 1 telemetría 2.4.8 (cierre 7, armado)», en pausa hasta que Felix diga «sigue»
+
+## 2026-11-24 19:50 UTC · 2.4.8 telemetría: cierre 6 de Codex · EN CURSO (relevo)
+- **Cierre 6** (2, familia «propiedad del protocolo»): H94/H95 arreglados en 2.4.8 (dd1563d): solo se reutiliza la copia propia del protocolo; MATCH_ENDED recibe un ArrayList propio (un suscriptor ya no altera lo que se guarda ni rompe la entrega con una lista inmutable).
+- **Verificado:** 170 JUnit; Pruebas corre 2.4.8 (md5 d680421c…, writers `pruebasmods 2.4.8`, 19:39 UTC). Ledger 0 abiertos.
+- **Cierre 7** (`xhigh --cierre`, b41c418...HEAD) lanzado 19:36 UTC en `E:/tmp/ranked-wt-fase1/codex-cierre7/`.
+Cierre: queda abierta — esta conversación (cierre 7, armado de Kanto/Kalos, primeras filas tras el reinicio)
+
 ## 2026-11-24 19:30 UTC · 2.4.4-2.4.7 telemetría: cierres 2-5 de Codex · EN CURSO (relevo)
 - **Cierre 2** (21): 9 arreglados en 2.4.4 (48792ab: forceend en el hilo del servidor, empate por KO total, cancelación con batalla = had_battle 1, `started_at` = creación de la batalla + columna `matched_at`, una sola copia del protocolo, captura ligada al arranque del escritor, stop(0), temporadas cerradas por nombre, historial con índices por lado). **Los 12 del analizador de Showdown (H54-H65 y familia H40-H46) aceptados:** `log_stats` es provisional, solo lo lee `juego_pasivo` (peso 0) y la fase 2 lo recalcula desde `match_log` (plan §3.2 actualizado).
 - **Cierre 3** (7) → 2.4.5 (13bcb95): generación fijada antes de capturar, nada fuera del hilo del servidor al apagar, `MatchResult` sin campo nuevo (draw va por el cierre), migración de filas viejas, `historial <j> *`.
