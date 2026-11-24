@@ -376,6 +376,10 @@ object RankedMenu {
      * FancyMenu screen or the chest. Server thread. Returns false when there is no step to bring back.
      */
     fun reabrirPaso(player: ServerPlayerEntity): Boolean {
+        if (!tienePaso(player.uuid)) return false
+        // 2.3.23 · like any navigation: screens of Ranked and of its shop still on their way must not cover the step
+        navegar(player.uuid)
+        RankedExtra.pasoReabierto(player.uuid)
         MatchReadyGui.getGui(player.uuid)?.takeIf { !it.isClosed() }?.let { it.open(); return true }
         TeamSelectionGui.activa(player.uuid)?.let { it.open(); return true }
         LeadSelectionGui.getGui(player.uuid)?.let { it.open(); return true }
@@ -698,24 +702,30 @@ object RankedMenu {
         if (!ServiceLocator.permissionService.hasPermission(player, Permissions.Player.USE)) return
         val n = navegar(player.uuid)
         ServiceLocator.modScope.launch(Dispatchers.IO) {
-            val sm = ServiceLocator.seasonManager
-            val fueraAlEmpezar = sm == null || sm.isOffSeason()
-            // number → exact season name as stored (stats are keyed by the name)
+            // 2.3.23 · the seasons table read is the ONE source: the requested season, the default one and «Resultado
+            // final» all come from it (a season closes in the DB before its rewards are paid, while this region's memory
+            // still names it). Memory and one guarded extra read are used only when that read failed (Codex cierres 18-20).
             var historialOk = true
             val temporadas = try { ServiceLocator.seasonRepository.findHistory(100) } catch (_: Exception) { historialOk = false; emptyList() }
             val historia = temporadas.map { it.name }
-            // off-season: the last ended one; if that read fails, the highest CLOSED season of the history (another
-            // region may already have opened the next one, which stays out of this fallback)
             val pedidaValida = pedidaTemp?.takeIf { it != 0 } // 0 = omitted; negative or not a number = «No encontrada»
-            // 2.3.20 · a requested season already in the history needs no default: the last-ended read is skipped
-            val enHistoria = pedidaValida?.let { p -> historia.firstOrNull { BilletePremio.numeroTemporada(it) == p } }
+            val enHistoria = pedidaValida?.let { p -> temporadas.firstOrNull { BilletePremio.numeroTemporada(it.name) == p } }
             var ultimaOk = true
-            // 2.3.22 · a season closed between the off-season check and here has no active name: treated as off-season
-            val actual = if (!fueraAlEmpezar) temporadaActual() else null
-            val fuera = actual == null
-            val porDefecto = if (actual != null) actual else if (enHistoria != null) null else (try { ServiceLocator.seasonRepository.findLastEnded()?.name } catch (_: Exception) { ultimaOk = false; null }
-                ?: temporadas.filter { !it.isActive && BilletePremio.numeroTemporada(it.name) != null }
-                    .maxByOrNull { BilletePremio.numeroTemporada(it.name) ?: -1 }?.name)
+            fun numDe(s: com.gashi.cobbleranked.core.model.season.Season) = BilletePremio.numeroTemporada(s.name)
+            // default season (when nothing valid was requested) and whether it is closed
+            val (porDefecto, defectoCerrada) = when {
+                enHistoria != null -> null to false
+                historialOk -> temporadas.filter { it.isActive && numDe(it) != null }.maxByOrNull { numDe(it) ?: -1 }
+                    ?.let { it.name to false }
+                    // off-season: the highest CLOSED season (another region may already have opened the next one)
+                    ?: (temporadas.filter { !it.isActive && numDe(it) != null }.maxByOrNull { numDe(it) ?: -1 }?.name to true)
+                else -> {
+                    val sm = ServiceLocator.seasonManager
+                    val enMemoria = sm?.takeIf { !it.isOffSeason() }?.currentSeason?.name
+                    if (enMemoria != null) enMemoria to false
+                    else (try { ServiceLocator.seasonRepository.findLastEnded()?.name } catch (_: Exception) { ultimaOk = false; null }) to true
+                }
+            }
             val nombres = historia
                 .plus(listOfNotNull(porDefecto))
                 .mapNotNull { nm -> BilletePremio.numeroTemporada(nm)?.let { it to nm } }
@@ -725,8 +735,8 @@ object RankedMenu {
             val sinHistorial = !historialOk && pedidaValida != null && nombres[pedidaValida] == null
             val season = pedidaValida?.let { nombres[it] } ?: porDefecto
             val num = BilletePremio.numeroTemporada(season)
-            // «Resultado final» only for a season that is not the active one (by the seasons table when it was read)
-            val pasada = season != null && (fuera || season != porDefecto) && temporadas.none { it.name == season && it.isActive }
+            // «Resultado final» = the season shown is closed, by the same read that chose it
+            val pasada = season != null && (temporadas.firstOrNull { it.name == season }?.let { !it.isActive } ?: defectoCerrada)
             // an unknown season shows an empty table (selector stays on the default season to get out of it)
             val filas = if (sinHistorial) null else if (noExiste) emptyList() else season?.let { try { ServiceLocator.formatStatsRepository.findTopByFormat(f, it, 16) } catch (_: Exception) { null } }
             // 2.3.20 · ONE state for the header and the body, from the same reads (Codex cierre 17)

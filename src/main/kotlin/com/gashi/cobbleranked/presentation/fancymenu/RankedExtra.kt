@@ -113,7 +113,7 @@ object RankedExtra {
     /** The current step, without moving it: a publication of today's path that must only yield to newer steps. */
     private fun paso(u: UUID): Long = nav.computeIfAbsent(u) { AtomicLong() }.get()
 
-    private fun luego(p: ServerPlayerEntity, n: Long, f: () -> Unit) = luego(p, n, false, 0L, f)
+    private fun luego(p: ServerPlayerEntity, n: Long, f: () -> Unit) = luego(p, n, false, 0L, null, f)
 
     /**
      * Publishes on the server thread unless a newer step took over (TiendaV3.publica). [pago]: this publication
@@ -121,11 +121,22 @@ object RankedExtra {
      * another plugin or mod that ended in silence (it moved [nav]) must not drop it; only a newer step of Ranked's
      * own does ([m], read from [propios]). Lists and other publications keep yielding to any command (Codex r2 #4).
      */
-    private fun luego(p: ServerPlayerEntity, n: Long, pago: Boolean, m: Long, f: () -> Unit) {
+    private fun luego(p: ServerPlayerEntity, n: Long, pago: Boolean, m: Long, aviso: Pair<Boolean, String>?, f: () -> Unit) {
         ServiceLocator.server?.execute {
-            if (!p.isRemoved && TiendaV3.publica(pago, nav[p.uuid]?.get() == n, propio(p.uuid) == m)) f()
+            if (p.isRemoved || !TiendaV3.publica(pago, nav[p.uuid]?.get() == n, propio(p.uuid) == m)) return@execute
+            // 2.3.23 · a match step (ready check, team, lead) is waiting on the player: no shop screen opens over it;
+            // the answer to a payment still reaches them, in the chat (Codex cierre 20)
+            if (RankedMenu.tienePaso(p.uuid)) {
+                if (pago && aviso != null) p.sendMessage(net.minecraft.text.Text.literal(aviso.second.replace("%n%", " "))
+                    .styled { it.withColor(if (aviso.first) 0x55FF55 else 0xFF7777) })
+                return@execute
+            }
+            f()
         }
     }
+
+    /** 2.3.23 · A match step was brought back on screen: any shop list still on its way is dropped (payments are not). */
+    fun pasoReabierto(u: UUID) = adelanta(u)
 
     // ================================================================ who gets the screens
 
@@ -212,7 +223,7 @@ object RankedExtra {
         ServiceLocator.modScope.launch(Dispatchers.IO) {
             val propios = try { CosmeticService.availableToEquip(p.uuid) } catch (_: Exception) { emptySet() }
             val puestos = try { ServiceLocator.cosmeticRepository.findEquipped(p.uuid) } catch (_: Exception) { emptySet() }
-            luego(p, n, pago && aviso != null, m) {
+            luego(p, n, pago && aviso != null, m, aviso) {
                 val fm = Fm(p)
                 val t = categoria[p.uuid] ?: CosmeticTrigger.KO
                 val lista = cfg.byTrigger(t)
@@ -537,7 +548,7 @@ object RankedExtra {
         ServiceLocator.modScope.launch(Dispatchers.IO) {
             val propios = try { CosmeticService.availableToEquip(p.uuid) } catch (_: Exception) { emptySet() }
             val puestos = try { ServiceLocator.cosmeticRepository.findEquipped(p.uuid) } catch (_: Exception) { emptySet() }
-            luego(p, n, pago && aviso != null, m) {
+            luego(p, n, pago && aviso != null, m, aviso) {
                 val u = p.uuid
                 // the switch may have gone off while the effects were read: never open a list that is off
                 if (!usaV3(p)) return@luego sale(p, false, aviso, pago)

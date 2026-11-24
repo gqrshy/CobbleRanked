@@ -132,20 +132,21 @@ class RewardManager(
         return true
     }
 
-    suspend fun addRankReward(uuid: UUID, tier: String, seasonName: String) {
+    /** 2.3.23 · True when the row was written (inserted or updated) and its ticket requested. */
+    suspend fun addRankReward(uuid: UUID, tier: String, seasonName: String): Boolean {
         // 2.3.4 · Rank prizes are real rows in the database Pruebas shares with production: only the production
         // payout servers queue them (a Pruebas rank-up must never become a prize the production servers pay).
         if (!com.gashi.cobbleranked.feature.battle.WinTradeGuard.esServidorDePago()) {
             CobbleRankedMod.logger.info("[Rewards] Rank reward for $uuid (tier=$tier) not queued: not a payout server")
-            return
+            return false
         }
         val rewardData = config.rankRewards[tier] ?: run {
             CobbleRankedMod.logger.warn("[Rewards] No rankRewards entry for tier=$tier in rewards.yaml — skipping")
-            return
+            return false
         }
         if (rewardData.commands.isEmpty()) {
             CobbleRankedMod.logger.info("[Rewards] Tier $tier has no commands configured — skipping (rewards.yaml decision)")
-            return
+            return false
         }
 
         val rewardId = "rank_${tier}_${seasonName}_$uuid"
@@ -154,7 +155,7 @@ class RewardManager(
         // row should be re-upserted in case the commands list changed in rewards.yaml.
         if (rewardRepo.wasDelivered(uuid, rewardId)) {
             CobbleRankedMod.logger.info("[Rewards] Rank reward $rewardId already delivered — skipping")
-            return
+            return false
         }
 
         // Check ELO still qualifies for tier
@@ -167,7 +168,7 @@ class RewardManager(
             } ?: FormatStats.DEFAULT_ELO
             if (playerBestElo < tierMinElo) {
                 CobbleRankedMod.logger.info("[Rewards] Skipping rank reward for $uuid (tier=$tier): player ELO $playerBestElo < tier minimum $tierMinElo")
-                return
+                return false
             }
         }
 
@@ -188,7 +189,7 @@ class RewardManager(
             BilletePremio.trasEncolar(rewardId, uuid)
         } else {
             CobbleRankedMod.logger.error("[Rewards] FAILED to queue rank reward for $uuid (tier=$tier)!")
-            return
+            return false
         }
 
         // Best-effort mirror to MailLib so existing mailbox users still get a notification.
@@ -206,6 +207,7 @@ class RewardManager(
         } catch (e: Exception) {
             CobbleRankedMod.logger.debug("[Rewards] MailLib mirror for rank reward $rewardId failed: ${e.message}")
         }
+        return true
     }
 
     /** True when [rank] in [format] has a season reward that [addSeasonReward] would actually pay. */

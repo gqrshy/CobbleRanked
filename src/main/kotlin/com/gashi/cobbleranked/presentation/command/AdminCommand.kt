@@ -18,6 +18,7 @@ import com.mojang.brigadier.arguments.IntegerArgumentType
 import com.mojang.brigadier.arguments.StringArgumentType
 import com.mojang.brigadier.context.CommandContext
 import com.mojang.brigadier.suggestion.SuggestionProvider
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import net.minecraft.server.command.CommandManager.argument
@@ -950,20 +951,19 @@ object AdminCommand {
      */
     private fun executeRewardsResetAll(source: ServerCommandSource, uuid: UUID, playerName: String): Int {
         if (!soloEnServidorDePago(source)) return 0
-        runBlocking {
+        // 2.3.23 · off the server thread (a DB lock wait must not stop the ticks); replies on the server thread
+        val ok: (String) -> Unit = { m -> source.server.execute { source.sendFeedback({ Text.literal(m) }, true) } }
+        val err: (String) -> Unit = { m -> source.server.execute { source.sendError(Text.literal(m)) } }
+        ServiceLocator.modScope.launch(Dispatchers.IO) {
             try {
                 val deletedPending = ServiceLocator.rewardRepository.deleteAllForPlayer(uuid)
                 val deletedMilestones = ServiceLocator.missionRepository.resetClaimedMilestones(uuid)
-                source.sendFeedback({
-                    Text.literal(
-                        "§a[Rewards] resetAll for §e$playerName§a complete:\n" +
-                            "  §7pending_rewards deleted:    §f$deletedPending\n" +
-                            "  §7claimed milestones deleted: §f$deletedMilestones"
-                    )
-                }, true)
+                ok("§a[Rewards] resetAll for §e$playerName§a complete:\n" +
+                    "  §7pending_rewards deleted:    §f$deletedPending\n" +
+                    "  §7claimed milestones deleted: §f$deletedMilestones")
                 CobbleRankedMod.logger.info("[AdminCommand] /rewards resetAll for $playerName: pending=$deletedPending milestones=$deletedMilestones")
             } catch (e: Exception) {
-                source.sendError(Text.literal("§cresetAll failed: ${e.message}"))
+                err("§cresetAll failed: ${e.message}")
                 CobbleRankedMod.logger.error("[AdminCommand] /rewards resetAll failed for $playerName", e)
             }
         }
@@ -1280,15 +1280,16 @@ object AdminCommand {
 
     private fun executeRewardsReset(source: ServerCommandSource, uuid: UUID, playerName: String): Int {
         if (!soloEnServidorDePago(source)) return 0
-        runBlocking {
+        // 2.3.23 · off the server thread (a DB lock wait must not stop the ticks); replies on the server thread
+        val ok: (String) -> Unit = { m -> source.server.execute { source.sendFeedback({ Text.literal(m) }, true) } }
+        val err: (String) -> Unit = { m -> source.server.execute { source.sendError(Text.literal(m)) } }
+        ServiceLocator.modScope.launch(Dispatchers.IO) {
             try {
                 val deleted = ServiceLocator.rewardRepository.deleteAllForPlayer(uuid)
-                source.sendFeedback({
-                    Text.literal("§a[Rewards] Deleted $deleted pending_rewards row(s) for §e$playerName")
-                }, true)
+                ok("§a[Rewards] Deleted $deleted pending_rewards row(s) for §e$playerName")
                 CobbleRankedMod.logger.info("[AdminCommand] /rewards reset for $playerName deleted $deleted rows")
             } catch (e: Exception) {
-                source.sendError(Text.literal("§cFailed to reset rewards for $playerName: ${e.message}"))
+                err("§cFailed to reset rewards for $playerName: ${e.message}")
                 CobbleRankedMod.logger.error("[AdminCommand] /rewards reset failed for $playerName", e)
             }
         }
@@ -1307,37 +1308,32 @@ object AdminCommand {
                 source.sendError(LangService.getText("admin_no_active_season"))
                 return 0
             }
-
-        runBlocking {
+        val rewardManager = ServiceLocator.rewardManager
+        if (rewardManager == null) {
+            source.sendError(Text.literal("§cReward manager not initialised"))
+            return 0
+        }
+        // 2.3.23 · off the server thread (a DB lock wait must not stop the ticks); replies on the server thread
+        val ok: (String) -> Unit = { m -> source.server.execute { source.sendFeedback({ Text.literal(m) }, true) } }
+        val err: (String) -> Unit = { m -> source.server.execute { source.sendError(Text.literal(m)) } }
+        ServiceLocator.modScope.launch(Dispatchers.IO) {
             try {
-                val rewardManager = ServiceLocator.rewardManager
-                if (rewardManager == null) {
-                    source.sendError(Text.literal("§cReward manager not initialised"))
-                    return@runBlocking
-                }
-
                 // Walk every configured tier and let addRankReward apply its own eligibility check
-                // (ELO threshold, command list non-empty, wasDelivered dedupe).
+                // (ELO threshold, command list non-empty, wasDelivered dedupe). 2.3.23 · counted by its own result:
+                // a pending row rewritten with new commands (and its new ticket) counts too.
                 val tiers = ServiceLocator.config.elo.rankTiers.sortedBy { it.minElo }
                 var queued = 0
                 for (tierData in tiers) {
                     try {
-                        val before = ServiceLocator.rewardRepository
-                            .findPendingRewards(uuid).count { it.id.startsWith("rank_${tierData.name}_") }
-                        rewardManager.addRankReward(uuid, tierData.name, seasonName)
-                        val after = ServiceLocator.rewardRepository
-                            .findPendingRewards(uuid).count { it.id.startsWith("rank_${tierData.name}_") }
-                        if (after > before) queued++
+                        if (rewardManager.addRankReward(uuid, tierData.name, seasonName)) queued++
                     } catch (e: Exception) {
                         CobbleRankedMod.logger.warn("[AdminCommand] Requeue for ${tierData.name} failed: ${e.message}")
                     }
                 }
-                source.sendFeedback({
-                    Text.literal("§a[Rewards] Re-queued §e$queued§a tier reward(s) for §e$playerName§a (season $seasonName)")
-                }, true)
+                ok("§a[Rewards] Re-queued §e$queued§a tier reward(s) for §e$playerName§a (season $seasonName)")
                 CobbleRankedMod.logger.info("[AdminCommand] /rewards requeue for $playerName queued $queued rewards")
             } catch (e: Exception) {
-                source.sendError(Text.literal("§cFailed to requeue rewards for $playerName: ${e.message}"))
+                err("§cFailed to requeue rewards for $playerName: ${e.message}")
                 CobbleRankedMod.logger.error("[AdminCommand] /rewards requeue failed for $playerName", e)
             }
         }
