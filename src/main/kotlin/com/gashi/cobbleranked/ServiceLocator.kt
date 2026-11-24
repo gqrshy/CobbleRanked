@@ -478,6 +478,7 @@ object ServiceLocator {
         _globalQueue?.shutdown()
         _globalQueue = null
         _apiSyncService?.shutdown()
+        try { com.gashi.cobbleranked.presentation.command.AdminCommand.pararRecuperacion() } catch (_: Throwable) {}
         _database?.close()
         _config = null
         server = null

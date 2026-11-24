@@ -1150,9 +1150,11 @@ object AdminCommand {
             source.sendError(Text.literal("[Buzon] El Buzón de CustomCoreSCC no está activo en este servidor (falta, está apagado o no arrancó)."))
             return 0
         }
-        ServiceLocator.modScope.launch {
+        // 2.3.32 · same local queue as reset/resetAll/requeue/season redistribute, in the order received: a send or a
+        // dry count typed after a redistribute reads the rows it wrote (Codex cierre 30)
+        HILO_RECUPERACION.execute { runBlocking {
             val rows = try { ServiceLocator.rewardRepository.findUnclaimedBySeason(season) } catch (e: Exception) {
-                fb("§c[Buzon] No se pudo leer pending_rewards: ${e.message}"); return@launch
+                fb("§c[Buzon] No se pudo leer pending_rewards: ${e.message}"); return@runBlocking
             }
             if (seco) {
                 fb("§e[Buzon] SECO · $season: ${rows.size} premios sin cobrar (${rows.groupingBy { it.rewardType }.eachCount()}) · " +
@@ -1162,14 +1164,14 @@ object AdminCommand {
                 rows.take(40).forEach { r -> fb("§7 ${r.uuid} · ${com.gashi.cobbleranked.feature.reward.BilletePremio.titulo(r)} · " +
                     com.gashi.cobbleranked.feature.reward.BilletePremio.seccionesPremio(r.commands).joinToString(" | ") { sec ->
                         (sec.condicion?.let { "$it " } ?: "") + sec.lineas.joinToString(", ") }) }
-                return@launch
+                return@runBlocking
             }
             // one shared queue drains them (max per tick, owners offline only: online ones wait for their disconnect)
             val n = rows.count { com.gashi.cobbleranked.feature.reward.BilletePremio.encolar(it) }
             CobbleRankedMod.logger.info("[Buzon] admin send $season: ${rows.size} unclaimed, $n tickets queued (the rest already sent/queued this boot)")
             fb("§a[Buzon] $season: ${rows.size} sin cobrar · $n billetes en cola (el resto ya enviados o en cola). Se guardan unos pocos por tick; " +
                 "los de jugadores conectados, al desconectarse (si se reinicia antes, vuelve a lanzar el comando).")
-        }
+        } }
         return Command.SINGLE_SUCCESS
     }
 
@@ -1254,6 +1256,18 @@ object AdminCommand {
      */
     private val HILO_RECUPERACION = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
         Thread(r, "cobbleranked-recuperacion").apply { isDaemon = true }
+    }
+
+    /**
+     * 2.3.32 · Server stopping: no new recovery command is taken and the ones already accepted (a redistribute, a
+     * reset…) get up to 60 s to finish before the database closes (Codex cierre 30). Called by ServiceLocator.shutdown.
+     */
+    fun pararRecuperacion() {
+        HILO_RECUPERACION.shutdown()
+        try {
+            if (!HILO_RECUPERACION.awaitTermination(60, java.util.concurrent.TimeUnit.SECONDS))
+                CobbleRankedMod.logger.error("[AdminCommand] recovery commands still running at shutdown: not finished (rerun them after the restart)")
+        } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
     }
 
     private fun enOrden(source: ServerCommandSource, input: String, accion: (UUID, String) -> Unit): Int {
