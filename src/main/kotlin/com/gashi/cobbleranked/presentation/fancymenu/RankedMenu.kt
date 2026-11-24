@@ -699,7 +699,7 @@ object RankedMenu {
         val n = navegar(player.uuid)
         ServiceLocator.modScope.launch(Dispatchers.IO) {
             val sm = ServiceLocator.seasonManager
-            val fuera = sm == null || sm.isOffSeason()
+            val fueraAlEmpezar = sm == null || sm.isOffSeason()
             // number → exact season name as stored (stats are keyed by the name)
             var historialOk = true
             val temporadas = try { ServiceLocator.seasonRepository.findHistory(100) } catch (_: Exception) { historialOk = false; emptyList() }
@@ -710,7 +710,10 @@ object RankedMenu {
             // 2.3.20 · a requested season already in the history needs no default: the last-ended read is skipped
             val enHistoria = pedidaValida?.let { p -> historia.firstOrNull { BilletePremio.numeroTemporada(it) == p } }
             var ultimaOk = true
-            val porDefecto = if (!fuera) temporadaActual() else if (enHistoria != null) null else (try { ServiceLocator.seasonRepository.findLastEnded()?.name } catch (_: Exception) { ultimaOk = false; null }
+            // 2.3.22 · a season closed between the off-season check and here has no active name: treated as off-season
+            val actual = if (!fueraAlEmpezar) temporadaActual() else null
+            val fuera = actual == null
+            val porDefecto = if (actual != null) actual else if (enHistoria != null) null else (try { ServiceLocator.seasonRepository.findLastEnded()?.name } catch (_: Exception) { ultimaOk = false; null }
                 ?: temporadas.filter { !it.isActive && BilletePremio.numeroTemporada(it.name) != null }
                     .maxByOrNull { BilletePremio.numeroTemporada(it.name) ?: -1 }?.name)
             val nombres = historia

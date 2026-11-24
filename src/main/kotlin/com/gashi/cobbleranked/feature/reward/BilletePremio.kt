@@ -166,8 +166,8 @@ object BilletePremio {
         val uv = unaVez(commands.map(ComandosRetirados::actual)) ?: return listOf(Seccion(null, lineasPremio(commands)))
         val out = mutableListOf<Seccion>()
         reconocidas(uv.resto).takeIf { it.isNotEmpty() }?.let { out += Seccion(null, it) }
-        out += Seccion("Si es la primera vez en este rango:", reconocidas(uv.primera).ifEmpty { listOf("Premio especial") })
-        out += Seccion("Si ya lo conseguiste antes:", reconocidas(uv.despues).ifEmpty {
+        out += Seccion("Si nunca has cobrado el premio de este rango:", reconocidas(uv.primera).ifEmpty { listOf("Premio especial") })
+        out += Seccion("Si ya lo cobraste antes:", reconocidas(uv.despues).ifEmpty {
             listOf(if (uv.despues.isEmpty()) "Sin premio al repetirlo" else "Premio especial") })
         return out
     }
