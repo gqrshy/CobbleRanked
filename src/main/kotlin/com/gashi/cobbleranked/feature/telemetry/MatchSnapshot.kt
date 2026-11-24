@@ -116,7 +116,9 @@ data class MatchSnapshot(
                     elo = field { elo(u) }
                 )
             }
-            val win = winner?.takeIf { it != loser && (it == ua || it == ub) }
+            // 2.4.9 · WIN only for a decisive result, the same rule EndHandler rates by (a winner AND a distinct
+            // loser, both players of this match); a winner without a loser is applied without ELO, not as a win.
+            val win = winner?.takeIf { isDecisive(winner, loser) && (it == ua || it == ub) && (loser == ua || loser == ub) }
             return MatchSnapshot(
                 matchId = matchId.toString(),
                 battleId = bid?.toString(),
@@ -145,6 +147,9 @@ data class MatchSnapshot(
                 }
             )
         }
+
+        /** 2.4.9 · A result with a winner and a distinct loser (EndHandler's rated path; anything else is a no-ELO close). */
+        fun isDecisive(winner: UUID?, loser: UUID?): Boolean = winner != null && loser != null && winner != loser
 
         /** Fill the combat fields of a snapshot taken without them (see MatchCapture.completeOnServerThread). */
         fun withFacts(s: MatchSnapshot, turns: Int?, actor: (UUID) -> ActorView?, log: List<String>?, logCut: Boolean): MatchSnapshot {

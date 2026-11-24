@@ -160,7 +160,7 @@ class EndHandler(
         val loserUuid = result.loserUuids.firstOrNull()
 
         // Draw scenario: no clear winner (double KO / timeout with indeterminate HP)
-        if (winnerUuid == null || loserUuid == null || winnerUuid == loserUuid) {
+        if (!com.gashi.cobbleranked.feature.telemetry.MatchSnapshot.isDecisive(winnerUuid, loserUuid) || winnerUuid == null || loserUuid == null) {
             handleDraw(match, result.reason)
             return
         }

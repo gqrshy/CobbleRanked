@@ -452,6 +452,7 @@ class BattleCoordinator(
                 val finalState = stateManager.getMatch(matchId)?.state
                 val trackedBattle = matchBattles.remove(matchId)
                 battleStartTimes.remove(matchId)
+                com.gashi.cobbleranked.feature.telemetry.MatchCapture.retire(trackedBattle)
                 val battleToClean = trackedBattle ?: (finalState as? MatchState.InProgress)?.battleId
                     ?: (currentState as? MatchState.InProgress)?.battleId
 
@@ -607,6 +608,9 @@ class BattleCoordinator(
             // 2.4.5 · Time first, then the id: a close that sees the id (ConcurrentHashMap happens-before) sees the time.
             battleStartTimes[match.id] = System.currentTimeMillis()
             matchBattles[match.id] = battleId
+            // 2.4.9 · Telemetry keeps the battle object itself: Cobblemon may remove it from its registry
+            // (disconnect handler, battle gone) before a close reads it.
+            com.gashi.cobbleranked.feature.telemetry.MatchCapture.hold(battleId)
             stateManager.updateState(match.id, MatchState.InProgress(battleId))
             true
         }
@@ -699,6 +703,7 @@ class BattleCoordinator(
 
             matchTeams.remove(match.id)
             matchBattles.remove(match.id).also { battleStartTimes.remove(match.id) }
+                .also { com.gashi.cobbleranked.feature.telemetry.MatchCapture.retire(it) }
 
             // CRITICAL FIX (audit A4): also remove players from the queue list so they aren't
             // "ghost-queued" forever after a cancelled/timed-out match. Without this, the only
@@ -759,6 +764,7 @@ class BattleCoordinator(
                 arenaManager.setInUse(match.arena.name, false)
                 matchTeams.remove(match.id)
                 matchBattles.remove(match.id).also { battleStartTimes.remove(match.id) }
+                    .also { com.gashi.cobbleranked.feature.telemetry.MatchCapture.retire(it) }
             } catch (e: Exception) {
                 CobbleRankedMod.logger.error("[BattleCoordinator] Shutdown cleanup failed for match ${match.id}: ${e.message}", e)
             }
