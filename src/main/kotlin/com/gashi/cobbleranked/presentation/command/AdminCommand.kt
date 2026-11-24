@@ -1152,7 +1152,7 @@ object AdminCommand {
         }
         // 2.3.32 · same local queue as reset/resetAll/requeue/season redistribute, in the order received: a send or a
         // dry count typed after a redistribute reads the rows it wrote (Codex cierre 30)
-        HILO_RECUPERACION.execute { runBlocking {
+        encolar(source, "buzon enviar $season") { runBlocking {
             val rows = try { ServiceLocator.rewardRepository.findUnclaimedBySeason(season) } catch (e: Exception) {
                 fb("§c[Buzon] No se pudo leer pending_rewards: ${e.message}"); return@runBlocking
             }
@@ -1263,17 +1263,36 @@ object AdminCommand {
      * reset…) get up to 60 s to finish before the database closes (Codex cierre 30). Called by ServiceLocator.shutdown.
      */
     fun pararRecuperacion() {
+        // 2.3.33 · commands still waiting in the queue are refused (staff reruns them after the restart); only the one
+        // already running gets the 60 s, and the log names it if it does not finish (Codex cierre 31)
+        parando = true
         HILO_RECUPERACION.shutdown()
         try {
             if (!HILO_RECUPERACION.awaitTermination(60, java.util.concurrent.TimeUnit.SECONDS))
-                CobbleRankedMod.logger.error("[AdminCommand] recovery commands still running at shutdown: not finished (rerun them after the restart)")
+                CobbleRankedMod.logger.error("[AdminCommand] recovery command '${enCurso ?: "?"}' still running at shutdown: not finished, rerun it after the restart (idempotent)")
         } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
+    }
+
+    @Volatile private var parando = false
+    @Volatile private var enCurso: String? = null
+
+    /** Queues [cuerpo] on [HILO_RECUPERACION]: refused (staff told) once the server started stopping. */
+    private fun encolar(source: ServerCommandSource, nombre: String, cuerpo: () -> Unit) {
+        val rechazo = { source.server.execute { source.sendError(Text.literal("§c[Rewards] El servidor se está apagando: «$nombre» no se ha ejecutado. Repítelo tras el reinicio.")) } }
+        if (parando) { rechazo(); return }
+        try {
+            HILO_RECUPERACION.execute {
+                if (parando) { rechazo(); return@execute }
+                enCurso = nombre
+                try { cuerpo() } finally { enCurso = null }
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) { rechazo() }
     }
 
     private fun enOrden(source: ServerCommandSource, input: String, accion: (UUID, String) -> Unit): Int {
         if (!soloEnServidorDePago(source)) return 0
         val online = source.server.playerManager.getPlayer(input)?.let { it.uuid to it.name.string }
-        HILO_RECUPERACION.execute {
+        encolar(source, "rewards $input") {
             try {
                 val r = online ?: resolverSinConexion(source, input)
                 if (r == null) source.server.execute {
@@ -1529,7 +1548,7 @@ object AdminCommand {
         // 2.3.31 · same local queue as rewards reset/resetAll/requeue, in the order received and off the server
         // thread: a reset typed before it always runs first (Codex cierre 29)
         val (ok, err) = respuestas(source)
-        HILO_RECUPERACION.execute {
+        encolar(source, "season redistribute $seasonName") {
             runBlocking {
                 try {
                     val (success, fail) = sm.redistributeSeasonRewards(seasonName)
@@ -1557,7 +1576,7 @@ object AdminCommand {
         }
         val (_, err) = respuestas(source)
         val privado = { m: String -> source.server.execute { source.sendFeedback({ Text.literal(m) }, false) } }
-        HILO_RECUPERACION.execute {
+        encolar(source, "season verify $seasonName") {
             runBlocking {
                 try {
                     val (eligible, queued, claimed) = sm.countDeliveredSeasonRewards(seasonName)

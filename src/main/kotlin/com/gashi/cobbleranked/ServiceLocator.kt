@@ -468,6 +468,8 @@ object ServiceLocator {
 
     fun shutdown() {
         if (!initialized) return
+        // 2.3.33 · recovery queue first, while modScope (ticket re-reads) and the database are still alive (Codex cierre 31)
+        try { com.gashi.cobbleranked.presentation.command.AdminCommand.pararRecuperacion() } catch (_: Throwable) {}
         modScope.cancel()
         TurnTimerService.shutdown()
         BattleTimerService.shutdown()
@@ -478,7 +480,6 @@ object ServiceLocator {
         _globalQueue?.shutdown()
         _globalQueue = null
         _apiSyncService?.shutdown()
-        try { com.gashi.cobbleranked.presentation.command.AdminCommand.pararRecuperacion() } catch (_: Throwable) {}
         _database?.close()
         _config = null
         server = null
