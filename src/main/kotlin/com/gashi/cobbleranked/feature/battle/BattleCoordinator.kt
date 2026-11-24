@@ -49,10 +49,8 @@ class BattleCoordinator(
     private val matchTeams = ConcurrentHashMap<UUID, Map<UUID, List<Pokemon>>>()
 
     // Track matches being ended to prevent duplicate processing (race condition guard)
-    private val endingMatches = ConcurrentHashMap.newKeySet<UUID>()
-
-    /** 2.4.15 · Matches a player left while choosing team or leads (telemetry: the close is DISCONNECT, not CANCEL). */
-    private val leftInSelection = ConcurrentHashMap.newKeySet<UUID>()
+    /** 2.4.16 · One close per match plus the «left during selection» mark (telemetry DISCONNECT, not CANCEL). */
+    private val closes = CloseAdmission()
 
     /**
      * Called on disconnect BEFORE the selection GUIs are cleared: the selector may then fail and cancelMatch win the
@@ -61,7 +59,11 @@ class BattleCoordinator(
     fun noteDisconnect(playerUuid: UUID) {
         runCatching {
             stateManager.getAllMatches().firstOrNull { m -> m.players.any { it.uuid == playerUuid } }?.let { m ->
-                if (m.state is MatchState.TeamSelection || m.state is MatchState.LeadSelection) leftInSelection.add(m.id)
+                // Re-read under the admission lock: no mark once a close was admitted or the match is gone.
+                closes.noteLeft(m.id) {
+                    val s = stateManager.getMatch(m.id)?.state
+                    s is MatchState.TeamSelection || s is MatchState.LeadSelection
+                }
             }
         }
     }
@@ -355,17 +357,16 @@ class BattleCoordinator(
         telemetryReason: com.gashi.cobbleranked.feature.telemetry.TelemetryEndReason? = null,
         battleFacts: (() -> com.gashi.cobbleranked.feature.telemetry.MatchCapture.BattleFacts?)? = null
     ): Boolean {
-        // 2.4.15 · Taken whatever wins the close, so the set never keeps an ended match.
-        leftInSelection.remove(matchId)
-        // Idempotency guard: prevent duplicate endMatch processing (race condition)
-        if (!endingMatches.add(matchId)) {
+        // Idempotency guard: prevent duplicate endMatch processing (race condition). 2.4.16 · Admission also takes
+        // the disconnect mark (this close is told its reason by its caller).
+        if (closes.admit(matchId) == null) {
             CobbleRankedMod.logger.debug("endMatch already in progress for match $matchId, skipping duplicate call")
             return false
         }
 
         val match = stateManager.getMatch(matchId)
         if (match == null) {
-            endingMatches.remove(matchId)
+            closes.release(matchId)
             return false
         }
 
@@ -485,7 +486,7 @@ class BattleCoordinator(
                 stateManager.unregister(matchId)
                 arenaManager.setInUse(match.arena.name, false)
                 matchTeams.remove(matchId)
-                endingMatches.remove(matchId)
+                closes.release(matchId)
 
                 // Clear restrictions for all players
                 match.players.forEach { player ->
@@ -627,7 +628,7 @@ class BattleCoordinator(
     private fun trackBattle(match: Match): (UUID) -> Boolean = { battleId ->
         // Also refuse while endMatch is applying a result: its finally would otherwise never
         // learn about this battle (the state is replaced by Ended) and leave it running.
-        if (stateManager.getMatch(match.id) == null || endingMatches.contains(match.id)) {
+        if (stateManager.getMatch(match.id) == null || closes.isEnding(match.id)) {
             false
         } else {
             // 2.4.5 · Time first, then the id: a close that sees the id (ConcurrentHashMap happens-before) sees the time.
@@ -648,10 +649,10 @@ class BattleCoordinator(
             CobbleRankedMod.logger.debug("cancelMatch: match ${match.id} is no longer registered, skipping")
             return
         }
-        // 2.4.15 · Taken whatever wins the close below, so the set never keeps an ended match.
-        val leftWhileChoosing = leftInSelection.remove(match.id)
-        // Guard: if match is already being ended via endMatch (e.g., disconnect forfeit), skip
-        if (!endingMatches.add(match.id)) {
+        // Guard: if match is already being ended via endMatch (e.g., disconnect forfeit), skip.
+        // 2.4.16 · The same step takes the «left during selection» mark.
+        val leftWhileChoosing = closes.admit(match.id)
+        if (leftWhileChoosing == null) {
             CobbleRankedMod.logger.debug("cancelMatch: match ${match.id} is already ending, skipping")
             return
         }
@@ -755,7 +756,7 @@ class BattleCoordinator(
                 }
             }
         } finally {
-            endingMatches.remove(match.id)
+            closes.release(match.id)
             // Global queue: a player who travelled from another region for this match goes home.
             ServiceLocator.globalQueue?.onMatchClosed(match)
         }
@@ -789,6 +790,7 @@ class BattleCoordinator(
                     PositionService.clear(player.uuid)
                 }
                 stateManager.unregister(match.id)
+                closes.forget(match.id)
                 arenaManager.setInUse(match.arena.name, false)
                 matchTeams.remove(match.id)
                 matchBattles.remove(match.id).also { battleStartTimes.remove(match.id) }
@@ -800,7 +802,7 @@ class BattleCoordinator(
     }
 
     /** True while endMatch is applying this match's result (it is still registered meanwhile). */
-    fun isEnding(matchId: UUID): Boolean = endingMatches.contains(matchId)
+    fun isEnding(matchId: UUID): Boolean = closes.isEnding(matchId)
 
     /**
      * Teleport players to arena and run 5-second countdown.
@@ -891,7 +893,7 @@ class BattleCoordinator(
         val arenaWorld = server.getWorld(arenaWorldKey) ?: return false
         val deadline = System.currentTimeMillis() + maxWaitMs
         // A match that is closing must never pull its players back into the arena.
-        fun stillOpen() = stateManager.getMatch(match.id) != null && !endingMatches.contains(match.id)
+        fun stillOpen() = stateManager.getMatch(match.id) != null && !closes.isEnding(match.id)
         var goodChecks = 0
         while (System.currentTimeMillis() < deadline) {
             if (!stillOpen()) return false
@@ -940,7 +942,7 @@ class BattleCoordinator(
      * and within [ARRIVAL_RADIUS] of their own spot right now. Used inside the battle-creation task.
      */
     fun atArenaPositionsNow(match: Match): Boolean {
-        if (stateManager.getMatch(match.id) == null || endingMatches.contains(match.id)) return false
+        if (stateManager.getMatch(match.id) == null || closes.isEnding(match.id)) return false
         val arenaWorldKey = RegistryKey.of(RegistryKeys.WORLD, match.arena.world)
         return match.players.withIndex().all { (index, mp) ->
             val p = getPlayer(mp.uuid) ?: return@all false

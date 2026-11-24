@@ -100,36 +100,50 @@ object TelemetryStore {
      * 2.4.2 · Tables created by 2.4.0/2.4.1 (Pruebas only): add match.outcome, make match_log.sha256 nullable
      * (unknown when the protocol was cut at capture). 2.4.4 · add match.matched_at. Safe to re-run: each change only when still missing.
      */
-    private fun migrate(conn: Connection, scope: String, mysql: Boolean) {
-        val md = conn.metaData
-        fun column(table: String, col: String): java.sql.ResultSet? {
-            for (t in listOf(table, table.uppercase())) {
-                val rs = md.getColumns(conn.catalog, null, t, null)
-                while (rs.next()) if (rs.getString("COLUMN_NAME").equals(col, true)) return rs
-                rs.close()
+    private fun migrate(conn: Connection, scope: String, mysql: Boolean) = migrate(conn, scope, mysql) { t, c -> columnInfo(conn, mysql, t, c) }
+
+    /** What the migration needs to know of one existing column. */
+    internal class ColInfo(val nullable: Boolean, val size: Int?)
+
+    /**
+     * 2.4.16 · One plain, parameterised query per column (information_schema on MariaDB, pragma_table_info on
+     * SQLite), so it goes through the telemetry gate like any statement. Driver metadata calls (getColumns) are not
+     * used: Connector/J runs several queries inside one of them, past a single gate check.
+     */
+    internal fun columnInfo(conn: Connection, mysql: Boolean, table: String, col: String): ColInfo? {
+        val sql = if (mysql)
+            "SELECT IS_NULLABLE, CHARACTER_MAXIMUM_LENGTH FROM information_schema.COLUMNS " +
+                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?"
+        else
+            "SELECT CASE WHEN \"notnull\" = 1 THEN 'NO' ELSE 'YES' END, type FROM pragma_table_info(?) WHERE lower(name) = lower(?)"
+        return conn.prepareStatement(sql).use { ps ->
+            ps.queryTimeout = 10
+            ps.setString(1, table); ps.setString(2, col)
+            ps.executeQuery().use { rs ->
+                if (!rs.next()) return null
+                val nullable = rs.getString(1) == "YES"
+                val size = if (mysql) rs.getLong(2).takeUnless { rs.wasNull() }?.toInt()
+                    else rs.getString(2)?.let { Regex("""\((\d+)\)""").find(it)?.groupValues?.get(1)?.toInt() }
+                ColInfo(nullable, size)
             }
-            return null
         }
+    }
+
+    /** [info] is the column lookup (tests pass their own to check the MariaDB-only steps). */
+    internal fun migrate(conn: Connection, scope: String, mysql: Boolean, info: (String, String) -> ColInfo?) {
         conn.createStatement().use { st ->
             st.queryTimeout = 10
-            val out = column(matchT(scope), "outcome")
-            if (out == null) st.execute("ALTER TABLE ${matchT(scope)} ADD COLUMN outcome VARCHAR(8) NULL") else out.close()
+            if (info(matchT(scope), "outcome") == null) st.execute("ALTER TABLE ${matchT(scope)} ADD COLUMN outcome VARCHAR(8) NULL")
             // 2.4.4 · started_at is now the battle creation; the matching time moved to its own column.
-            val matched = column(matchT(scope), "matched_at")
-            if (matched == null) st.execute("ALTER TABLE ${matchT(scope)} ADD COLUMN matched_at BIGINT NULL") else matched.close()
+            if (info(matchT(scope), "matched_at") == null) st.execute("ALTER TABLE ${matchT(scope)} ADD COLUMN matched_at BIGINT NULL")
             if (mysql) {
-                val sha = column(logT(scope), "sha256")
-                val notNull = sha?.let { rs -> (rs.getString("IS_NULLABLE") == "NO").also { rs.close() } } == true
-                if (notNull) st.execute("ALTER TABLE ${logT(scope)} MODIFY sha256 CHAR(64) NULL")
+                if (info(logT(scope), "sha256")?.nullable == false) st.execute("ALTER TABLE ${logT(scope)} MODIFY sha256 CHAR(64) NULL")
                 // 2.4.5 · region holds the full server id (writers keeps up to 64 chars).
-                val reg = column(matchT(scope), "region")
-                val size = reg?.let { rs -> rs.getInt("COLUMN_SIZE").also { rs.close() } } ?: 64
-                if (size < 64) st.execute("ALTER TABLE ${matchT(scope)} MODIFY region VARCHAR(64) NULL")
+                if ((info(matchT(scope), "region")?.size ?: 64) < 64) st.execute("ALTER TABLE ${matchT(scope)} MODIFY region VARCHAR(64) NULL")
                 // 2.4.15 · Team ids are kept whole: the team columns grow to TEAM_COL.
                 for (p in listOf("a", "b")) {
-                    val team = column(matchT(scope), "${p}_team")
-                    val n = team?.let { rs -> rs.getInt("COLUMN_SIZE").also { rs.close() } } ?: TEAM_COL
-                    if (n < TEAM_COL) st.execute("ALTER TABLE ${matchT(scope)} MODIFY ${p}_team VARCHAR($TEAM_COL) NULL")
+                    if ((info(matchT(scope), "${p}_team")?.size ?: TEAM_COL) < TEAM_COL)
+                        st.execute("ALTER TABLE ${matchT(scope)} MODIFY ${p}_team VARCHAR($TEAM_COL) NULL")
                 }
             }
         }

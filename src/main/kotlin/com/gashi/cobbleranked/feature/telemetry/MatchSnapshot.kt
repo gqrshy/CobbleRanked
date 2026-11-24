@@ -170,9 +170,27 @@ data class MatchSnapshot(
          * TelemetryStore.TEAM_COL column; a longer id (none in Cobblemon) is left out, never cut.
          */
         internal fun teamJson(team: List<String>): String =
-            team.take(6).map { n -> n.lowercase().filter { it in 'a'..'z' || it in '0'..'9' || it == '-' } }
+            team.take(6).map(::teamId)
                 .filter { it.length <= TEAM_ID_MAX }
                 .joinToString(",", "[", "]") { "\"" + it + "\"" }
+
+        /**
+         * 2.4.16 · [a-z0-9-] id that keeps forms apart: «!» and «?» (Unown) become words, «%» (Zygarde) «pct», spaces
+         * and «_» a dash; «.», «'», «’» and «:» (Mr. Mime, Farfetch’d, Oricorio-Pa'u, Type: Null) are dropped; any
+         * other character is written as x + its 4 hex digits. Checked against Cobblemon 1.8.4: 1421 ids, all distinct,
+         * longest 25 (E:/tmp/ranked-wt-fase1/catalogo/formas.mjs).
+         */
+        internal fun teamId(name: String): String = buildString {
+            for (ch in name.lowercase()) when {
+                ch == '!' -> append("exclamation")
+                ch == '?' -> append("question")
+                ch == '%' -> append("pct")
+                ch == ' ' || ch == '_' -> append('-')
+                ch == '.' || ch == '\'' || ch == '\u2019' || ch == ':' -> {}
+                ch in 'a'..'z' || ch in '0'..'9' || ch == '-' -> append(ch)
+                else -> append('x').append(String.format("%04x", ch.code))
+            }
+        }
 
         const val TEAM_ID_MAX = 64
     }

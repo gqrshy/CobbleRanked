@@ -56,7 +56,7 @@ class MatchSnapshotTest {
         assertEquals(p1.toString(), s.b.uuid)
         assertEquals(p1.toString(), s.winnerUuid)
         assertEquals(3, s.b.alive); assertEquals(6, s.b.teamSize); assertEquals(40, s.b.hpPct)
-        assertEquals("[\"garchomp\",\"mrmime\"]", s.b.team)
+        assertEquals("[\"garchomp\",\"mr-mime\"]", s.b.team)
         assertEquals(1, s.b.rank); assertNull(s.a.rank)
         assertEquals(1500, s.b.elo); assertNull(s.a.elo, "unknown is null, never 0")
     }
