@@ -56,11 +56,11 @@ object MatchCapture {
      * player forfeited from its battle UI (endResult = FORFEIT, set before BATTLE_VICTORY in 1.8.3/1.8.4), else
      * null (the MatchResult's own reason). Read by reflection: the compile jar (1.8.1) has no endResult. Never throws.
      */
-    internal fun endReasonOf(result: MatchResult, override: String?): String = override ?: result.reason.name
+    internal fun endReasonOf(result: MatchResult, override: TelemetryEndReason?): String = override?.name ?: result.reason.name
 
-    fun nativeEndReason(battle: Any): String? = runCatching {
+    fun nativeEndReason(battle: Any): TelemetryEndReason? = runCatching {
         val r = battle.javaClass.getMethod("getEndResult").invoke(battle)
-        if (r != null && r.toString() == "FORFEIT") "FORFEIT" else null
+        if (r != null && r.toString() == "FORFEIT") TelemetryEndReason.FORFEIT else null
     }.getOrNull()
 
     /** 2.4.10 · Drop expired references (telemetry worker, once a minute). Never throws. */
@@ -157,7 +157,7 @@ object MatchCapture {
      */
     fun capture(
         match: Match, result: MatchResult, battleId: UUID?, battleStartedAt: Long? = null, facts: (() -> BattleFacts?)? = null,
-        draw: Boolean = false, reason: String? = null
+        draw: Boolean = false, reason: TelemetryEndReason? = null
     ): MatchSnapshot? = runCatching {
         // 2.4.4 · The telemetry start is fixed BEFORE anything is read: the snapshot carries it, and admit only
         // accepts it while that same start is running.

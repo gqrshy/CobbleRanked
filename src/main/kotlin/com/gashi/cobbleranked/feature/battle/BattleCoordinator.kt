@@ -330,13 +330,14 @@ class BattleCoordinator(
      * only, kept out of MatchResult). Returns true when this call admitted the close (false = already closing or gone).
      * 2.4.11 · [telemetryReason] = end_reason stored by telemetry when the game's reason is not the real cause
      * (Cobblemon's own forfeit arrives as a victory = BATTLE_END; the AFK loss is FORFEIT for the queue penalty).
+     * 2.4.12 · Typed, and passed by every branch whose game reason hides the cause (see TelemetryEndReason).
      * Telemetry only: the game keeps [result] as is.
      */
     fun closeMatch(
         matchId: UUID,
         result: MatchResult,
         draw: Boolean = false,
-        telemetryReason: String? = null,
+        telemetryReason: com.gashi.cobbleranked.feature.telemetry.TelemetryEndReason? = null,
         battleFacts: (() -> com.gashi.cobbleranked.feature.telemetry.MatchCapture.BattleFacts?)? = null
     ): Boolean {
         // Idempotency guard: prevent duplicate endMatch processing (race condition)

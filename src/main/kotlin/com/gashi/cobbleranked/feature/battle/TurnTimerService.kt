@@ -353,13 +353,15 @@ object TurnTimerService {
                 if (since != null && System.currentTimeMillis() - since >= ORPHAN_GRACE_MS) {
                     orphanFirstSeen.remove(match.id)
                     logger.error("[Watchdog] Match ${match.id} lleva >${ORPHAN_GRACE_MS / 1000}s en InProgress sin battle en el registro — cerrando como empate (sin ELO) para desatascar.")
-                    ServiceLocator.battleCoordinator.endMatch(
+                    // 2.4.12 · Telemetry stores BATTLE_GONE (the game keeps ADMIN_CANCEL: no ELO).
+                    ServiceLocator.battleCoordinator.closeMatch(
                         match.id,
                         com.gashi.cobbleranked.core.model.match.MatchResult(
                             emptyList(),
                             emptyList(),
                             com.gashi.cobbleranked.core.model.match.EndReason.ADMIN_CANCEL
-                        )
+                        ),
+                        telemetryReason = com.gashi.cobbleranked.feature.telemetry.TelemetryEndReason.BATTLE_GONE
                     )
                 }
                 continue
@@ -518,7 +520,7 @@ object TurnTimerService {
             battle.writeShowdownAction(line!!)
         } catch (e: Exception) {
             logger.error("[Watchdog] Dead-state recovery FAILED for ${actor.uuid} — force-ending match to avoid a permanent freeze", e)
-            forceEndForStall(actor)
+            forceEndForStall(actor, com.gashi.cobbleranked.feature.telemetry.TelemetryEndReason.RECOVERY_FAIL)
         }
     }
 
@@ -661,7 +663,8 @@ object TurnTimerService {
                 "Estado: ${describeBattle(battle)}"
         )
         clearStall(battleId)
-        ServiceLocator.battleCoordinator.endMatch(
+        // 2.4.12 · Telemetry stores ENGINE_STALL (the game keeps ADMIN_CANCEL: no ELO).
+        ServiceLocator.battleCoordinator.closeMatch(
             matchId,
             MatchResult(
                 winnerUuids = emptyList(),
@@ -669,7 +672,8 @@ object TurnTimerService {
                 reason = EndReason.ADMIN_CANCEL,
                 faintedCounts = faintedCounts,
                 hpRemaining = hpRemaining
-            )
+            ),
+            telemetryReason = com.gashi.cobbleranked.feature.telemetry.TelemetryEndReason.ENGINE_STALL
         )
     }
 
@@ -802,7 +806,7 @@ object TurnTimerService {
                     loserUuids = listOf(playerUuid),
                     reason = EndReason.FORFEIT
                 ),
-                telemetryReason = "AFK"
+                telemetryReason = com.gashi.cobbleranked.feature.telemetry.TelemetryEndReason.AFK
             )
         } catch (e: Exception) {
             logger.error("[AFK] fallo evaluando inaccion en battle $battleId: ${e.message}", e)
@@ -970,7 +974,8 @@ object TurnTimerService {
      * Absolute last resort so a battle can NEVER hang: the actor that could not produce a legal
      * action forfeits; the opponent(s) win.
      */
-    private fun forceEndForStall(actor: BattleActor) {
+    /** [telemetryReason] = the real cause when no clock ran out (2.4.12); null = the turn clock did (TIMEOUT). */
+    private fun forceEndForStall(actor: BattleActor, telemetryReason: com.gashi.cobbleranked.feature.telemetry.TelemetryEndReason? = null) {
         val battle = actor.battle ?: return
         val battleId = battle.battleId
         val matchId = ServiceLocator.battleStateManager.getAllMatches().firstOrNull { match ->
@@ -979,13 +984,14 @@ object TurnTimerService {
         }?.id ?: return
         val stalledUuid = actor.getPlayerUUIDs().firstOrNull()
         val winners = battle.actors.flatMap { it.getPlayerUUIDs() }.filter { it != stalledUuid }
-        ServiceLocator.battleCoordinator.endMatch(
+        ServiceLocator.battleCoordinator.closeMatch(
             matchId,
             MatchResult(
                 winnerUuids = winners,
                 loserUuids = if (stalledUuid != null) listOf(stalledUuid) else emptyList(),
                 reason = EndReason.TIMEOUT
-            )
+            ),
+            telemetryReason = telemetryReason
         )
     }
 
@@ -1060,7 +1066,9 @@ object TurnTimerService {
                 reason = EndReason.TIMEOUT
             ),
             // 2.4.4 · Both teams at zero is a real draw (telemetry outcome DRAW, not «no result»).
-            draw = true
+            draw = true,
+            // 2.4.12 · No clock ran out: telemetry stores KNOCKOUT (the game keeps TIMEOUT).
+            telemetryReason = com.gashi.cobbleranked.feature.telemetry.TelemetryEndReason.KNOCKOUT
         )
     }
 }

@@ -98,7 +98,12 @@ object PlayerConnectionListener {
                 )
         }
 
-        ServiceLocator.battleCoordinator.endMatch(match.id, result)
+        // 2.4.12 · A disconnect during selection is stored as DISCONNECT by telemetry (the game keeps ADMIN_CANCEL).
+        val inSelection = state is MatchState.TeamSelection || state is MatchState.LeadSelection
+        ServiceLocator.battleCoordinator.closeMatch(
+            match.id, result,
+            telemetryReason = if (inSelection) com.gashi.cobbleranked.feature.telemetry.TelemetryEndReason.DISCONNECT else null
+        )
     }
 
     private fun handleJoin(player: ServerPlayerEntity) {

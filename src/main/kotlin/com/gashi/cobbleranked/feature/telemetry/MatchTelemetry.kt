@@ -64,6 +64,16 @@ object MatchTelemetry {
         val readers = Semaphore(1)
         @Volatile var thread: Thread? = null
         @Volatile var purgeThread: Thread? = null
+        // 2.4.12 · This start's own counters and clocks: a writer that outlives its stop() (stuck in a JDBC call
+        // past the drain budget) only ever touches its own, never the next start's.
+        val dropped = AtomicLong()
+        val failed = AtomicLong()
+        val written = AtomicLong()
+        @Volatile var lastWarn = 0L
+        /** Drops already reported in the log (the writer thread reports them, never the producer). */
+        @Volatile var reportedDrops = 0L
+        @Volatile var lastDropLog = 0L
+        @Volatile var lastPrune = 0L
     }
 
     /** One deferred read: [done] = the snapshot with its facts (server task ran), [submitted] = endMatch reached finally. */
@@ -94,15 +104,9 @@ object MatchTelemetry {
     private val cfg get() = ServiceLocator.config.battle.antiWinTrade.telemetry
 
     @Volatile private var rt: Runtime? = null
+    /** The last start that ran (kept after stop() so [stats] still reads its counters). */
+    @Volatile private var lastRt: Runtime? = null
     private val generations = AtomicLong()
-
-    private val dropped = AtomicLong()
-    private val failed = AtomicLong()
-    private val written = AtomicLong()
-    @Volatile private var lastWarn = 0L
-    /** Drops already reported in the log (the writer thread reports them, never the producer). */
-    @Volatile private var reportedDrops = 0L
-    @Volatile private var lastDropLog = 0L
 
     /** Most protocol entries copied per match (newest kept); over it log_stats is marked partial. */
     internal const val MAX_LOG_ENTRIES = 20_000
@@ -122,6 +126,8 @@ object MatchTelemetry {
     @Volatile internal var testBeatEveryMs = 0L
     /** Runs before each purge statement on the purge thread (tests stall it). */
     @Volatile internal var testPurgeHook: (() -> Unit)? = null
+    /** Runs inside each write, before the SQL (tests hold a writer there across a stop/start). */
+    @Volatile internal var testWriteHook: (() -> Unit)? = null
 
     /**
      * Name of this server in rows and in `writers`: telemetry.serverId when set, else the id of the queue
@@ -167,6 +173,7 @@ object MatchTelemetry {
         if (rt != null) return
         val r = Runtime(generations.incrementAndGet(), ds, reader, purge, scope, mysql, serverId, version, capture, queueSize)
         rt = r
+        lastRt = r
         r.thread = Thread({ loop(r) }, "CobbleRanked-Telemetria").apply { isDaemon = true; start() }
         if (purge != null) {
             r.purgeThread = Thread({ purgeLoop(r) }, "CobbleRanked-Telemetria-purga").apply { isDaemon = true; priority = Thread.MIN_PRIORITY; start() }
@@ -250,6 +257,8 @@ object MatchTelemetry {
             ex.execute {
                 try {
                     safe {
+                        // 2.4.12 · Queued before a stop(): its start is gone, so the battle is never read for it.
+                        if (!current(r)) return@safe
                         // 2.4.4 · A stopping server runs execute() inline on the CALLER (a timer thread): never read
                         // the battle off the server thread; the row keeps those fields NULL.
                         val done = if (ex.isOnThread) MatchCapture.completeOnServerThread(snap) else snap.copy(needsFacts = false)
@@ -290,24 +299,27 @@ object MatchTelemetry {
         offer(r, snap.copy(battleLog = log, needsFacts = false))
     }
 
+    /** 2.4.12 · [r] is still the running start (not stopped, not replaced). */
+    private fun current(r: Runtime): Boolean = rt === r && r.admitting
+
     private fun offer(r: Runtime, snap: MatchSnapshot) {
-        if (!r.admitting || rt !== r) return
+        if (!current(r)) return
         r.admitted.remove(snap.matchId)
         val log = snap.battleLog
         val job = Job(snap.copy(battleLog = null), log, snap.logCut)
         while (!r.queue.offer(job)) {
-            if (r.queue.poll() != null) countDrop()
+            if (r.queue.poll() != null) countDrop(r)
         }
     }
 
     /** Producer side: count only. The writer thread logs it ([reportDrops]): a blocked log never reaches the close. */
-    private fun countDrop() { dropped.incrementAndGet() }
+    private fun countDrop(r: Runtime) { r.dropped.incrementAndGet() }
 
-    private fun reportDrops(now: Long) {
-        val n = dropped.get()
-        if (n == reportedDrops) return
-        if (reportedDrops != 0L && now - lastDropLog < 60_000L) return
-        reportedDrops = n; lastDropLog = now
+    private fun reportDrops(r: Runtime, now: Long) {
+        val n = r.dropped.get()
+        if (n == r.reportedDrops) return
+        if (r.reportedDrops != 0L && now - r.lastDropLog < 60_000L) return
+        r.reportedDrops = n; r.lastDropLog = now
         CobbleRankedMod.logger.warn("[Telemetria] cola llena: descartadas $n filas (las más viejas)")
     }
 
@@ -333,7 +345,7 @@ object MatchTelemetry {
                         lastBeat = now
                     } catch (e: Throwable) {
                         lastBeat = now - (every - minOf(every, 10_000L))   // retry in ~10 s
-                        warn("latido: ${e.javaClass.simpleName}: ${e.message}")
+                        warn(r, "latido: ${e.javaClass.simpleName}: ${e.message}")
                     }
                 }
                 if (!r.schemaReady) {
@@ -342,7 +354,7 @@ object MatchTelemetry {
                         r.schemaReady = true
                         CobbleRankedMod.logger.info("[Telemetria] lista: tablas wt_${r.scope}_* comprobadas (captura=${if (r.capture) "sí" else "no"})")
                     } catch (e: Throwable) {
-                        warn("esquema pendiente: ${e.javaClass.simpleName}: ${e.message}")
+                        warn(r, "esquema pendiente: ${e.javaClass.simpleName}: ${e.message}")
                     }
                 }
             }
@@ -351,11 +363,13 @@ object MatchTelemetry {
                     if (!r.schemaReady) throw IllegalStateException("esquema no listo")
                     write(r, j)
                 } catch (e: Throwable) {
-                    failed.incrementAndGet()
-                    warn("fila ${j.snap.matchId} perdida: ${e.javaClass.simpleName}: ${e.message}")
+                    r.failed.incrementAndGet()
+                    if (rt === r) warn(r, "fila ${j.snap.matchId} perdida: ${e.javaClass.simpleName}: ${e.message}")
                 }
+                // 2.4.12 · Back from a blocking write: a start that was replaced meanwhile touches nothing shared.
+                if (rt !== r) break
             }
-            reportDrops(now)
+            reportDrops(r, now)
             pruneExtras(r, now)
         }
     }
@@ -369,6 +383,7 @@ object MatchTelemetry {
             ?.let { if (j.logCut) it.copy(partial = true) else it }
         val packed = if (log != null && runCatching { cfg.storeLog }.getOrDefault(true)) runCatching { TelemetryStore.pack(log) }.getOrNull() else null
         withConn(r) { c ->
+            testWriteHook?.invoke()
             if (testWriteDelayMs > 0) Thread.sleep(testWriteDelayMs)
             if (testWriteFails) throw java.sql.SQLException("injected write failure")
             TelemetryStore.insertMatch(c, r.scope, r.mysql, s, x, stats?.toJson()?.take(8000), System.currentTimeMillis())
@@ -379,7 +394,7 @@ object MatchTelemetry {
                 TelemetryStore.insertLog(c, r.scope, r.mysql, s.matchId, "COBBLEMON", p, System.currentTimeMillis())
             }
         }
-        written.incrementAndGet()
+        r.written.incrementAndGet()
     }
 
     private fun <T> withConn(r: Runtime, block: (java.sql.Connection) -> T): T = r.pool.connection.use { c -> block(c) }
@@ -407,7 +422,7 @@ object MatchTelemetry {
                 } catch (_: InterruptedException) {
                     break
                 } catch (e: Throwable) {
-                    if (purgeAlive(r)) warn("purga de registros falló: ${e.javaClass.simpleName}: ${e.message}")
+                    if (purgeAlive(r)) warn(r, "purga de registros falló: ${e.javaClass.simpleName}: ${e.message}")
                     System.currentTimeMillis() + PURGE_RETRY_MS
                 }
             }
@@ -446,23 +461,22 @@ object MatchTelemetry {
         return deleted
     }
 
-    @Volatile private var lastPrune = 0L
-
     /** 2.4.3 · Expiry once a minute whatever the volume (a few leftovers expire too). */
     private fun pruneExtras(r: Runtime, now: Long) {
-        if (now - lastPrune < 60_000L) return
-        lastPrune = now
+        if (now - r.lastPrune < 60_000L) return
+        r.lastPrune = now
         r.extrasAt.entries.removeIf { e -> (now - e.value > 30 * 60_000L).also { old -> if (old) r.extras.remove(e.key) } }
         r.pending.entries.removeIf { e -> now - e.value.at > 10 * 60_000L }
         r.admitted.entries.removeIf { e -> now - e.value > 30 * 60_000L }
-        MatchCapture.sweepHeld()
+        // 2.4.12 · The held-battle cache is shared: only the running start sweeps it.
+        if (current(r)) MatchCapture.sweepHeld()
     }
 
-    private fun warn(msg: String) {
+    private fun warn(r: Runtime, msg: String) {
         val now = System.currentTimeMillis()
-        if (now - lastWarn < 60_000L) return
-        lastWarn = now
-        CobbleRankedMod.logger.warn("[Telemetria] $msg (perdidas=${failed.get()} descartadas=${dropped.get()} escritas=${written.get()})")
+        if (now - r.lastWarn < 60_000L) return
+        r.lastWarn = now
+        CobbleRankedMod.logger.warn("[Telemetria] $msg (perdidas=${r.failed.get()} descartadas=${r.dropped.get()} escritas=${r.written.get()})")
     }
 
     /** Outcome of [readHistory]. */
@@ -517,18 +531,18 @@ object MatchTelemetry {
             Thread({ pools.forEach { p -> runCatching { p.close() } } }, "CobbleRanked-Telemetria-cierre")
                 .apply { isDaemon = true; start() }
         }
-        CobbleRankedMod.logger.info("[Telemetria] parada: escritas=${written.get()} perdidas=${failed.get()} descartadas=${dropped.get()} sin escribir al apagar=$left")
+        CobbleRankedMod.logger.info("[Telemetria] parada: escritas=${r.written.get()} perdidas=${r.failed.get()} descartadas=${r.dropped.get()} sin escribir al apagar=$left")
     }
 
-    internal fun stats(): Triple<Long, Long, Long> = Triple(written.get(), failed.get(), dropped.get())
+    /** Counters of the running start, or of the last one after stop() (tests). */
+    internal fun stats(): Triple<Long, Long, Long> =
+        (rt ?: lastRt)?.let { Triple(it.written.get(), it.failed.get(), it.dropped.get()) } ?: Triple(0L, 0L, 0L)
 
     internal fun resetForTest() {
         stop(0)
-        dropped.set(0); failed.set(0); written.set(0)
-        testWriteDelayMs = 0; testWriteFails = false; testExecutor = null; testBeatEveryMs = 0; testPurgeHook = null
-        reportedDrops = 0; lastDropLog = 0; lastPrune = 0
+        lastRt = null
+        testWriteDelayMs = 0; testWriteFails = false; testExecutor = null; testBeatEveryMs = 0; testPurgeHook = null; testWriteHook = null
         MatchCapture.testBattleReader = null
         MatchCapture.clearHeld()
-        lastWarn = 0
     }
 }

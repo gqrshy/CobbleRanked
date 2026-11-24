@@ -258,9 +258,11 @@ object BattleTimerService {
                     "[BattleTimer] Match $matchId: " + (if (noPlayers) "no player online" else "battle $battleId is gone") +
                         " — closing it (no ELO) instead of leaving it open"
                 )
-                coordinator.endMatch(
+                // 2.4.12 · A vanished battle is stored as BATTLE_GONE by telemetry (the game keeps ADMIN_CANCEL).
+                coordinator.closeMatch(
                     matchId,
-                    MatchResult(emptyList(), emptyList(), if (noPlayers) EndReason.DISCONNECT else EndReason.ADMIN_CANCEL)
+                    MatchResult(emptyList(), emptyList(), if (noPlayers) EndReason.DISCONNECT else EndReason.ADMIN_CANCEL),
+                    telemetryReason = if (noPlayers) null else com.gashi.cobbleranked.feature.telemetry.TelemetryEndReason.BATTLE_GONE
                 )
                 Unit
             } else {

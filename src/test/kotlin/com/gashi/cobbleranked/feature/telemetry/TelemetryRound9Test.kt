@@ -105,7 +105,7 @@ class TelemetryRound9Test {
     // Cobblemon's own forfeit (endResult = FORFEIT before BATTLE_VICTORY) is told apart from a normal victory.
     @Test
     fun nativeForfeitIsReadFromTheBattle() {
-        assertEquals("FORFEIT", MatchCapture.nativeEndReason(FakeBattle(FakeEnd.FORFEIT)))
+        assertEquals(TelemetryEndReason.FORFEIT, MatchCapture.nativeEndReason(FakeBattle(FakeEnd.FORFEIT)))
         assertNull(MatchCapture.nativeEndReason(FakeBattle(FakeEnd.VICTORY)))
         assertNull(MatchCapture.nativeEndReason(FakeBattle(null)))
         assertNull(MatchCapture.nativeEndReason(Any()), "no endResult: never throws")
@@ -115,7 +115,7 @@ class TelemetryRound9Test {
     @Test
     fun telemetryReasonOverridesOnlyTheStoredReason() {
         val r = MatchResult(listOf(UUID.randomUUID()), listOf(UUID.randomUUID()), EndReason.FORFEIT)
-        assertEquals("AFK", MatchCapture.endReasonOf(r, "AFK"))
+        assertEquals("AFK", MatchCapture.endReasonOf(r, TelemetryEndReason.AFK))
         assertEquals("FORFEIT", MatchCapture.endReasonOf(r, null))
         assertEquals(EndReason.FORFEIT, r.reason)
     }
