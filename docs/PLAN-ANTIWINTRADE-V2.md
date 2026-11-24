@@ -547,7 +547,16 @@ primero: con `RETENIDA` devuelven «retenida» (un resultado distinto de «0 fal
 - Decaimiento por inactividad y mínimos de partidas para premio (decisión aparte).
 - MongoDB/SQLite como almacenamiento real.
 
-## 11. Decisiones que necesita Felix
+## 11. Decisiones de Felix (2026-11-24, ~11:50 hora RD)
+
+- **Plan aprobado** tal cual: se empieza por la fase 1 (2.4.0).
+- **Aprobación automática del podio: 72 h desde que el informe sale en Discord**, con tope de 7 días desde el cierre
+  (`autoApproveHours: 72`).
+- **Anular y aprobar el podio: solo Directores y Owner** (`rolesDeciden`); Revisar/Limpio: Profesores, Directores y
+  Owner.
+- **Ticket #0072: sin pruebas, se mantiene la clasificación de Season 4.**
+
+Preguntas que se le hicieron:
 
 1. OK al plan (o cambios).
 2. Pago de temporada retenido hasta el visto bueno: ¿aprobación automática a las 72 h desde que el informe sale en

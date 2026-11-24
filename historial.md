@@ -1,5 +1,21 @@
 # historial · CobbleRanked
 
+## 2026-11-24 15:50 UTC · plan anti win-trade v2 CERRADO y aprobado por Felix · SOLO PLAN
+- **Pedido:** cerrar el plan con Codex y pedir a Felix OK y decisiones (relevo de «Ranked: plan anti-wintrade v2 + panel staff»).
+- **Codex:** ronda 1 (`E:/tmp/ranked-wt2/codex-plan1`) 25 hallazgos y ronda 2 (`codex-plan2`) 18 (4 regresiones de los
+  arreglos), los 43 resueltos en el plan y marcados en `hallazgos.jsonl` (0 abiertos). Cambios de fondo: barrera de ELO
+  (las dos escrituras + `wt_rated` en una transacción con bloqueo de la temporada, decaimiento incluido), cierre único
+  con estados recuperables, clasificación final materializada y versionada (`wt_final`) con reglas y premios congelados,
+  una sola puerta para las 5 rutas de premios, el bot solo inserta órdenes, `staff_void` aparte de `wt_log`, ajuste y
+  anulación en la misma versión (2.4.x), activación solo con todos los escritores (Pruebas incluido) en versión nueva,
+  arrastre en una transacción y sin partidas puntuables hasta completarlo, telemetría con conexión propia.
+- **Felix (~11:50 hora RD):** plan OK; aprobación automática del podio 72 h desde que el informe sale en Discord (tope
+  7 días); anular/aprobar solo Directores y Owner; ticket #0072 sin pruebas, se mantiene Season 4.
+- **Commits:** f42cdf5 (v2), 8c04e32 (v3), y el de las decisiones. Nada construido ni desplegado.
+- **Pendiente:** construir la fase 1 (telemetría 2.4.0) → relevo «Ranked: fase 1 anti-wintrade (telemetría 2.4.0)».
+  El código de las fases 4-5 llevará sus rondas de Codex hasta «Sin hallazgos».
+Cierre: queda abierta — fase 1 en el relevo «Ranked: fase 1 anti-wintrade (telemetría 2.4.0)» (encargo `E:/tmp/relevos/2026-11-24-ranked-antiwintrade-fase1.md`)
+
 ## 2026-11-24 · plan anti win-trade v2 + canal de staff #ranked-control (ticket #0072) · SOLO PLAN
 - **Pedido (Felix):** «Plan completo» tras el ticket #0072 (sin pruebas de wintrade: la BD no guarda turnos, duración ni ELO por partida).
 - **Hecho:** `docs/PLAN-ANTIWINTRADE-V2.md` (5 fases: datos por partida en `wt_<scope>_match`; motor de señales 0-100 en el bot
