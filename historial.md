@@ -1,5 +1,12 @@
 # historial · CobbleRanked
 
+## 2026-11-24 20:50 UTC · 2.4.9-2.4.10 telemetría: cierres 7 y 8 de Codex · EN CURSO
+- **Cierre 7** (H96/H97) → 2.4.9 (d6a8c12): batalla retenida desde su creación (HeldBattles) para cierres en los que Cobblemon ya la quitó; ganador sin perdedor deja de guardarse como victoria.
+- **Cierre 8** (H98-H100 + H17) → 2.4.10 (917d22a): batallas retenidas solo con la captura activa, se sueltan tras leerlas, barrido cada minuto y vaciado al parar; el estado Ended y MATCH_ENDED vuelven a recibir el mismo resultado; plan §7.1 con inventario explícito de escritores (H17).
+- **Verificado:** 178 JUnit (los tests de tiempos fallaron 2 de 4 pasadas completas con el PC cargado y pasan solos y en la pasada siguiente); Pruebas arrancó 2.4.9 (20:25 UTC, writers `pruebasmods 2.4.9`); cambio a 2.4.10 en marcha.
+- **Cierre 9** (`xhigh --cierre`) lanzado 20:50 UTC en `E:/tmp/ranked-wt-fase1/codex-cierre9/`.
+Cierre: queda abierta — esta conversación (cierre 9, armado de Kanto/Kalos, primeras filas tras el reinicio)
+
 ## 2026-11-24 20:00 UTC · Regulación nueva de dobles (Season 5, solo config `season_presets/default.yml`)
 - **Pedido:** dobles con la lista de Felix (1 restringido máx., míticos/movimientos/objetos/habilidades fuera, solo mega y tera); individuales sin tocar.
 - **Hallazgo:** el preset viejo tenía `restrictedCount: 2` sin `restrictedPokemon` → el límite de restringidos nunca se aplicaba.
