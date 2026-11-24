@@ -123,13 +123,16 @@ object RankedExtra {
      */
     private fun luego(p: ServerPlayerEntity, n: Long, pago: Boolean, m: Long, aviso: Pair<Boolean, String>?, f: () -> Unit) {
         ServiceLocator.server?.execute {
-            if (p.isRemoved || !TiendaV3.publica(pago, nav[p.uuid]?.get() == n, propio(p.uuid) == m)) return@execute
+            if (p.isRemoved) return@execute
             // 2.3.23 · a match step (ready check, team, lead) is waiting on the player: no shop screen opens over it;
-            // the answer to a payment still reaches them, in the chat (Codex cierre 20)
+            // the answer to a payment still reaches them, in the chat (Codex cierre 20). 2.3.26 · checked BEFORE the
+            // navigation filter: a button of the match step moves the shop's counter, and must not drop the payment's
+            // answer (Codex cierre 24)
             if (RankedMenu.tienePaso(p.uuid)) {
                 if (pago && aviso != null) avisoEnChat(p, aviso)
                 return@execute
             }
+            if (!TiendaV3.publica(pago, nav[p.uuid]?.get() == n, propio(p.uuid) == m)) return@execute
             f()
         }
     }

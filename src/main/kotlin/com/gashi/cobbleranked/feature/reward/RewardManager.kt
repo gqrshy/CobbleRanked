@@ -135,7 +135,8 @@ class RewardManager(
     /**
      * True when the row was written (inserted, refreshed or identical) and its ticket was requested.
      * 2.3.26 · With [confirmarSinCobrar] (requeue only) the row is re-read by id afterwards and counts only when that
-     * read confirms it is still UNCLAIMED; a failed read counts as false (never reported as recovered). The match-end
+     * read confirms it is still UNCLAIMED; a failed read THROWS (written but unconfirmed: requeue lists it as a failed
+     * tier and replies red, never «re-queued 0» in green; Codex cierre 24). The match-end
      * and /setelo paths skip that read: no extra database call between the two players' saves (Codex cierre 23).
      */
     suspend fun addRankReward(uuid: UUID, tier: String, seasonName: String, confirmarSinCobrar: Boolean = false): Boolean {
@@ -214,10 +215,11 @@ class RewardManager(
         }
         if (!confirmarSinCobrar) return true
         // a claim that raced the write leaves a claimed row: not counted as re-queued; an unreadable row is not either
-        return try { rewardRepo.findById(rewardId)?.claimed == false } catch (e: Exception) {
+        val fila = try { rewardRepo.findById(rewardId) } catch (e: Exception) {
             CobbleRankedMod.logger.warn("[Rewards] Requeue of $rewardId written but not confirmed unclaimed: ${e.message}")
-            false
+            throw IllegalStateException("written but not confirmed (${e.message})", e)
         }
+        return fila?.claimed == false
     }
 
     /** True when [rank] in [format] has a season reward that [addSeasonReward] would actually pay. */

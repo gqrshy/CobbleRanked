@@ -170,6 +170,16 @@ class SqlRewardRepository(private val db: SqlDatabase) : RewardRepository {
     }
 
     override suspend fun tryClaimForOwnerAndGetCommands(rewardId: String, owner: UUID, emision: Long?, huella: String?): List<String>? {
+        // 2.3.26 · /ranked path (no ticket): a requeue that refreshed the row's commands between the read and the
+        // compare-and-set made the claim say «already claimed» while the prize was still pending. One more attempt
+        // reads the refreshed row (same id, owner and issue time) and claims that (Codex cierre 24). Tickets keep
+        // their single attempt: their fingerprint must match the prize printed on them.
+        val primero = intentarCanje(rewardId, owner, emision, huella)
+        if (primero != null || huella != null || emision != null) return primero
+        return intentarCanje(rewardId, owner, null, null)
+    }
+
+    private suspend fun intentarCanje(rewardId: String, owner: UUID, emision: Long?, huella: String?): List<String>? {
         // [emision] (Buzón ticket) = the row's created_at when the ticket was issued: a ticket of a reset prize can
         // never claim the re-issued row.
         val porEmision = if (emision != null) " AND created_at = ?" else ""

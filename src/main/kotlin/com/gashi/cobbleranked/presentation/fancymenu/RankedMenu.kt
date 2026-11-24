@@ -813,7 +813,9 @@ object RankedMenu {
                     val nombre = nombreTop(s.uuid)
                     fm.set(c + "med", when (i) { 0 -> "gold"; 1 -> "silver"; 2 -> "bronze"; else -> "normal" })
                     fm.set(c + "pos", (i + 1).toString())
-                    fm.set(c + "nbt", Fm.cabeza(nombre))
+                    // 2.3.26 · no resolved name (short UUID shown): generic head, never a profile lookup of the
+                    // UUID text as if it were another account's name (Codex cierre 24)
+                    fm.set(c + "nbt", if (nombre == s.uuid.toString().take(8)) "[]" else Fm.cabeza(nombre))
                     fm.set(c + "nombre", Fm.texto(nombre, 174, true))
                     fm.set(c + "elo", Fm.num(s.elo))
                     fm.set(c + "v", s.wins.toString())

@@ -1354,7 +1354,7 @@ object AdminCommand {
             }
             if (fallidos.isEmpty()) ok("§a[Rewards] Re-queued §e$queued§a tier reward(s) for §e$playerName§a (season $seasonName)")
             else err("§c[Rewards] Requeue for $playerName ${if (queued == 0) "FAILED" else "PARTIAL"}: " +
-                "$queued written, failed tiers: ${fallidos.joinToString(", ")} (season $seasonName)")
+                "$queued written, failed or unconfirmed tiers: ${fallidos.joinToString(", ")} (season $seasonName)")
             CobbleRankedMod.logger.info("[AdminCommand] /rewards requeue for $playerName queued $queued rewards, failed=$fallidos")
         }
     }
