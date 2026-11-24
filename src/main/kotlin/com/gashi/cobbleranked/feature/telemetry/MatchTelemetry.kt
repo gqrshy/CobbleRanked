@@ -49,7 +49,10 @@ object MatchTelemetry {
         val serverId: String,
         val version: String,
         val capture: Boolean,
-        queueSize: Int
+        queueSize: Int,
+        /** 2.4.13 · Captured at start: the drain after ServiceLocator.shutdown() never reads the live config. */
+        val storeLog: Boolean = true,
+        val keepDays: Int = 30
     ) {
         val queue = ArrayBlockingQueue<Job>(queueSize)
         @Volatile var admitting = true
@@ -128,6 +131,10 @@ object MatchTelemetry {
     @Volatile internal var testPurgeHook: (() -> Unit)? = null
     /** Runs inside each write, before the SQL (tests hold a writer there across a stop/start). */
     @Volatile internal var testWriteHook: (() -> Unit)? = null
+    /** Tests: runs between the match row and the protocol log of one write. */
+    @Volatile internal var testAfterMatchHook: (() -> Unit)? = null
+    /** Tests: runs between creating the writers table and the heartbeat. */
+    @Volatile internal var testBeatHook: (() -> Unit)? = null
 
     /**
      * Name of this server in rows and in `writers`: telemetry.serverId when set, else the id of the queue
@@ -168,10 +175,13 @@ object MatchTelemetry {
     /** Also used by tests with a SQLite data source. */
     internal fun startWith(
         ds: DataSource, scope: String, mysql: Boolean, serverId: String, version: String, queueSize: Int,
-        capture: Boolean = true, reader: DataSource? = null, purge: DataSource? = null
+        capture: Boolean = true, reader: DataSource? = null, purge: DataSource? = null,
+        storeLog: Boolean = runCatching { cfg.storeLog }.getOrDefault(true),
+        keepDays: Int = runCatching { cfg.logKeepDaysAfterSeason }.getOrDefault(30)
     ) {
         if (rt != null) return
-        val r = Runtime(generations.incrementAndGet(), ds, reader, purge, scope, mysql, serverId, version, capture, queueSize)
+        val r = Runtime(generations.incrementAndGet(), ds, reader, purge, scope, mysql, serverId, version, capture, queueSize,
+            storeLog, keepDays.coerceAtLeast(1))
         rt = r
         lastRt = r
         r.thread = Thread({ loop(r) }, "CobbleRanked-Telemetria").apply { isDaemon = true; start() }
@@ -340,7 +350,9 @@ object MatchTelemetry {
                     try {
                         withConn(r) { c ->
                             TelemetryStore.createWritersTable(c, r.scope, r.mysql)
-                            TelemetryStore.heartbeat(c, r.scope, r.mysql, r.serverId, r.version, now)
+                            testBeatHook?.invoke()
+                            // 2.4.13 · Back from a blocked statement after a stop: nothing more is sent.
+                            if (current(r)) TelemetryStore.heartbeat(c, r.scope, r.mysql, r.serverId, r.version, now)
                         }
                         lastBeat = now
                     } catch (e: Throwable) {
@@ -348,7 +360,7 @@ object MatchTelemetry {
                         warn(r, "latido: ${e.javaClass.simpleName}: ${e.message}")
                     }
                 }
-                if (!r.schemaReady) {
+                if (!r.schemaReady && current(r)) {
                     try {
                         withConn(r) { c -> TelemetryStore.createSchema(c, r.scope, r.mysql) }
                         r.schemaReady = true
@@ -381,12 +393,15 @@ object MatchTelemetry {
         val log = j.log?.takeIf { it.isNotEmpty() }
         val stats = log?.let { runCatching { ShowdownLogStats.parse(it) }.getOrNull() }
             ?.let { if (j.logCut) it.copy(partial = true) else it }
-        val packed = if (log != null && runCatching { cfg.storeLog }.getOrDefault(true)) runCatching { TelemetryStore.pack(log) }.getOrNull() else null
+        val packed = if (log != null && r.storeLog) runCatching { TelemetryStore.pack(log) }.getOrNull() else null
         withConn(r) { c ->
             testWriteHook?.invoke()
             if (testWriteDelayMs > 0) Thread.sleep(testWriteDelayMs)
             if (testWriteFails) throw java.sql.SQLException("injected write failure")
             TelemetryStore.insertMatch(c, r.scope, r.mysql, s, x, stats?.toJson()?.take(8000), System.currentTimeMillis())
+            testAfterMatchHook?.invoke()
+            // 2.4.13 · Back from a statement past stop()'s budget: nothing more is sent for this start.
+            if (rt !== r) throw IllegalStateException("parada: registro de protocolo no enviado")
             if (packed != null) {
                 // Cut at capture: the start of the protocol is gone, so its full sha256 is unknown (NULL), never
                 // the hash of the tail passed off as the whole.
@@ -398,8 +413,6 @@ object MatchTelemetry {
     }
 
     private fun <T> withConn(r: Runtime, block: (java.sql.Connection) -> T): T = r.pool.connection.use { c -> block(c) }
-
-    private fun keepDays(): Int = runCatching { cfg.logKeepDaysAfterSeason }.getOrDefault(30).coerceAtLeast(1)
 
     private fun purgeAlive(r: Runtime) = rt === r && r.admitting
 
@@ -416,7 +429,7 @@ object MatchTelemetry {
                 next = try {
                     val n = purgePass(r)
                     if (n > 0) CobbleRankedMod.logger.info(
-                        "[Telemetria] purgados $n registros de protocolo (temporadas cerradas hace más de ${keepDays()} días)"
+                        "[Telemetria] purgados $n registros de protocolo (temporadas cerradas hace más de ${r.keepDays} días)"
                     )
                     System.currentTimeMillis() + PURGE_EVERY_MS
                 } catch (_: InterruptedException) {
@@ -443,16 +456,16 @@ object MatchTelemetry {
         if (!auth && r.scope == "red") return 0
         val ds = r.purgePool ?: return 0
         testPurgeHook?.invoke()
-        val before = System.currentTimeMillis() - keepDays() * 86_400_000L
+        val before = System.currentTimeMillis() - r.keepDays * 86_400_000L
         val seasons = ds.connection.use { c ->
-            TelemetryStore.markClosedSeasons(c, r.scope, r.mysql)
-            TelemetryStore.seasonsClosedBefore(c, r.scope, before)
+            TelemetryStore.markClosedSeasons(c, r.scope, r.mysql, alive = { purgeAlive(r) })
+            if (purgeAlive(r)) TelemetryStore.seasonsClosedBefore(c, r.scope, before) else emptyList()
         }
         var deleted = 0
         for (season in seasons + listOf<String?>(null)) {
             while (purgeAlive(r)) {
                 testPurgeHook?.invoke()
-                val n = ds.connection.use { c -> TelemetryStore.purgeBatch(c, r.scope, season, before, PURGE_BATCH) }
+                val n = ds.connection.use { c -> TelemetryStore.purgeBatch(c, r.scope, season, before, PURGE_BATCH) { purgeAlive(r) } }
                 deleted += n
                 if (n < PURGE_BATCH) break
                 Thread.sleep(PURGE_PAUSE_MS)
@@ -511,6 +524,16 @@ object MatchTelemetry {
     /** One query in its own admitted slot (tests). */
     fun <T> readHistory(block: (java.sql.Connection, String) -> T): Read<T> = historySession { s -> s.query(block) }
 
+    /**
+     * 2.4.13 · First step of the server stop: no new close is admitted and the purge stops; the worker keeps
+     * draining what is queued until [stop] (called after ServiceLocator.shutdown()).
+     */
+    fun closeAdmission() {
+        val r = rt ?: return
+        r.admitting = false
+        r.purgeThread?.interrupt()
+    }
+
     /** Close admission, give the worker up to [drainMs] to empty the queue, drop the rest, close the pools off-thread. */
     fun stop(drainMs: Long = 3_000L) {
         val r = rt ?: return
@@ -542,6 +565,7 @@ object MatchTelemetry {
         stop(0)
         lastRt = null
         testWriteDelayMs = 0; testWriteFails = false; testExecutor = null; testBeatEveryMs = 0; testPurgeHook = null; testWriteHook = null
+        testAfterMatchHook = null; testBeatHook = null
         MatchCapture.testBattleReader = null
         MatchCapture.clearHeld()
     }

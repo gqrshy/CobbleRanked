@@ -99,6 +99,24 @@ object MatchCapture {
      */
     fun ownLog(live: List<String>): List<String> = java.util.Collections.unmodifiableList(ArrayList(live))
 
+    /** What a victory or flee close hands to BattleCoordinator.closeMatch. */
+    class CloseInputs(val log: List<String>, val reason: TelemetryEndReason?, val facts: (() -> BattleFacts?)?)
+
+    /**
+     * 2.4.12-2.4.13 · Shared by the victory and flee closes. Capture off: the plain 2.3.35 copy, no private copy,
+     * no reflection, no battle reader. Capture on: one private copy, the native reason ([reason], read now) and a
+     * reader over that same copy.
+     */
+    fun <B> closeInputs(
+        capturing: Boolean, live: List<String>, battle: B,
+        reason: (B) -> TelemetryEndReason?, facts: (B, List<String>) -> BattleFacts?,
+        own: (List<String>) -> List<String> = ::ownLog
+    ): CloseInputs {
+        if (!capturing) return CloseInputs(live.toList(), null, null)
+        val owned = own(live)
+        return CloseInputs(owned, reason(battle)) { facts(battle, owned) }
+    }
+
     /**
      * Read [battle] on the server thread. [source] = the [ownLog] copy the caller already made (reused as is,
      * only bounded to its newest MAX_LOG_ENTRIES). Null = copy the battle's live log.

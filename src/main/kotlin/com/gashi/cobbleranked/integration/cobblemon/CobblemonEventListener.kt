@@ -159,8 +159,12 @@ object CobblemonEventListener {
         // 2.4.7 · ONE copy of the protocol on the server thread, owned by this close: telemetry reuses it as is;
         // MATCH_ENDED subscribers get their own mutable copy, made off the server thread (BattleCoordinator).
         // 2.4.12 · Capture off: the 2.3.35 copy, published as is (no private copy, no second copy, no reflection).
-        val capturing = com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.isCapturing()
-        val owned = if (capturing) com.gashi.cobbleranked.feature.telemetry.MatchCapture.ownLog(battle.battleLog) else battle.battleLog.toList()
+        val ci = com.gashi.cobbleranked.feature.telemetry.MatchCapture.closeInputs(
+            com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.isCapturing(), battle.battleLog, battle,
+            { b -> com.gashi.cobbleranked.feature.telemetry.MatchCapture.nativeEndReason(b) },
+            { b, owned -> com.gashi.cobbleranked.feature.telemetry.MatchCapture.factsOf(b, owned) }
+        )
+        val owned = ci.log
         val result = MatchResult(
             winnerUuids = winners,
             loserUuids = losers,
@@ -174,11 +178,7 @@ object CobblemonEventListener {
         // 2.4.0 · telemetry: the battle is already out of BattleRegistry here; endMatch reads it through this
         // reader (server thread) only once its idempotency guard admitted the close (2.4.3).
         // 2.4.11 · A forfeit from Cobblemon's battle UI also arrives here: telemetry stores it as FORFEIT.
-        if (!capturing) { ServiceLocator.battleCoordinator.closeMatch(matchId, result); return }
-        val nativeReason = com.gashi.cobbleranked.feature.telemetry.MatchCapture.nativeEndReason(battle)
-        ServiceLocator.battleCoordinator.closeMatch(matchId, result, telemetryReason = nativeReason) {
-            com.gashi.cobbleranked.feature.telemetry.MatchCapture.factsOf(battle, owned)
-        }
+        ServiceLocator.battleCoordinator.closeMatch(matchId, result, telemetryReason = ci.reason, battleFacts = ci.facts)
     }
 
     private fun handleBattleFled(event: BattleFledEvent) {
@@ -225,8 +225,12 @@ object CobblemonEventListener {
         }
 
         // 2.4.12 · Capture off: the 2.3.35 copy, published as is.
-        val capturing = com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.isCapturing()
-        val owned = if (capturing) com.gashi.cobbleranked.feature.telemetry.MatchCapture.ownLog(battle.battleLog) else battle.battleLog.toList()
+        val ci = com.gashi.cobbleranked.feature.telemetry.MatchCapture.closeInputs(
+            com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.isCapturing(), battle.battleLog, battle,
+            { null },   // a flee is never a native forfeit
+            { b, owned -> com.gashi.cobbleranked.feature.telemetry.MatchCapture.factsOf(b, owned) }
+        )
+        val owned = ci.log
         val result = MatchResult(
             winnerUuids = winnerUuids,
             loserUuids = listOf(fledUuid),
@@ -238,10 +242,7 @@ object CobblemonEventListener {
         )
 
         // 2.4.0 · telemetry: read through endMatch once the close is admitted (2.4.3), as for a victory.
-        if (!capturing) { ServiceLocator.battleCoordinator.closeMatch(matchId, result); return }
-        ServiceLocator.battleCoordinator.closeMatch(matchId, result) {
-            com.gashi.cobbleranked.feature.telemetry.MatchCapture.factsOf(battle, owned)
-        }
+        ServiceLocator.battleCoordinator.closeMatch(matchId, result, battleFacts = ci.facts)
     }
 
     /**

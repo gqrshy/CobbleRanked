@@ -171,11 +171,16 @@ object TelemetryStore {
      * locks); the close time comes from [clock] AFTER that read, so it is never earlier than the real close.
      * INSERT IGNORE into the telemetry table only, safe to re-run. Returns the seasons recorded now.
      */
-    fun markClosedSeasons(conn: Connection, scope: String, mysql: Boolean, clock: () -> Long = System::currentTimeMillis): Int {
+    /** 2.4.13 · [alive] false (stop ordered) = no further DELETE or INSERT is sent. */
+    fun markClosedSeasons(
+        conn: Connection, scope: String, mysql: Boolean, alive: () -> Boolean = { true },
+        clock: () -> Long = System::currentTimeMillis
+    ): Int {
         // 2.4.4 · Closed BY NAME, as SqlSeasonRepository.isClosedByName: every row of the name inactive (legacy
         // duplicates exist). A name with any active row is still running: a close recorded for it earlier is
         // dropped, so its clock starts again at the real close.
         val (closed, running) = seasonStates(conn)
+        if (!alive()) return 0
         if (running.isNotEmpty()) {
             conn.prepareStatement("DELETE FROM ${seasonClosedT(scope)} WHERE season_name IN (${running.joinToString(",") { "?" }})").use { st ->
                 st.queryTimeout = 30
@@ -190,6 +195,7 @@ object TelemetryStore {
         conn.prepareStatement("$verb ${seasonClosedT(scope)} (season_name, closed_at) VALUES (?, ?)").use { st ->
             st.queryTimeout = 30
             for (name in closed) {
+                if (!alive()) break
                 st.setString(1, name.take(64)); st.setLong(2, seen)
                 n += st.executeUpdate()
             }
@@ -236,7 +242,7 @@ object TelemetryStore {
      * [season] null = logs whose match row has no season or is missing, older than [olderThan]. Returns the
      * rows deleted (< batch = nothing left).
      */
-    fun purgeBatch(conn: Connection, scope: String, season: String?, olderThan: Long, batch: Int): Int {
+    fun purgeBatch(conn: Connection, scope: String, season: String?, olderThan: Long, batch: Int, alive: () -> Boolean = { true }): Int {
         val select = if (season != null)
             "SELECT l.match_id FROM ${logT(scope)} l JOIN ${matchT(scope)} m ON m.match_id = l.match_id WHERE m.season_started = ? LIMIT $batch"
         else
@@ -247,7 +253,8 @@ object TelemetryStore {
             if (season != null) st.setString(1, season) else st.setLong(1, olderThan)
             st.executeQuery().use { rs -> val l = ArrayList<String>(); while (rs.next()) l += rs.getString(1); l }
         }
-        if (ids.isEmpty()) return 0
+        // 2.4.13 · Stop ordered while the SELECT ran: nothing is deleted.
+        if (ids.isEmpty() || !alive()) return 0
         conn.prepareStatement("DELETE FROM ${logT(scope)} WHERE match_id IN (${ids.joinToString(",") { "?" }})").use { st ->
             st.queryTimeout = 30
             ids.forEachIndexed { i, id -> st.setString(i + 1, id) }

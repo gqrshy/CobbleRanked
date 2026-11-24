@@ -108,10 +108,14 @@ object CobbleRankedMod : ModInitializer {
             } catch (e: Exception) {
                 logger.error("[$MOD_ID] Match cleanup on stop failed: ${e.message}", e)
             }
-            try { com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.stop(3_000L) } catch (_: Throwable) {}
+            // 2.4.13 · Telemetry only closes its admission here: waiting for its drain before ServiceLocator.shutdown()
+            // would keep the game's scope alive 3 s more (an ELO save without its rewards). The drain runs after it,
+            // on telemetry's own pools and with the config captured at its start.
+            try { com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.closeAdmission() } catch (_: Throwable) {}
             CobblemonEventListener.unregister()
             RestrictionService.clearAll()
             ServiceLocator.shutdown()
+            try { com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.stop(3_000L) } catch (_: Throwable) {}
         }
 
         logger.info("[$MOD_ID] Initialization complete")

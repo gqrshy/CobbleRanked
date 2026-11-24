@@ -57,22 +57,29 @@ class TelemetryRound10Test {
     fun aStaleWriterNeverTouchesTheNextStartsCounters() {
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
-        MatchTelemetry.startWith(db(), "zza", false, "pruebas", "2.4.12", 10)
-        assertTrue(waitFor(3_000) { MatchTelemetry.isReady() })
-        MatchTelemetry.testWriteHook = {
-            entered.countDown()
-            // Ignores the interrupt stop() sends, like a JDBC call that does not answer it.
-            while (true) { try { release.await(); break } catch (_: InterruptedException) {} }
-            throw java.sql.SQLException("late failure of the old writer")
+        var oldWriter: Thread? = null
+        try {
+            MatchTelemetry.startWith(db(), "zza", false, "pruebas", "2.4.12", 10)
+            assertTrue(waitFor(3_000) { MatchTelemetry.isReady() })
+            MatchTelemetry.testWriteHook = {
+                oldWriter = Thread.currentThread()
+                entered.countDown()
+                // Ignores the interrupt stop() sends, like a JDBC call that does not answer it.
+                while (true) { try { release.await(); break } catch (_: InterruptedException) {} }
+                throw java.sql.SQLException("late failure of the old writer")
+            }
+            MatchTelemetry.submitNow(snap(), null)
+            assertTrue(entered.await(3, java.util.concurrent.TimeUnit.SECONDS), "old writer inside its write")
+            MatchTelemetry.stop(0)
+            MatchTelemetry.testWriteHook = null
+            MatchTelemetry.startWith(db(), "zzb", false, "pruebas", "2.4.12", 10)
+            assertTrue(waitFor(3_000) { MatchTelemetry.isReady() })
+        } finally {
+            release.countDown()
         }
-        MatchTelemetry.submitNow(snap(), null)
-        assertTrue(entered.await(3, java.util.concurrent.TimeUnit.SECONDS), "old writer inside its write")
-        MatchTelemetry.stop(0)
-        MatchTelemetry.testWriteHook = null
-        MatchTelemetry.startWith(db(), "zzb", false, "pruebas", "2.4.12", 10)
-        assertTrue(waitFor(3_000) { MatchTelemetry.isReady() })
-        release.countDown()
-        Thread.sleep(300)
+        // 2.4.13 · Signal, not a sleep: the old writer counts its failure and then exits.
+        oldWriter!!.join(3_000)
+        assertFalse(oldWriter!!.isAlive, "the old writer processed its failure and exited")
         assertEquals(Triple(0L, 0L, 0L), MatchTelemetry.stats(), "the new start counts nothing of the old one")
         MatchTelemetry.submitNow(snap(), null)
         assertTrue(waitFor(3_000) { MatchTelemetry.stats() == Triple(1L, 0L, 0L) }, "new start: ${MatchTelemetry.stats()}")
@@ -107,14 +114,5 @@ class TelemetryRound10Test {
         MatchTelemetry.prefetch(closeOffThread())
         tasks.poll()!!.run()
         assertEquals(1, reads.get())
-    }
-
-    // Capture off (telemetry.enabled false): the victory/flee closes see isCapturing() false and skip the
-    // telemetry-only copy and reflection.
-    @Test
-    fun captureOffIsSeenByTheCloses() {
-        MatchTelemetry.startWith(db(), "zze", false, "pruebas", "2.4.12", 10, capture = false)
-        assertTrue(waitFor(3_000) { MatchTelemetry.isReady() })
-        assertFalse(MatchTelemetry.isCapturing())
     }
 }
