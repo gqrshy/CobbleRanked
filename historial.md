@@ -1,5 +1,14 @@
 # historial · CobbleRanked
 
+## 2026-11-24 16:30 UTC · 2.4.0 telemetría anti win-trade (fase 1) · EN CURSO (relevo)
+- **Hecho:** commit 1582866: `feature/telemetry/` (MatchSnapshot, MatchCapture, MatchTelemetry con cola/hilo/pool propios, TelemetryStore, ShowdownLogStats), enganche en BattleCoordinator/EndHandler, config `antiWinTrade.telemetry`, `/rankedadmin historial`, `docs/ranked-grants.sql`.
+- **§3.2 previo:** `battleLog` trae el protocolo completo (líneas STALL de Kanto con `|switch|p1a: <uuid>`); fixtures reales de Kanto (victoria, rendición, dobles con área, triples) en `src/test/resources/showdown/`, recuento a mano = parser. Sin plan B.
+- **Verificado:** build + 123 JUnit (91 + 32: parser, snapshot por EndReason, SQL en SQLite, BD caída/lenta 10 s con pool del juego ocupado = cierre O(1)).
+- **Pruebas:** 2.4.0 (md5 ae42aacb…) en mods, reinicio 16:14 UTC; falta leer el arranque y ver `wt_pruebas_*` creadas.
+- **Codex r1** (lupas concurrencia/despliegue/integración) lanzada en `E:/tmp/ranked-wt-fase1/`.
+- **Pendiente:** arranque Pruebas, grants del bot, partida real en Pruebas, Codex hasta «Sin hallazgos» (cierre xhigh), armar Kanto+Kalos.
+Cierre: queda abierta — relevo «Ranked: fase 1 telemetría 2.4.0 (Pruebas, Codex, armado)» (encargo `E:/tmp/relevos/2026-11-24-ranked-fase1-b.md`)
+
 ## 2026-11-24 15:50 UTC · plan anti win-trade v2 CERRADO y aprobado por Felix · SOLO PLAN
 - **Pedido:** cerrar el plan con Codex y pedir a Felix OK y decisiones (relevo de «Ranked: plan anti-wintrade v2 + panel staff»).
 - **Codex:** ronda 1 (`E:/tmp/ranked-wt2/codex-plan1`) 25 hallazgos y ronda 2 (`codex-plan2`) 18 (4 regresiones de los
