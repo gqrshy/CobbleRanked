@@ -99,6 +99,10 @@ object MatchCapture {
      */
     fun ownLog(live: List<String>): List<String> = java.util.Collections.unmodifiableList(ArrayList(live))
 
+    /** 2.4.14 · Species plus its form unless Normal (as ApiSyncService.formatPokemonSpecies): «ninetales-alola». */
+    internal fun monId(species: String, form: String?): String =
+        if (form.isNullOrBlank() || form.equals("Normal", ignoreCase = true)) species else "$species-$form"
+
     /** What a victory or flee close hands to BattleCoordinator.closeMatch. */
     class CloseInputs(val log: List<String>, val reason: TelemetryEndReason?, val facts: (() -> BattleFacts?)?)
 
@@ -165,7 +169,7 @@ object MatchCapture {
             alive = hp.count { it.first > 0 },
             teamSize = mons.size,
             hpPct = if (max > 0) (cur * 100 / max) else null,
-            team = mons.map { m -> m.effectedPokemon.species.name }
+            team = mons.map { m -> monId(m.effectedPokemon.species.name, m.effectedPokemon.form.name) }
         )
     }.getOrNull()
 

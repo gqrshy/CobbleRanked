@@ -56,6 +56,8 @@ object MatchTelemetry {
     ) {
         val queue = ArrayBlockingQueue<Job>(queueSize)
         @Volatile var admitting = true
+        /** 2.4.14 · End of the drain budget, set once when admission closes (MAX while admitting). */
+        @Volatile var drainUntil = Long.MAX_VALUE
         @Volatile var schemaReady = false
         val extras = ConcurrentHashMap<String, TelemetryStore.Extras>()
         /** Match ids this start admitted (match id -> admitted at): only they take a v1 verdict or ELO. */
@@ -348,11 +350,10 @@ object MatchTelemetry {
                 val every = testBeatEveryMs.takeIf { it > 0 } ?: 60_000L
                 if (now - lastBeat >= every) {
                     try {
-                        withConn(r) { c ->
+                        withConn(r, { current(r) }) { c ->
                             TelemetryStore.createWritersTable(c, r.scope, r.mysql)
                             testBeatHook?.invoke()
-                            // 2.4.13 · Back from a blocked statement after a stop: nothing more is sent.
-                            if (current(r)) TelemetryStore.heartbeat(c, r.scope, r.mysql, r.serverId, r.version, now)
+                            TelemetryStore.heartbeat(c, r.scope, r.mysql, r.serverId, r.version, now)
                         }
                         lastBeat = now
                     } catch (e: Throwable) {
@@ -362,7 +363,7 @@ object MatchTelemetry {
                 }
                 if (!r.schemaReady && current(r)) {
                     try {
-                        withConn(r) { c -> TelemetryStore.createSchema(c, r.scope, r.mysql) }
+                        withConn(r, { current(r) }) { c -> TelemetryStore.createSchema(c, r.scope, r.mysql) }
                         r.schemaReady = true
                         CobbleRankedMod.logger.info("[Telemetria] lista: tablas wt_${r.scope}_* comprobadas (captura=${if (r.capture) "sí" else "no"})")
                     } catch (e: Throwable) {
@@ -394,14 +395,12 @@ object MatchTelemetry {
         val stats = log?.let { runCatching { ShowdownLogStats.parse(it) }.getOrNull() }
             ?.let { if (j.logCut) it.copy(partial = true) else it }
         val packed = if (log != null && r.storeLog) runCatching { TelemetryStore.pack(log) }.getOrNull() else null
-        withConn(r) { c ->
+        withConn(r, { mayWrite(r) }) { c ->
             testWriteHook?.invoke()
             if (testWriteDelayMs > 0) Thread.sleep(testWriteDelayMs)
             if (testWriteFails) throw java.sql.SQLException("injected write failure")
             TelemetryStore.insertMatch(c, r.scope, r.mysql, s, x, stats?.toJson()?.take(8000), System.currentTimeMillis())
             testAfterMatchHook?.invoke()
-            // 2.4.13 · Back from a statement past stop()'s budget: nothing more is sent for this start.
-            if (rt !== r) throw IllegalStateException("parada: registro de protocolo no enviado")
             if (packed != null) {
                 // Cut at capture: the start of the protocol is gone, so its full sha256 is unknown (NULL), never
                 // the hash of the tail passed off as the whole.
@@ -412,7 +411,12 @@ object MatchTelemetry {
         r.written.incrementAndGet()
     }
 
-    private fun <T> withConn(r: Runtime, block: (java.sql.Connection) -> T): T = r.pool.connection.use { c -> block(c) }
+    /** 2.4.14 · [open] is re-checked after the pool wait and before every statement (GatedSql). */
+    private fun <T> withConn(r: Runtime, open: () -> Boolean, block: (java.sql.Connection) -> T): T =
+        r.pool.connection.use { c -> block(GatedSql.connection(c, open)) }
+
+    /** Match rows: while this start runs, and during the drain until its deadline. */
+    private fun mayWrite(r: Runtime): Boolean = rt === r && System.currentTimeMillis() < r.drainUntil
 
     private fun purgeAlive(r: Runtime) = rt === r && r.admitting
 
@@ -457,15 +461,17 @@ object MatchTelemetry {
         val ds = r.purgePool ?: return 0
         testPurgeHook?.invoke()
         val before = System.currentTimeMillis() - r.keepDays * 86_400_000L
-        val seasons = ds.connection.use { c ->
-            TelemetryStore.markClosedSeasons(c, r.scope, r.mysql, alive = { purgeAlive(r) })
-            if (purgeAlive(r)) TelemetryStore.seasonsClosedBefore(c, r.scope, before) else emptyList()
+        val alive = { purgeAlive(r) }
+        val seasons = ds.connection.use { raw ->
+            val c = GatedSql.connection(raw, alive)
+            TelemetryStore.markClosedSeasons(c, r.scope, r.mysql, alive = alive)
+            TelemetryStore.seasonsClosedBefore(c, r.scope, before)
         }
         var deleted = 0
         for (season in seasons + listOf<String?>(null)) {
             while (purgeAlive(r)) {
                 testPurgeHook?.invoke()
-                val n = ds.connection.use { c -> TelemetryStore.purgeBatch(c, r.scope, season, before, PURGE_BATCH) { purgeAlive(r) } }
+                val n = ds.connection.use { raw -> TelemetryStore.purgeBatch(GatedSql.connection(raw, alive), r.scope, season, before, PURGE_BATCH, alive) }
                 deleted += n
                 if (n < PURGE_BATCH) break
                 Thread.sleep(PURGE_PAUSE_MS)
@@ -500,8 +506,9 @@ object MatchTelemetry {
     }
 
     /** An admitted history request: [query] runs SQL on the history reader pool. */
-    class HistorySession internal constructor(private val ds: DataSource, val scope: String) {
-        fun <R> query(block: (java.sql.Connection, String) -> R): R = ds.connection.use { c -> block(c, scope) }
+    class HistorySession internal constructor(private val ds: DataSource, val scope: String, private val open: () -> Boolean) {
+        /** 2.4.14 · Behind the gate: a request admitted before a stop sends no SQL once it stopped. */
+        fun <R> query(block: (java.sql.Connection, String) -> R): R = ds.connection.use { c -> block(GatedSql.connection(c, open), scope) }
     }
 
     /**
@@ -515,7 +522,7 @@ object MatchTelemetry {
         val ds = r.reader ?: return Read.NotReady
         if (!r.readers.tryAcquire()) return Read.Busy
         try {
-            return Read.Ok(block(HistorySession(ds, r.scope)))
+            return Read.Ok(block(HistorySession(ds, r.scope) { current(r) }))
         } finally {
             r.readers.release()
         }
@@ -528,20 +535,30 @@ object MatchTelemetry {
      * 2.4.13 · First step of the server stop: no new close is admitted and the purge stops; the worker keeps
      * draining what is queued until [stop] (called after ServiceLocator.shutdown()).
      */
-    fun closeAdmission() {
+    fun closeAdmission(drainMs: Long = 3_000L) {
         val r = rt ?: return
-        r.admitting = false
+        closeOnce(r, drainMs)
         r.purgeThread?.interrupt()
+    }
+
+    /** Closes admission and fixes the drain deadline the first time only (a later stop() never extends it). */
+    private fun closeOnce(r: Runtime, drainMs: Long) {
+        synchronized(r) {
+            if (r.drainUntil == Long.MAX_VALUE) r.drainUntil = System.currentTimeMillis() + drainMs.coerceAtLeast(0)
+            r.admitting = false
+        }
     }
 
     /** Close admission, give the worker up to [drainMs] to empty the queue, drop the rest, close the pools off-thread. */
     fun stop(drainMs: Long = 3_000L) {
         val r = rt ?: return
-        r.admitting = false
+        closeOnce(r, drainMs)
         val t = r.thread
         r.purgeThread?.interrupt()
+        // 2.4.14 · Only what is left of the budget fixed by closeAdmission (or by this call).
+        val budget = minOf(drainMs, r.drainUntil - System.currentTimeMillis())
         // join(0) waits forever in Java: a zero budget means «do not drain», never «wait without limit».
-        if (drainMs > 0) try { t?.join(drainMs) } catch (_: InterruptedException) {}
+        if (budget > 0) try { t?.join(budget) } catch (_: InterruptedException) {}
         rt = null
         if (t?.isAlive == true) t.interrupt()
         val left = r.queue.size
