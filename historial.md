@@ -8,7 +8,8 @@
 - **Incidencia:** el reinicio de Pruebas de 19:16 UTC echó a `ClaudeTester` (cliente de otra sesión). Plantilla nueva `E:/tmp/ranked-wt-fase1/swap-guard-template.sh` aborta si hay jugadores.
 - **Cierre 6** (`xhigh --cierre`, 2.4.7) lanzado 19:22 UTC en `E:/tmp/ranked-wt-fase1/codex-cierre6/`.
 - **Pendiente para Felix (no bloqueante):** `cancelMatch` deja viva una batalla ya creada (desde 2.3.35; cambio de juego fuera de la fase 1).
-Cierre: queda abierta — relevo «Ranked: fase 1 telemetría 2.4.7 (cierre 6 Codex, armado)» (encargo `E:/tmp/relevos/2026-11-24-ranked-fase1-f.md`)
+Traspaso pendiente: Opus/medium por contexto (reserva vacía); encargo listo en `E:/tmp/relevos/2026-11-24-ranked-fase1-f.md`.
+Cierre: queda abierta — esta conversación (cierre 6 de Codex, armado de Kanto/Kalos)
 
 ## 2026-11-24 17:35 UTC · 2.4.3 telemetría: arreglos del cierre 1 de Codex · EN CURSO
 - **Codex cierre 1** (xhigh, `E:/tmp/ranked-wt-fase1/codex-cierre1/`): 17 abiertos (H6, H31, H33-H47; bloqueante H33: la purga con `INSERT … SELECT FROM seasons` podía bloquear la rotación y el v1).
