@@ -133,10 +133,12 @@ class RewardManager(
     }
 
     /**
-     * 2.3.25 · True when, after the write, the row is still UNCLAIMED (inserted, refreshed or identical) and its ticket
-     * was requested; a row claimed between the eligibility check and the write counts as false (re-read by id).
+     * True when the row was written (inserted, refreshed or identical) and its ticket was requested.
+     * 2.3.26 · With [confirmarSinCobrar] (requeue only) the row is re-read by id afterwards and counts only when that
+     * read confirms it is still UNCLAIMED; a failed read counts as false (never reported as recovered). The match-end
+     * and /setelo paths skip that read: no extra database call between the two players' saves (Codex cierre 23).
      */
-    suspend fun addRankReward(uuid: UUID, tier: String, seasonName: String): Boolean {
+    suspend fun addRankReward(uuid: UUID, tier: String, seasonName: String, confirmarSinCobrar: Boolean = false): Boolean {
         // 2.3.4 · Rank prizes are real rows in the database Pruebas shares with production: only the production
         // payout servers queue them (a Pruebas rank-up must never become a prize the production servers pay).
         if (!com.gashi.cobbleranked.feature.battle.WinTradeGuard.esServidorDePago()) {
@@ -210,8 +212,12 @@ class RewardManager(
         } catch (e: Exception) {
             CobbleRankedMod.logger.debug("[Rewards] MailLib mirror for rank reward $rewardId failed: ${e.message}")
         }
-        // a claim that raced the write leaves a claimed row: not counted as re-queued
-        return try { rewardRepo.findById(rewardId)?.claimed == false } catch (_: Exception) { true }
+        if (!confirmarSinCobrar) return true
+        // a claim that raced the write leaves a claimed row: not counted as re-queued; an unreadable row is not either
+        return try { rewardRepo.findById(rewardId)?.claimed == false } catch (e: Exception) {
+            CobbleRankedMod.logger.warn("[Rewards] Requeue of $rewardId written but not confirmed unclaimed: ${e.message}")
+            false
+        }
     }
 
     /** True when [rank] in [format] has a season reward that [addSeasonReward] would actually pay. */

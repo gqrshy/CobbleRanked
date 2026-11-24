@@ -1264,38 +1264,13 @@ object AdminCommand {
                 val r = online ?: resolverSinConexion(source, input)
                 if (r == null) source.server.execute {
                     source.sendError(LangService.getText("admin_player_not_found", "{player_name}" to input))
-                } else conCandadoDeRed(source) { accion(r.first, r.second) }
+                } else accion(r.first, r.second)
             } catch (t: Throwable) {
                 CobbleRankedMod.logger.error("[AdminCommand] rewards command for $input failed", t)
                 source.server.execute { source.sendError(Text.literal("§c[Rewards] Error: ${t.message}")) }
             }
         }
         return Command.SINGLE_SUCCESS
-    }
-
-    /**
-     * 2.3.25 · Kanto and Kalos share pending_rewards: on MySQL/MariaDB the recovery commands also take ONE network-wide
-     * named lock (GET_LOCK on a held pool connection), so a reset typed in one region and a requeue typed in the other
-     * never interleave. Waits up to 50 s (under the 60 s socket timeout); not obtained → nothing runs, staff is told.
-     * Other backends are single-server: the local queue is enough.
-     */
-    private fun conCandadoDeRed(source: ServerCommandSource, cuerpo: () -> Unit) {
-        val db = ServiceLocator.database as? com.gashi.cobbleranked.infrastructure.database.sql.MySqlDatabase
-        if (db == null) { cuerpo(); return }
-        runBlocking {
-            db.withConnection { conn ->
-                val ok = conn.prepareStatement("SELECT GET_LOCK('cobbleranked.recuperacion', 50)").use { st ->
-                    st.executeQuery().use { rs -> rs.next() && rs.getInt(1) == 1 }
-                }
-                if (!ok) {
-                    source.server.execute { source.sendError(Text.literal("§c[Rewards] Otra región está ejecutando una recuperación de premios: vuelve a intentarlo en un momento.")) }
-                    return@withConnection
-                }
-                try { cuerpo() } finally {
-                    try { conn.prepareStatement("SELECT RELEASE_LOCK('cobbleranked.recuperacion')").use { it.executeQuery().close() } } catch (_: Exception) {}
-                }
-            }
-        }
     }
 
     /** Off the server thread only: UUID text, else the profile cache by name (may ask Mojang for an unknown name). */
@@ -1318,7 +1293,13 @@ object AdminCommand {
         runBlocking {
             try {
                 val deletedPending = ServiceLocator.rewardRepository.deleteAllForPlayer(uuid)
-                val deletedMilestones = ServiceLocator.missionRepository.resetClaimedMilestones(uuid)
+                // 2.3.26 · two separate deletes (different repositories): if the second fails, say the first one already ran
+                val deletedMilestones = try { ServiceLocator.missionRepository.resetClaimedMilestones(uuid) } catch (e: Exception) {
+                    err("§c[Rewards] resetAll for $playerName PARTIAL: $deletedPending pending_rewards row(s) WERE deleted, " +
+                        "but resetting claimed milestones failed: ${e.message}")
+                    CobbleRankedMod.logger.error("[AdminCommand] /rewards resetAll for $playerName: pending=$deletedPending deleted, milestones failed", e)
+                    return@runBlocking
+                }
                 ok("§a[Rewards] resetAll for §e$playerName§a complete:\n" +
                     "  §7pending_rewards deleted:    §f$deletedPending\n" +
                     "  §7claimed milestones deleted: §f$deletedMilestones")
@@ -1365,7 +1346,7 @@ object AdminCommand {
             val fallidos = mutableListOf<String>()
             for (tierData in tiers) {
                 try {
-                    if (rewardManager.addRankReward(uuid, tierData.name, seasonName)) queued++
+                    if (rewardManager.addRankReward(uuid, tierData.name, seasonName, confirmarSinCobrar = true)) queued++
                 } catch (e: Exception) {
                     fallidos += tierData.name
                     CobbleRankedMod.logger.warn("[AdminCommand] Requeue for ${tierData.name} failed: ${e.message}")

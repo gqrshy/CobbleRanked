@@ -743,7 +743,8 @@ class EndHandler(
             // an unclaimed reward after a config change still works.
             if (rewardRepo.wasDelivered(uuid, rewardId)) return
 
-            rewardManager.addRankReward(uuid, newTier.name, seasonName)
+            // 2.3.26 · Prize notice and sound only when the prize was really queued (a Pruebas rank-up queues nothing)
+            if (!rewardManager.addRankReward(uuid, newTier.name, seasonName)) return
 
             // Notify player
             val player = getPlayer(uuid)
