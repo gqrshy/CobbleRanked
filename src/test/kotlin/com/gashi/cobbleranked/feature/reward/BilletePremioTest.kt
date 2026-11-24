@@ -55,7 +55,7 @@ class BilletePremioTest {
         )
         assertEquals(listOf("1 llave Z"), BilletePremio.lineasPremio(listOf("crates key give {player} llave_z 1")))
         assertEquals(listOf("25.000 ₽"), BilletePremio.lineasPremio(listOf("eco give {player} 25000")))
-        assertEquals(listOf("300 SCC", "50 tokens"), BilletePremio.lineasPremio(listOf("admineconomy add sccvinculado {player} 300", "admineconomy add token {player} 50")))
+        assertEquals(listOf("300 SCC vinculados", "50 tokens"), BilletePremio.lineasPremio(listOf("admineconomy add sccvinculado {player} 300", "admineconomy add token {player} 50")))
     }
 
     @Test

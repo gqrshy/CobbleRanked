@@ -715,10 +715,11 @@ object RankedMenu {
             // default season (when nothing valid was requested) and whether it is closed
             val (porDefecto, defectoCerrada) = when {
                 enHistoria != null -> null to false
-                historialOk -> temporadas.filter { it.isActive && numDe(it) != null }.maxByOrNull { numDe(it) ?: -1 }
+                // 2.3.24 · any season name (free names too, e.g. «Sample Season»): the newest active row, else the newest
+                // CLOSED one (another region may already have opened the next); the number only feeds the selector
+                historialOk -> temporadas.filter { it.isActive }.maxWithOrNull(compareBy({ it.startDate }, { numDe(it) ?: -1 }))
                     ?.let { it.name to false }
-                    // off-season: the highest CLOSED season (another region may already have opened the next one)
-                    ?: (temporadas.filter { !it.isActive && numDe(it) != null }.maxByOrNull { numDe(it) ?: -1 }?.name to true)
+                    ?: (temporadas.filter { !it.isActive }.maxWithOrNull(compareBy({ it.endDate }, { numDe(it) ?: -1 }))?.name to true)
                 else -> {
                     val sm = ServiceLocator.seasonManager
                     val enMemoria = sm?.takeIf { !it.isOffSeason() }?.currentSeason?.name

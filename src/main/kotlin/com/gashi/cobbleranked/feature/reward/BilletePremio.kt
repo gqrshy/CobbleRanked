@@ -196,7 +196,7 @@ object BilletePremio {
                 out += if (n == 1) "1 tirada de la ruleta" else "$n tiradas de la ruleta"; continue
             }
             Regex("""(?i)admineconomy\s+add\s+(scc|sccvinculado|token)\s+\S+\s+(\d+)""").find(c)?.let {
-                out += "${miles(it.groupValues[2].toLong())} " + if (it.groupValues[1].lowercase(Locale.ROOT) == "token") "Tokens" else "SCC"; continue
+                out += "${miles(it.groupValues[2].toLong())} " + when (it.groupValues[1].lowercase(Locale.ROOT)) { "token" -> "Tokens"; "sccvinculado" -> "SCC vinculados"; else -> "SCC" }; continue
             }
             Regex("""(?i)givefragment\s+megashard\s+(\d+)""").find(c)?.let { out += "${it.groupValues[1]}× Fragmento de megapiedra"; continue }
             if (Regex("""(?i)^cosmetics\s""").containsMatchIn(c)) { out += "Cosmético exclusivo"; continue }

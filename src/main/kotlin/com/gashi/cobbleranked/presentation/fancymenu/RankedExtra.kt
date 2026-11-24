@@ -127,13 +127,16 @@ object RankedExtra {
             // 2.3.23 · a match step (ready check, team, lead) is waiting on the player: no shop screen opens over it;
             // the answer to a payment still reaches them, in the chat (Codex cierre 20)
             if (RankedMenu.tienePaso(p.uuid)) {
-                if (pago && aviso != null) p.sendMessage(net.minecraft.text.Text.literal(aviso.second.replace("%n%", " "))
-                    .styled { it.withColor(if (aviso.first) 0x55FF55 else 0xFF7777) })
+                if (pago && aviso != null) avisoEnChat(p, aviso)
                 return@execute
             }
             f()
         }
     }
+
+    private fun avisoEnChat(p: ServerPlayerEntity, aviso: Pair<Boolean, String>) =
+        p.sendMessage(net.minecraft.text.Text.literal(aviso.second.replace("%n%", " "))
+            .styled { it.withColor(if (aviso.first) 0x55FF55 else 0xFF7777) })
 
     /** 2.3.23 · A match step was brought back on screen: any shop list still on its way is dropped (payments are not). */
     fun pasoReabierto(u: UUID) = adelanta(u)
@@ -525,6 +528,8 @@ object RankedExtra {
      * a command of another plugin or mod came in while the list was read (see [luego]).
      */
     private fun sale(p: ServerPlayerEntity, deV3: Boolean, aviso: Pair<Boolean, String>?, pago: Boolean = false) {
+        // 2.3.24 · a match step waits on the player: no shop screen over it, a notice goes to the chat (Codex cierre 21)
+        if (RankedMenu.tienePaso(p.uuid)) { aviso?.let { avisoEnChat(p, it) }; return }
         val hoy = Fm.tieneFancyMenu(p)
         if (TiendaV3.v3Ahora(deV3, usaV3(p), hoy)) return pinta3(p, aviso, pago)
         vistas3.remove(p.uuid)

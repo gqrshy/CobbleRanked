@@ -430,31 +430,19 @@ object AdminCommand {
                     .then(literal("reset")
                         .then(argument("player", StringArgumentType.word())
                             .suggests(playerSuggestions)
-                            .executes { ctx ->
-                                val (uuid, name) = resolvePlayer(ctx.source, StringArgumentType.getString(ctx, "player"))
-                                    ?: return@executes 0
-                                executeRewardsReset(ctx.source, uuid, name)
-                            }
+                            .executes { ctx -> enOrden(ctx.source, StringArgumentType.getString(ctx, "player")) { u, n -> executeRewardsReset(ctx.source, u, n) } }
                         )
                     )
                     .then(literal("requeue")
                         .then(argument("player", StringArgumentType.word())
                             .suggests(playerSuggestions)
-                            .executes { ctx ->
-                                val (uuid, name) = resolvePlayer(ctx.source, StringArgumentType.getString(ctx, "player"))
-                                    ?: return@executes 0
-                                executeRewardsRequeue(ctx.source, uuid, name)
-                            }
+                            .executes { ctx -> enOrden(ctx.source, StringArgumentType.getString(ctx, "player")) { u, n -> executeRewardsRequeue(ctx.source, u, n) } }
                         )
                     )
                     .then(literal("resetAll")
                         .then(argument("player", StringArgumentType.word())
                             .suggests(playerSuggestions)
-                            .executes { ctx ->
-                                val (uuid, name) = resolvePlayer(ctx.source, StringArgumentType.getString(ctx, "player"))
-                                    ?: return@executes 0
-                                executeRewardsResetAll(ctx.source, uuid, name)
-                            }
+                            .executes { ctx -> enOrden(ctx.source, StringArgumentType.getString(ctx, "player")) { u, n -> executeRewardsResetAll(ctx.source, u, n) } }
                         )
                     )
                 )
@@ -949,26 +937,6 @@ object AdminCommand {
      * reclaimable again, and rank rewards re-queue on the next setelo. Use this to re-test
      * the claim flow without wiping a player's progression.
      */
-    private fun executeRewardsResetAll(source: ServerCommandSource, uuid: UUID, playerName: String): Int {
-        if (!soloEnServidorDePago(source)) return 0
-        // 2.3.23 · off the server thread (a DB lock wait must not stop the ticks); replies on the server thread
-        val ok: (String) -> Unit = { m -> source.server.execute { source.sendFeedback({ Text.literal(m) }, true) } }
-        val err: (String) -> Unit = { m -> source.server.execute { source.sendError(Text.literal(m)) } }
-        ServiceLocator.modScope.launch(Dispatchers.IO) {
-            try {
-                val deletedPending = ServiceLocator.rewardRepository.deleteAllForPlayer(uuid)
-                val deletedMilestones = ServiceLocator.missionRepository.resetClaimedMilestones(uuid)
-                ok("§a[Rewards] resetAll for §e$playerName§a complete:\n" +
-                    "  §7pending_rewards deleted:    §f$deletedPending\n" +
-                    "  §7claimed milestones deleted: §f$deletedMilestones")
-                CobbleRankedMod.logger.info("[AdminCommand] /rewards resetAll for $playerName: pending=$deletedPending milestones=$deletedMilestones")
-            } catch (e: Exception) {
-                err("§cresetAll failed: ${e.message}")
-                CobbleRankedMod.logger.error("[AdminCommand] /rewards resetAll failed for $playerName", e)
-            }
-        }
-        return Command.SINGLE_SUCCESS
-    }
 
     /**
      * `/rankedadmin clearrestriction <player>` — force-clear a stuck RestrictionLevel.
@@ -1278,12 +1246,69 @@ object AdminCommand {
         return false
     }
 
-    private fun executeRewardsReset(source: ServerCommandSource, uuid: UUID, playerName: String): Int {
+    /**
+     * 2.3.24 · `rewards reset | resetAll | requeue` run one after another, in the order staff typed them, on their own
+     * thread (never the server thread, never the shared IO pool): a reset followed by a requeue for the same player can
+     * no longer run backwards (Codex cierre 21). The offline player lookup by name (it may ask Mojang) runs there too.
+     * The payout-server check stays on the server thread, before anything is queued.
+     */
+    private val HILO_RECUPERACION = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "cobbleranked-recuperacion").apply { isDaemon = true }
+    }
+
+    private fun enOrden(source: ServerCommandSource, input: String, accion: (UUID, String) -> Unit): Int {
         if (!soloEnServidorDePago(source)) return 0
-        // 2.3.23 · off the server thread (a DB lock wait must not stop the ticks); replies on the server thread
-        val ok: (String) -> Unit = { m -> source.server.execute { source.sendFeedback({ Text.literal(m) }, true) } }
-        val err: (String) -> Unit = { m -> source.server.execute { source.sendError(Text.literal(m)) } }
-        ServiceLocator.modScope.launch(Dispatchers.IO) {
+        val online = source.server.playerManager.getPlayer(input)?.let { it.uuid to it.name.string }
+        HILO_RECUPERACION.execute {
+            try {
+                val r = online ?: resolverSinConexion(source, input)
+                if (r == null) source.server.execute {
+                    source.sendError(LangService.getText("admin_player_not_found", "{player_name}" to input))
+                } else accion(r.first, r.second)
+            } catch (t: Throwable) {
+                CobbleRankedMod.logger.error("[AdminCommand] rewards command for $input failed", t)
+                source.server.execute { source.sendError(Text.literal("§c[Rewards] Error: ${t.message}")) }
+            }
+        }
+        return Command.SINGLE_SUCCESS
+    }
+
+    /** Off the server thread only: UUID text, else the profile cache by name (may ask Mojang for an unknown name). */
+    private fun resolverSinConexion(source: ServerCommandSource, input: String): Pair<UUID, String>? {
+        try {
+            val uuid = UUID.fromString(input)
+            return uuid to (source.server.userCache?.getByUuid(uuid)?.orElse(null)?.name ?: input)
+        } catch (_: IllegalArgumentException) { }
+        val profile = source.server.userCache?.findByName(input)?.orElse(null) ?: return null
+        return profile.id to profile.name
+    }
+
+    private fun respuestas(source: ServerCommandSource): Pair<(String) -> Unit, (String) -> Unit> =
+        ({ m: String -> source.server.execute { source.sendFeedback({ Text.literal(m) }, true) } }) to
+            ({ m: String -> source.server.execute { source.sendError(Text.literal(m)) } })
+
+    /** Runs on [HILO_RECUPERACION] (see [enOrden]). */
+    private fun executeRewardsResetAll(source: ServerCommandSource, uuid: UUID, playerName: String) {
+        val (ok, err) = respuestas(source)
+        runBlocking {
+            try {
+                val deletedPending = ServiceLocator.rewardRepository.deleteAllForPlayer(uuid)
+                val deletedMilestones = ServiceLocator.missionRepository.resetClaimedMilestones(uuid)
+                ok("§a[Rewards] resetAll for §e$playerName§a complete:\n" +
+                    "  §7pending_rewards deleted:    §f$deletedPending\n" +
+                    "  §7claimed milestones deleted: §f$deletedMilestones")
+                CobbleRankedMod.logger.info("[AdminCommand] /rewards resetAll for $playerName: pending=$deletedPending milestones=$deletedMilestones")
+            } catch (e: Exception) {
+                err("§cresetAll failed: ${e.message}")
+                CobbleRankedMod.logger.error("[AdminCommand] /rewards resetAll failed for $playerName", e)
+            }
+        }
+    }
+
+    /** Runs on [HILO_RECUPERACION] (see [enOrden]). */
+    private fun executeRewardsReset(source: ServerCommandSource, uuid: UUID, playerName: String) {
+        val (ok, err) = respuestas(source)
+        runBlocking {
             try {
                 val deleted = ServiceLocator.rewardRepository.deleteAllForPlayer(uuid)
                 ok("§a[Rewards] Deleted $deleted pending_rewards row(s) for §e$playerName")
@@ -1293,7 +1318,39 @@ object AdminCommand {
                 CobbleRankedMod.logger.error("[AdminCommand] /rewards reset failed for $playerName", e)
             }
         }
-        return Command.SINGLE_SUCCESS
+    }
+
+    /**
+     * Runs on [HILO_RECUPERACION] (see [enOrden]). For every tier the player qualifies for, addRankReward (its own
+     * eligibility checks). Counted by addRankReward's own result (a pending row rewritten with new commands counts);
+     * tiers whose write failed are listed and the reply turns red.
+     */
+    private fun executeRewardsRequeue(source: ServerCommandSource, uuid: UUID, playerName: String) {
+        val (ok, err) = respuestas(source)
+        val seasonName = ServiceLocator.seasonManager?.currentSeason?.name
+        if (seasonName == null) {
+            source.server.execute { source.sendError(LangService.getText("admin_no_active_season")) }
+            return
+        }
+        val rewardManager = ServiceLocator.rewardManager
+        if (rewardManager == null) { err("§cReward manager not initialised"); return }
+        runBlocking {
+            val tiers = ServiceLocator.config.elo.rankTiers.sortedBy { it.minElo }
+            var queued = 0
+            val fallidos = mutableListOf<String>()
+            for (tierData in tiers) {
+                try {
+                    if (rewardManager.addRankReward(uuid, tierData.name, seasonName)) queued++
+                } catch (e: Exception) {
+                    fallidos += tierData.name
+                    CobbleRankedMod.logger.warn("[AdminCommand] Requeue for ${tierData.name} failed: ${e.message}")
+                }
+            }
+            if (fallidos.isEmpty()) ok("§a[Rewards] Re-queued §e$queued§a tier reward(s) for §e$playerName§a (season $seasonName)")
+            else err("§c[Rewards] Requeue for $playerName ${if (fallidos.size == tiers.size) "FAILED" else "PARTIAL"}: " +
+                "$queued written, failed tiers: ${fallidos.joinToString(", ")} (season $seasonName)")
+            CobbleRankedMod.logger.info("[AdminCommand] /rewards requeue for $playerName queued $queued rewards, failed=$fallidos")
+        }
     }
 
     /**
@@ -1301,44 +1358,6 @@ object AdminCommand {
      * qualifies for (by highest ELO across formats), call addRankReward. Combined with
      * `rewards reset` this gives a clean re-delivery of all configured tier rewards.
      */
-    private fun executeRewardsRequeue(source: ServerCommandSource, uuid: UUID, playerName: String): Int {
-        if (!soloEnServidorDePago(source)) return 0
-        val seasonName = ServiceLocator.seasonManager?.currentSeason?.name
-            ?: run {
-                source.sendError(LangService.getText("admin_no_active_season"))
-                return 0
-            }
-        val rewardManager = ServiceLocator.rewardManager
-        if (rewardManager == null) {
-            source.sendError(Text.literal("§cReward manager not initialised"))
-            return 0
-        }
-        // 2.3.23 · off the server thread (a DB lock wait must not stop the ticks); replies on the server thread
-        val ok: (String) -> Unit = { m -> source.server.execute { source.sendFeedback({ Text.literal(m) }, true) } }
-        val err: (String) -> Unit = { m -> source.server.execute { source.sendError(Text.literal(m)) } }
-        ServiceLocator.modScope.launch(Dispatchers.IO) {
-            try {
-                // Walk every configured tier and let addRankReward apply its own eligibility check
-                // (ELO threshold, command list non-empty, wasDelivered dedupe). 2.3.23 · counted by its own result:
-                // a pending row rewritten with new commands (and its new ticket) counts too.
-                val tiers = ServiceLocator.config.elo.rankTiers.sortedBy { it.minElo }
-                var queued = 0
-                for (tierData in tiers) {
-                    try {
-                        if (rewardManager.addRankReward(uuid, tierData.name, seasonName)) queued++
-                    } catch (e: Exception) {
-                        CobbleRankedMod.logger.warn("[AdminCommand] Requeue for ${tierData.name} failed: ${e.message}")
-                    }
-                }
-                ok("§a[Rewards] Re-queued §e$queued§a tier reward(s) for §e$playerName§a (season $seasonName)")
-                CobbleRankedMod.logger.info("[AdminCommand] /rewards requeue for $playerName queued $queued rewards")
-            } catch (e: Exception) {
-                err("§cFailed to requeue rewards for $playerName: ${e.message}")
-                CobbleRankedMod.logger.error("[AdminCommand] /rewards requeue failed for $playerName", e)
-            }
-        }
-        return Command.SINGLE_SUCCESS
-    }
 
     private fun addElo(source: ServerCommandSource, amount: Int, uuid: UUID, playerName: String, formatName: String): Int {
         val format = BattleFormat.fromName(formatName)
