@@ -105,7 +105,7 @@ y cierres sin batalla). `seq BIGINT AUTO_INCREMENT UNIQUE` (solo orden aproximad
 `match_id VARCHAR(64) PK` · `battle_id VARCHAR(36) NULL` (id de la `PokemonBattle`, para correlacionar protocolo) ·
 `season_started` (temporada del `Match`), `season_v1` (la de la fila del v1, si hay) · `format` · `type` ·
 `region` · `started_at` (creación de la batalla; NULL sin batalla), `matched_at` (emparejamiento, 2.4.4), `ended_at` (ms) · `season_end_scheduled` (fin programado vigente al acabar) ·
-`turns INT NULL` · `end_reason VARCHAR(16)` · `had_battle TINYINT` · `uuid_a`, `uuid_b` (ordenados, como el v1) ·
+`turns INT NULL` · `end_reason VARCHAR(16)` (motivo real del cierre: `FORFEIT` = rendición voluntaria, incluida la del botón de Cobblemon, que el juego trata como victoria; `AFK` = derrota automática por inactividad, que el juego guarda como FORFEIT para la penalización de cola; 2.4.11) · `had_battle TINYINT` · `uuid_a`, `uuid_b` (ordenados, como el v1) ·
 `winner_uuid NULL` (NULL en empate o sin ganador) · `outcome` (2.4.2: `WIN`/`DRAW`/`NONE`, el resultado que decidió el cierre, aparte del motivo) · por participante `a_`/`b_`: `alive`, `team_size`, `hp_pct`
 (0-100), `team` (JSON corto), `rank` y `elo` al acabar (de la caché de clasificación; NULL si no hay) ·
 `top10_elo` del formato al acabar (NULL si no hay) · `voided_v1`, `void_reason_v1` · `a_elo_after`,
@@ -264,8 +264,8 @@ nada**: solo puntúa y guarda en `score`.
 
 | Clave | Qué mira | Puntos iniciales |
 |---|---|---|
-| `rendicion_rapida` | FORFEIT con `turns` ≤ 3 / ≤ 6 | 25 / 15 |
-| `rendicion_sano` | FORFEIT con vivos del perdedor ≥ los del ganador o `hp_pct` del perdedor ≥ 70 | 25 |
+| `rendicion_rapida` | `end_reason` FORFEIT (nunca AFK) con `turns` ≤ 3 / ≤ 6 | 25 / 15 |
+| `rendicion_sano` | `end_reason` FORFEIT (nunca AFK) con vivos del perdedor ≥ los del ganador o `hp_pct` del perdedor ≥ 70 | 25 |
 | `juego_pasivo` | el perdedor: ≥ 50 % de acciones sin efecto + cambios voluntarios, y `dmgDealtPct` < 15 | **0** (se mide) |
 | `duracion_anomala` | < 60 s, o < 3 s por turno | 10 |
 | `pareja_repetida` | 2.ª o 3.ª partida de la pareja en 24 h | 5 / 10 |

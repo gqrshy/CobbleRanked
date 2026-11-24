@@ -794,13 +794,15 @@ object TurnTimerService {
             // FORFEIT on purpose, not TIMEOUT: EndHandler only counts a FORFEIT as a flee, and the
             // queue-ban escalation is exactly the deterrent this needs. Losing on your own clock
             // while actually playing stays a plain TIMEOUT and carries no flee.
-            ServiceLocator.battleCoordinator.endMatch(
+            // 2.4.11 · Telemetry stores AFK: an automatic loss is not a voluntary forfeit (plan §4.3 signals).
+            ServiceLocator.battleCoordinator.closeMatch(
                 match.id,
                 MatchResult(
                     winnerUuids = opponents,
                     loserUuids = listOf(playerUuid),
                     reason = EndReason.FORFEIT
-                )
+                ),
+                telemetryReason = "AFK"
             )
         } catch (e: Exception) {
             logger.error("[AFK] fallo evaluando inaccion en battle $battleId: ${e.message}", e)

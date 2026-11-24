@@ -328,11 +328,15 @@ class BattleCoordinator(
     /**
      * 2.4.6 · The close itself. [draw] = the close decided a real draw (match clock tied, total knockout; telemetry
      * only, kept out of MatchResult). Returns true when this call admitted the close (false = already closing or gone).
+     * 2.4.11 · [telemetryReason] = end_reason stored by telemetry when the game's reason is not the real cause
+     * (Cobblemon's own forfeit arrives as a victory = BATTLE_END; the AFK loss is FORFEIT for the queue penalty).
+     * Telemetry only: the game keeps [result] as is.
      */
     fun closeMatch(
         matchId: UUID,
         result: MatchResult,
         draw: Boolean = false,
+        telemetryReason: String? = null,
         battleFacts: (() -> com.gashi.cobbleranked.feature.telemetry.MatchCapture.BattleFacts?)? = null
     ): Boolean {
         // Idempotency guard: prevent duplicate endMatch processing (race condition)
@@ -382,7 +386,7 @@ class BattleCoordinator(
             com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.admit(
                 com.gashi.cobbleranked.feature.telemetry.MatchCapture.capture(
                     match, result, (currentState as? MatchState.InProgress)?.battleId ?: matchBattles[matchId],
-                    battleStartTimes[matchId], battleFacts, draw
+                    battleStartTimes[matchId], battleFacts, draw, telemetryReason
                 )
             )?.also { com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.prefetch(it) }
         } catch (_: Throwable) { null }

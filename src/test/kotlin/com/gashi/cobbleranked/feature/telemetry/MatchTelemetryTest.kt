@@ -96,7 +96,8 @@ class MatchTelemetryTest {
         MatchTelemetry.startWith(ds, "zzt", false, "pruebas", "2.4.0", 5)
         assertTrue(waitFor(3_000) { MatchTelemetry.isReady() })
         MatchTelemetry.testWriteDelayMs = 10_000
-        MatchSnapshot.failEveryRead = true
+        // 2.4.11 · No failEveryRead here: it also nulls battleId, so needsFacts was false and no read was deferred.
+        // The rank/elo/actor readers below throw on their own; the battle id is real.
         // 2.4.2 · the production hand-off: a close off the server thread (needsFacts) asks for the battle read
         // at the close (prefetch) and queues in finally (submit); the server tasks run on a controlled executor.
         val tasks = java.util.concurrent.ConcurrentLinkedQueue<Runnable>()
@@ -106,7 +107,8 @@ class MatchTelemetryTest {
             override val isOnThread get() = serving.get()
             override fun execute(task: Runnable) { tasks += Runnable { serving.set(true); try { task.run() } finally { serving.set(false) } } }
         }
-        MatchCapture.testBattleReader = { MatchCapture.BattleFacts(4, emptyMap(), List(30_000) { "|turn|$it" }.let { MatchCapture.boundedLog(it).first }, true) }
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        MatchCapture.testBattleReader = { reads.incrementAndGet(); MatchCapture.BattleFacts(4, emptyMap(), List(30_000) { "|turn|$it" }.let { MatchCapture.boundedLog(it).first }, true) }
         // What BattleCoordinator / EndHandler call on every close, 100 times, against a 10 s database.
         val t0 = System.nanoTime()
         repeat(100) { i ->
@@ -123,8 +125,10 @@ class MatchTelemetryTest {
         }
         val ms = (System.nanoTime() - t0) / 1_000_000
         // The deferred reads are bounded (32 at once); the server thread runs the queued ones afterwards.
-        assertTrue(tasks.size <= 32, "deferred reads waiting: ${tasks.size}")
+        assertTrue(tasks.size in 1..32, "deferred reads waiting: ${tasks.size}")
+        val waiting = tasks.size
         while (true) tasks.poll()?.run() ?: break
+        assertEquals(waiting + 1, reads.get(), "every deferred read ran on the server thread")
         assertTrue(ms < 500, "100 closes took $ms ms with a 10 s database")
         // The bounded queue (5) dropped the oldest instead of growing or blocking.
         assertTrue(MatchTelemetry.stats().third >= 90, "dropped ${MatchTelemetry.stats().third}")

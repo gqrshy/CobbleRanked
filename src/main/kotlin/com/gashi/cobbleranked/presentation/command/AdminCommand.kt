@@ -1317,8 +1317,9 @@ object AdminCommand {
                         r.outcome == null -> "§8empate o sin resultado con"
                         else -> "§8sin resultado con"
                     }
-                    val ago = com.gashi.cobbleranked.feature.battle.WinTradeMessages.duration(now - r.endedAt)
-                    val dur = r.startedAt?.let { com.gashi.cobbleranked.feature.battle.WinTradeMessages.duration(r.endedAt - it) } ?: "?"
+                    // 2.4.11 · Exact, never rounded up: seconds under a minute, whole minutes above.
+                    val ago = elapsedText(now - r.endedAt)
+                    val dur = r.startedAt?.let { elapsedText(r.endedAt - it) } ?: "?"
                     val elo = delta?.let { (if (it >= 0) "+" else "") + it } ?: if (r.type == "RANKED" && r.winner != null) "sin dato" else "—"
                     val v1 = if (r.voidedV1 == true) " §c[anulada v1]" else ""
                     out += "  §7hace $ago §f${r.format ?: "?"} $res §e${nameOf(other)} §7ELO $elo · ${r.turns ?: "?"} turnos · $dur · " +
@@ -2438,5 +2439,19 @@ object AdminCommand {
         }
 
         return uuid.toString().take(8)
+    }
+}
+
+/** 2.4.11 · Staff history times: «45 s», «1 min», «2 h 5 min»; floored, never rounded up (negative = 0 s). */
+internal fun elapsedText(ms: Long): String {
+    val s = (ms / 1000).coerceAtLeast(0)
+    if (s < 60) return "$s s"
+    val totalMin = s / 60
+    val h = totalMin / 60
+    val m = totalMin % 60
+    return when {
+        h > 0 && m > 0 -> "$h h $m min"
+        h > 0 -> "$h h"
+        else -> "$m min"
     }
 }

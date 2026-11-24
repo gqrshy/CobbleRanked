@@ -35,18 +35,33 @@ import java.util.UUID
 object MatchCapture {
 
     /** 2.4.9 · Battles of tracked matches, kept from their creation (see [HeldBattles]). */
-    internal val held = HeldBattles<PokemonBattle>()
+    internal var held = HeldBattles<PokemonBattle>()   // var: tests swap in one with a controlled clock
 
     /**
      * 2.4.9 · Server thread, the tick the battle is created: keep a reference to it. Never throws.
      * 2.4.10 · Only while telemetry is capturing (nothing reads it otherwise).
      */
     fun hold(battleId: UUID) {
-        runCatching {
-            if (MatchTelemetry.capturingGen() == null) return
-            BattleRegistry.getBattle(battleId)?.let { held.hold(battleId, it) }
-        }
+        runCatching { holdIfCapturing(held, battleId) { BattleRegistry.getBattle(it) } }
     }
+
+    /** The gate of [hold], generic so it is testable without Cobblemon. */
+    internal fun <T : Any> holdIfCapturing(cache: HeldBattles<T>, battleId: UUID, lookup: (UUID) -> T?): Boolean {
+        if (MatchTelemetry.capturingGen() == null) return false
+        return lookup(battleId)?.let { cache.hold(battleId, it) } ?: false
+    }
+
+    /**
+     * 2.4.11 · Telemetry's end_reason for a Cobblemon victory: FORFEIT when Cobblemon closed the battle because a
+     * player forfeited from its battle UI (endResult = FORFEIT, set before BATTLE_VICTORY in 1.8.3/1.8.4), else
+     * null (the MatchResult's own reason). Read by reflection: the compile jar (1.8.1) has no endResult. Never throws.
+     */
+    internal fun endReasonOf(result: MatchResult, override: String?): String = override ?: result.reason.name
+
+    fun nativeEndReason(battle: Any): String? = runCatching {
+        val r = battle.javaClass.getMethod("getEndResult").invoke(battle)
+        if (r != null && r.toString() == "FORFEIT") "FORFEIT" else null
+    }.getOrNull()
 
     /** 2.4.10 · Drop expired references (telemetry worker, once a minute). Never throws. */
     fun sweepHeld() {
@@ -142,7 +157,7 @@ object MatchCapture {
      */
     fun capture(
         match: Match, result: MatchResult, battleId: UUID?, battleStartedAt: Long? = null, facts: (() -> BattleFacts?)? = null,
-        draw: Boolean = false
+        draw: Boolean = false, reason: String? = null
     ): MatchSnapshot? = runCatching {
         // 2.4.4 · The telemetry start is fixed BEFORE anything is read: the snapshot carries it, and admit only
         // accepts it while that same start is running.
@@ -153,7 +168,8 @@ object MatchCapture {
         })
         // 2.4.10 · Read on the server thread (or nothing left to read): the held reference is no longer needed.
         if (onThread) held.remove(battleId)
-        build(match, result.winnerUuids.firstOrNull(), result.loserUuids.firstOrNull(), result.reason.name, battleId, facts,
+        // 2.4.11 · [reason] = telemetry's own end_reason when it differs from the game's (native forfeit, AFK).
+        build(match, result.winnerUuids.firstOrNull(), result.loserUuids.firstOrNull(), endReasonOf(result, reason), battleId, facts,
             needsFacts = battleId != null && facts == null && !onThread, draw = draw, battleStartedAt = battleStartedAt)?.copy(gen = gen)
     }.getOrNull()
 

@@ -171,7 +171,9 @@ object CobblemonEventListener {
 
         // 2.4.0 · telemetry: the battle is already out of BattleRegistry here; endMatch reads it through this
         // reader (server thread) only once its idempotency guard admitted the close (2.4.3).
-        ServiceLocator.battleCoordinator.closeMatch(matchId, result) {
+        // 2.4.11 · A forfeit from Cobblemon's battle UI also arrives here: telemetry stores it as FORFEIT.
+        val nativeReason = com.gashi.cobbleranked.feature.telemetry.MatchCapture.nativeEndReason(battle)
+        ServiceLocator.battleCoordinator.closeMatch(matchId, result, telemetryReason = nativeReason) {
             com.gashi.cobbleranked.feature.telemetry.MatchCapture.factsOf(battle, owned)
         }
     }
