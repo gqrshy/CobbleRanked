@@ -208,7 +208,7 @@ object BattleTimerService {
             when (val outcome = MatchTimerTiebreak.decide(a, b, marginMs, ratio)) {
                 is MatchTimerTiebreak.Outcome.Draw -> {
                     CobbleRankedMod.logger.info("[BattleTimer] Battle $battleId timed out TIED ($a vs $b) — declaring draw (no ELO)")
-                    ServiceLocator.battleCoordinator.endMatch(
+                    ServiceLocator.battleCoordinator.closeMatch(
                         matchId,
                         MatchResult(emptyList(), emptyList(), EndReason.TIMEOUT, faintedCounts = faintedCounts, hpRemaining = hpRemaining),
                         draw = true

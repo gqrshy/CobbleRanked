@@ -13,7 +13,7 @@ data class MatchResult(
     val turnCount: Int = 0  // Number of turns in the battle
     // 2.4.4 · No new fields here: MatchResult is the public MATCH_ENDED payload and a data class, so a field changes
     // its constructor/copy JVM signatures for integrations compiled against older versions. The draw flag travels
-    // as BattleCoordinator.endMatch(draw = …).
+    // as BattleCoordinator.closeMatch(draw = …).
 )
 
 enum class EndReason {

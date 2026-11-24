@@ -1050,7 +1050,7 @@ object TurnTimerService {
         logger.warn("[TurnTimerService] Total knockout detected for battle $battleId - force-ending match $matchId as draw")
         CobbleRankedMod.logger.warn("[TurnTimerService] Total knockout detected - all Pokemon fainted on both sides. Force-ending match $matchId")
 
-        ServiceLocator.battleCoordinator.endMatch(
+        ServiceLocator.battleCoordinator.closeMatch(
             matchId,
             MatchResult(
                 winnerUuids = emptyList(),

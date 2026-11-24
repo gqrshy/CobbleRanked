@@ -317,10 +317,21 @@ class BattleCoordinator(
      * [battleFacts] = telemetry reader of a battle the caller still holds (Cobblemon end events, server thread):
      * run only after the idempotency guard below admitted this close.
      */
-    fun endMatch(
+    /**
+     * The 2.3.35 entry point, kept with its exact JVM signature (void endMatch(UUID, MatchResult)) for integrations
+     * compiled against older versions. Same close as [closeMatch].
+     */
+    fun endMatch(matchId: UUID, result: MatchResult) {
+        closeMatch(matchId, result)
+    }
+
+    /**
+     * 2.4.6 · The close itself. [draw] = the close decided a real draw (match clock tied, total knockout; telemetry
+     * only, kept out of MatchResult). Returns true when this call admitted the close (false = already closing or gone).
+     */
+    fun closeMatch(
         matchId: UUID,
         result: MatchResult,
-        /** 2.4.4 · The close decided a real draw (match clock tied, total knockout). Telemetry only; kept out of MatchResult. */
         draw: Boolean = false,
         battleFacts: (() -> com.gashi.cobbleranked.feature.telemetry.MatchCapture.BattleFacts?)? = null
     ): Boolean {

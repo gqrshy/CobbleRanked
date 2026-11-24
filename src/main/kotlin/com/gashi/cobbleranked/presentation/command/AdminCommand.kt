@@ -1260,10 +1260,15 @@ object AdminCommand {
                 val found = mutableListOf<String>()
                 val r = com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.historySession { session ->
                     // Admitted: only now resolve what was not online (user cache, on the server thread only).
-                    val player = playerNow ?: resolverSinConexion(source, playerIn)
-                    val rival = rivalIn?.let { rivalNow ?: resolverSinConexion(source, it) }
+                    // 2.4.6 · The player first; the rival is looked up only when the query can go on.
+                    val pl = playerNow?.let { Busqueda.Hallado(it) } ?: buscarSinConexion(source, playerIn)
+                    val player = (pl as? Busqueda.Hallado)?.v
+                    val rl = if (player == null || rivalIn == null) null else rivalNow?.let { Busqueda.Hallado(it) } ?: buscarSinConexion(source, rivalIn)
+                    val rival = (rl as? Busqueda.Hallado)?.v
                     when {
+                        pl is Busqueda.Agotado -> found += "§e[Historial] La búsqueda de $playerIn tardó demasiado (servidor ocupado). Prueba en unos segundos."
                         player == null -> found += "§c[Historial] Jugador no encontrado: $playerIn"
+                        rl is Busqueda.Agotado -> found += "§e[Historial] La búsqueda de $rivalIn tardó demasiado (servidor ocupado). Prueba en unos segundos."
                         rivalIn != null && rival == null -> found += "§c[Historial] Rival no encontrado: $rivalIn"
                         rival != null && rival.first == player.first -> found += "§c[Historial] El rival no puede ser el mismo jugador."
                         else -> {
@@ -1440,25 +1445,47 @@ object AdminCommand {
         return Command.SINGLE_SUCCESS
     }
 
+    /** Outcome of [buscarSinConexion]: found, no such name, or the server thread did not get to it in time. */
+    private sealed class Busqueda {
+        data class Hallado(val v: Pair<UUID, String>) : Busqueda()
+        object NoExiste : Busqueda()
+        object Agotado : Busqueda()
+    }
+
     /** Off the server thread only: UUID text, else the profile cache by name (may ask Mojang for an unknown name). */
-    private fun resolverSinConexion(source: ServerCommandSource, input: String): Pair<UUID, String>? {
+    private fun resolverSinConexion(source: ServerCommandSource, input: String): Pair<UUID, String>? =
+        (buscarSinConexion(source, input) as? Busqueda.Hallado)?.v
+
+    /**
+     * 2.4.6 · As [resolverSinConexion], telling a timed-out lookup apart from an unknown name. On timeout the queued
+     * server task is cancelled and also marked stale, so a late server thread never asks Mojang for a request
+     * that already answered.
+     */
+    private fun buscarSinConexion(source: ServerCommandSource, input: String): Busqueda {
         try {
             val uuid = UUID.fromString(input)
-            return uuid to (source.server.userCache?.getByUuid(uuid)?.orElse(null)?.name ?: input)
+            return Busqueda.Hallado(uuid to (source.server.userCache?.getByUuid(uuid)?.orElse(null)?.name ?: input))
         } catch (_: IllegalArgumentException) { }
         // 2.3.31 · UserCache.findByName may add the profile and save usercache.json from this thread, racing the save
         // a player join does on the server thread (Codex cierre 29): the lookup runs ON the server thread instead.
         // This thread waits for it (bounded); the server thread may ask Mojang for an unknown name (staff tool, rare).
+        val vigente = java.util.concurrent.atomic.AtomicBoolean(true)
+        var tarea: java.util.concurrent.CompletableFuture<com.mojang.authlib.GameProfile?>? = null
         val profile = try {
             // 2.3.34 · a stopped server runs submit() inline on THIS thread: the cache is touched only on the server thread
-            source.server.submit(java.util.function.Supplier {
-                if (!source.server.isOnThread) null else source.server.userCache?.findByName(input)?.orElse(null)
+            tarea = source.server.submit(java.util.function.Supplier {
+                if (!source.server.isOnThread || !vigente.get()) null else source.server.userCache?.findByName(input)?.orElse(null)
             })
-                .get(15, java.util.concurrent.TimeUnit.SECONDS)
+            tarea.get(15, java.util.concurrent.TimeUnit.SECONDS)
+        } catch (e: java.util.concurrent.TimeoutException) {
+            vigente.set(false); tarea?.cancel(false)
+            CobbleRankedMod.logger.warn("[AdminCommand] name lookup for $input timed out (server thread busy)")
+            return Busqueda.Agotado
         } catch (e: Exception) {
+            vigente.set(false); tarea?.cancel(false)
             CobbleRankedMod.logger.warn("[AdminCommand] name lookup for $input failed: ${e.message}"); null
-        } ?: return null
-        return profile.id to profile.name
+        } ?: return Busqueda.NoExiste
+        return Busqueda.Hallado(profile.id to profile.name)
     }
 
     private fun respuestas(source: ServerCommandSource): Pair<(String) -> Unit, (String) -> Unit> =
@@ -2362,7 +2389,7 @@ object AdminCommand {
                 loserUuids = emptyList(),
                 reason = com.gashi.cobbleranked.core.model.match.EndReason.ADMIN_CANCEL
             )
-            if (ServiceLocator.battleCoordinator.endMatch(matchId, drawResult)) {
+            if (ServiceLocator.battleCoordinator.closeMatch(matchId, drawResult)) {
                 source.sendFeedback({
                     LangService.getText("admin_forceend_success",
                         "{battle_id}" to matchIdStr,

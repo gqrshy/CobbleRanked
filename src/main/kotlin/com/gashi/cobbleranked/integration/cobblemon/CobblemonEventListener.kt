@@ -169,7 +169,7 @@ object CobblemonEventListener {
 
         // 2.4.0 · telemetry: the battle is already out of BattleRegistry here; endMatch reads it through this
         // reader (server thread) only once its idempotency guard admitted the close (2.4.3).
-        ServiceLocator.battleCoordinator.endMatch(matchId, result) {
+        ServiceLocator.battleCoordinator.closeMatch(matchId, result) {
             com.gashi.cobbleranked.feature.telemetry.MatchCapture.factsOf(battle, result.battleLog)
         }
     }
@@ -228,7 +228,7 @@ object CobblemonEventListener {
         )
 
         // 2.4.0 · telemetry: read through endMatch once the close is admitted (2.4.3), as for a victory.
-        ServiceLocator.battleCoordinator.endMatch(matchId, result) {
+        ServiceLocator.battleCoordinator.closeMatch(matchId, result) {
             com.gashi.cobbleranked.feature.telemetry.MatchCapture.factsOf(battle, result.battleLog)
         }
     }
