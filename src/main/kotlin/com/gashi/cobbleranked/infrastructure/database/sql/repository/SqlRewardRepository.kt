@@ -174,12 +174,15 @@ class SqlRewardRepository(private val db: SqlDatabase) : RewardRepository {
         // compare-and-set made the claim say «already claimed» while the prize was still pending. One more attempt
         // reads the refreshed row (same id, owner and issue time) and claims that (Codex cierre 24). Tickets keep
         // their single attempt: their fingerprint must match the prize printed on them.
-        val primero = intentarCanje(rewardId, owner, emision, huella)
-        if (primero != null || huella != null || emision != null) return primero
-        return intentarCanje(rewardId, owner, null, null)
+        // 2.3.28 · the retry is bound to the SAME issue (created_at of the first read): a reset + requeue in between
+        // re-issues the prize, and that new issue is never claimed by the click on the old one (Codex cierre 25).
+        val leido = LongArray(1)
+        val primero = intentarCanje(rewardId, owner, emision, huella, leido)
+        if (primero != null || huella != null || emision != null || leido[0] == 0L) return primero
+        return intentarCanje(rewardId, owner, leido[0], null, null)
     }
 
-    private suspend fun intentarCanje(rewardId: String, owner: UUID, emision: Long?, huella: String?): List<String>? {
+    private suspend fun intentarCanje(rewardId: String, owner: UUID, emision: Long?, huella: String?, leido: LongArray?): List<String>? {
         // [emision] (Buzón ticket) = the row's created_at when the ticket was issued: a ticket of a reset prize can
         // never claim the re-issued row.
         val porEmision = if (emision != null) " AND created_at = ?" else ""
@@ -193,6 +196,7 @@ class SqlRewardRepository(private val db: SqlDatabase) : RewardRepository {
         ) { (it.getString("commands") ?: "") to it.getLong("created_at") } ?: return null
         val raw = leida.first
         val creadoLeido = leida.second
+        leido?.set(0, creadoLeido)
         val cmds = splitCommands(raw)
         if (cmds.none { it.trim().removePrefix("/").isNotBlank() }) return emptyList()
         // [huella] (Buzón ticket): the prize shown on the ticket must be the one stored now

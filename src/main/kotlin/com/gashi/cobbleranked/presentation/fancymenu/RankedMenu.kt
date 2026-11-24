@@ -367,6 +367,17 @@ object RankedMenu {
      * 2.3.4 · True while the player has a match step waiting on them (ready check, team or lead selection). Read-only
      * and thread-safe (concurrent maps + atomic state): the command filter asks it before the command runs.
      */
+    /**
+     * 2.3.28 · A ranked match holds the player: a match step on screen, or a match in progress between steps and in
+     * the battle. Results of the shop, missions and prize claims go to the chat instead of a screen (Codex cierre 25).
+     */
+    fun enPartida(u: UUID): Boolean =
+        tienePaso(u) || ServiceLocator.battleStateManager?.isInMatch(u) == true
+
+    /** Chat form of a result notice (lines joined), green or red. */
+    fun avisoEnChat(p: ServerPlayerEntity, ok: Boolean, lineas: List<String>) =
+        p.sendMessage(net.minecraft.text.Text.literal(lineas.joinToString(" ")).styled { it.withColor(if (ok) 0x55FF55 else 0xFF7777) })
+
     fun tienePaso(u: UUID): Boolean =
         MatchReadyGui.getGui(u)?.let { !it.isClosed() } == true || TeamSelectionGui.activa(u) != null || LeadSelectionGui.getGui(u) != null
 
@@ -1357,7 +1368,13 @@ object RankedMenu {
             ServiceLocator.server?.execute {
                 if (player.isRemoved) return@execute
                 if (ok) SoundUtil.playRewardClaim(player) else SoundUtil.playError(player)
-                if (enPaso(player)) return@execute // never cover a ready/team/lead screen
+                // never cover a match (step or battle): the result goes to the chat (2.3.28, Codex cierre 25)
+                if (enPartida(player.uuid)) return@execute when {
+                    ok && fallos.get() > 0 -> avisoEnChat(player, false, listOf("Premio reclamado: $titulo.", FALLO_ENTREGA))
+                    ok -> avisoEnChat(player, true, listOf("Premio reclamado: $titulo"))
+                    bloqueada -> avisoEnChat(player, false, listOf(SOLO_EN_PAGO))
+                    else -> avisoEnChat(player, false, listOf("Ese premio ya no está pendiente."))
+                }
                 buzon(player, 0) { fm ->
                     if (ok && fallos.get() > 0) fm.aviso(false, listOf("Premio reclamado: $titulo", FALLO_ENTREGA), "sc_ranked_buzon")
                     else if (ok) fm.aviso(true, listOf("Premio reclamado:", titulo), "sc_ranked_buzon")
@@ -1394,7 +1411,15 @@ object RankedMenu {
             ServiceLocator.server?.execute {
                 if (player.isRemoved) return@execute
                 if (hechos > 0) SoundUtil.playRewardClaim(player) else SoundUtil.playError(player)
-                if (enPaso(player)) return@execute // never cover a ready/team/lead screen
+                // never cover a match (step or battle): the result goes to the chat (2.3.28, Codex cierre 25)
+                if (enPartida(player.uuid)) return@execute when {
+                    hechos > 0 -> avisoEnChat(player, fallos.get() == 0 && hechos == total, listOf(if (hechos == 1) "Has reclamado 1 premio." else "Has reclamado $hechos premios.") +
+                        (if (hechos < total) listOf("${total - hechos} no se han podido reclamar.") else emptyList()) +
+                        (if (fallos.get() > 0) listOf(FALLO_ENTREGA) else emptyList()) +
+                        (if (bloqueadas > 0) listOf(SOLO_EN_PAGO) else emptyList()))
+                    bloqueadas > 0 -> avisoEnChat(player, false, listOf(SOLO_EN_PAGO))
+                    else -> avisoEnChat(player, false, listOf("No había premios por reclamar."))
+                }
                 buzon(player, 0) { fm ->
                     when {
                         hechos > 0 -> fm.aviso(true, listOf(if (hechos == 1) "Has reclamado 1 premio." else "Has reclamado $hechos premios.") +

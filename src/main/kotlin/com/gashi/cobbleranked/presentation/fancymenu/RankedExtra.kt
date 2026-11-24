@@ -128,8 +128,10 @@ object RankedExtra {
             // the answer to a payment still reaches them, in the chat (Codex cierre 20). 2.3.26 · checked BEFORE the
             // navigation filter: a button of the match step moves the shop's counter, and must not drop the payment's
             // answer (Codex cierre 24)
-            if (RankedMenu.tienePaso(p.uuid)) {
-                if (pago && aviso != null) avisoEnChat(p, aviso)
+            // 2.3.28 · any part of a ranked match (step on screen, between steps, battle), and any result notice
+            // (purchase, mission claim) goes to the chat; plain lists are dropped (Codex cierre 25)
+            if (RankedMenu.enPartida(p.uuid)) {
+                if (aviso != null) avisoEnChat(p, aviso)
                 return@execute
             }
             if (!TiendaV3.publica(pago, nav[p.uuid]?.get() == n, propio(p.uuid) == m)) return@execute
@@ -532,7 +534,7 @@ object RankedExtra {
      */
     private fun sale(p: ServerPlayerEntity, deV3: Boolean, aviso: Pair<Boolean, String>?, pago: Boolean = false) {
         // 2.3.24 · a match step waits on the player: no shop screen over it, a notice goes to the chat (Codex cierre 21)
-        if (RankedMenu.tienePaso(p.uuid)) { aviso?.let { avisoEnChat(p, it) }; return }
+        if (RankedMenu.enPartida(p.uuid)) { aviso?.let { avisoEnChat(p, it) }; return }
         val hoy = Fm.tieneFancyMenu(p)
         if (TiendaV3.v3Ahora(deV3, usaV3(p), hoy)) return pinta3(p, aviso, pago)
         vistas3.remove(p.uuid)
@@ -643,7 +645,7 @@ object RankedExtra {
             val progreso: Map<String, PlayerMission>? = if (!cfg.enabled) emptyMap() else try {
                 ServiceLocator.missionService.getAllProgress(p.uuid).associateBy { it.missionId }
             } catch (e: Exception) { null }
-            luego(p, n) {
+            luego(p, n, false, 0L, aviso) { // 2.3.28 · the mission claim's answer reaches the chat during a match
                 val fm = Fm(p)
                 if (progreso == null) return@luego fm.aviso(false, "No se han podido cargar las misiones. Prueba otra vez.", "sc_ranked_casual")
                 val (tab, pedida) = vistaMision[p.uuid] ?: ("diarias" to 0)
