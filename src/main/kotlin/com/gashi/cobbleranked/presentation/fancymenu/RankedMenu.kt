@@ -715,11 +715,17 @@ object RankedMenu {
             // default season (when nothing valid was requested) and whether it is closed
             val (porDefecto, defectoCerrada) = when {
                 enHistoria != null -> null to false
-                // 2.3.24 · any season name (free names too, e.g. «Sample Season»): the newest active row, else the newest
-                // CLOSED one (another region may already have opened the next); the number only feeds the selector
-                historialOk -> temporadas.filter { it.isActive }.maxWithOrNull(compareBy({ it.startDate }, { numDe(it) ?: -1 }))
-                    ?.let { it.name to false }
-                    ?: (temporadas.filter { !it.isActive }.maxWithOrNull(compareBy({ it.endDate }, { numDe(it) ?: -1 }))?.name to true)
+                // 2.3.25 · this network names every season «Season N» (seasons table checked 24-11: Season 1-5), so the
+                // NUMBER orders them (an early closure keeps its place). Free names (the mod's «Sample Season» default)
+                // count only when no numbered season exists at all, newest by id; the selector stays for numbered ones.
+                historialOk -> {
+                    val numeradas = temporadas.filter { numDe(it) != null }
+                    if (numeradas.isNotEmpty()) numeradas.filter { it.isActive }.maxByOrNull { numDe(it) ?: -1 }?.let { it.name to false }
+                        // off-season: the highest CLOSED season (another region may already have opened the next one)
+                        ?: (numeradas.filter { !it.isActive }.maxByOrNull { numDe(it) ?: -1 }?.name to true)
+                    else temporadas.filter { it.isActive }.maxByOrNull { it.id }?.let { it.name to false }
+                        ?: (temporadas.maxByOrNull { it.id }?.name to true)
+                }
                 else -> {
                     val sm = ServiceLocator.seasonManager
                     val enMemoria = sm?.takeIf { !it.isOffSeason() }?.currentSeason?.name
@@ -763,9 +769,10 @@ object RankedMenu {
                 val i = if (sinHistorial) -1 else num?.let { nums.indexOf(it) } ?: -1
                 fm.set("sc_rk_t_tnum", (numVisto ?: 0).toString())
                 fm.set("sc_rk_t_temp", Fm.texto(if (noExiste || sinHistorial) "Temporada $pedidaValida" else temporada(season), 150, true))
-                fm.set("sc_rk_t_hay_tant", i > 0)
+                // 2.3.25 · an unknown season always offers the way back: the left arrow opens the default season
+                fm.set("sc_rk_t_hay_tant", i > 0 || (noExiste && num != null))
                 fm.set("sc_rk_t_hay_tsig", i >= 0 && i < nums.size - 1)
-                fm.set("sc_rk_t_tant", (if (i > 0) nums[i - 1] else numVisto ?: 0).toString())
+                fm.set("sc_rk_t_tant", (if (noExiste) num ?: 0 else if (i > 0) nums[i - 1] else numVisto ?: 0).toString())
                 fm.set("sc_rk_t_tsig", (if (i >= 0 && i < nums.size - 1) nums[i + 1] else numVisto ?: 0).toString())
                 val lista = filas.orEmpty()
                 val yo = lista.indexOfFirst { it.uuid == player.uuid }
@@ -789,7 +796,7 @@ object RankedMenu {
                         else -> if (pasada) "Nadie jugó este formato" else "Aún no hay nadie clasificado"
                     })
                     fm.set("sc_rk_t_msg2", when (estado) {
-                        EstadoTop.NO_EXISTE -> "Usa las flechas para elegir otra"
+                        EstadoTop.NO_EXISTE -> if (num != null) "Usa la flecha para volver" else "Elige otra en el menú"
                         EstadoTop.ERROR -> "Vuelve a intentarlo en un rato"
                         EstadoTop.SIN_TEMPORADA -> "La clasificación empieza con la primera"
                         else -> if (pasada) "en la ${temporada(season)}" else "Juega combates competitivos para entrar"
@@ -1284,9 +1291,7 @@ object RankedMenu {
             val r = p.reward
             when {
                 r.id.startsWith("rank_") -> {
-                    val sinPrefijo = r.id.removePrefix("rank_")
-                    val i = sinPrefijo.indexOf("_${r.seasonName}_")
-                    val nombre = if (i > 0) sinPrefijo.substring(0, i) else sinPrefijo.substringBefore("_")
+                    val nombre = BilletePremio.claveRango(r) ?: ""
                     val tier = RankTier.entries.firstOrNull { it.name.equals(nombre, true) }
                     Desc("Rango ${tier?.displayName ?: nombre}", "${temporada(r.seasonName)} · rango", resumenComandos(r.commands, hechas),
                         tier?.let { bola(it) } ?: "cobblemon:poke_ball")

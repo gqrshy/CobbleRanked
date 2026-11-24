@@ -37,7 +37,7 @@ class BilletePremioTest {
     fun titles() {
         assertEquals("Premio ranked · Season 4 · Individual", BilletePremio.titulo(row("season_SINGLES_singles_champion_Season 4_$u", "Season 4", "season")))
         assertEquals("Premio ranked · Season 4 · Dobles", BilletePremio.titulo(row("season_DOUBLES_top10_Season 4_$u", "Season 4", "season")))
-        assertEquals("Premio de rango · Season 4", BilletePremio.titulo(row("rank_ELITE_Season 4_$u", "Season 4", "rank")))
+        assertEquals("Premio de rango ELITE · Season 4", BilletePremio.titulo(row("rank_ELITE_Season 4_$u", "Season 4", "rank")))
     }
 
     @Test

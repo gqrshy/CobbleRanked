@@ -1264,13 +1264,38 @@ object AdminCommand {
                 val r = online ?: resolverSinConexion(source, input)
                 if (r == null) source.server.execute {
                     source.sendError(LangService.getText("admin_player_not_found", "{player_name}" to input))
-                } else accion(r.first, r.second)
+                } else conCandadoDeRed(source) { accion(r.first, r.second) }
             } catch (t: Throwable) {
                 CobbleRankedMod.logger.error("[AdminCommand] rewards command for $input failed", t)
                 source.server.execute { source.sendError(Text.literal("§c[Rewards] Error: ${t.message}")) }
             }
         }
         return Command.SINGLE_SUCCESS
+    }
+
+    /**
+     * 2.3.25 · Kanto and Kalos share pending_rewards: on MySQL/MariaDB the recovery commands also take ONE network-wide
+     * named lock (GET_LOCK on a held pool connection), so a reset typed in one region and a requeue typed in the other
+     * never interleave. Waits up to 50 s (under the 60 s socket timeout); not obtained → nothing runs, staff is told.
+     * Other backends are single-server: the local queue is enough.
+     */
+    private fun conCandadoDeRed(source: ServerCommandSource, cuerpo: () -> Unit) {
+        val db = ServiceLocator.database as? com.gashi.cobbleranked.infrastructure.database.sql.MySqlDatabase
+        if (db == null) { cuerpo(); return }
+        runBlocking {
+            db.withConnection { conn ->
+                val ok = conn.prepareStatement("SELECT GET_LOCK('cobbleranked.recuperacion', 50)").use { st ->
+                    st.executeQuery().use { rs -> rs.next() && rs.getInt(1) == 1 }
+                }
+                if (!ok) {
+                    source.server.execute { source.sendError(Text.literal("§c[Rewards] Otra región está ejecutando una recuperación de premios: vuelve a intentarlo en un momento.")) }
+                    return@withConnection
+                }
+                try { cuerpo() } finally {
+                    try { conn.prepareStatement("SELECT RELEASE_LOCK('cobbleranked.recuperacion')").use { it.executeQuery().close() } } catch (_: Exception) {}
+                }
+            }
+        }
     }
 
     /** Off the server thread only: UUID text, else the profile cache by name (may ask Mojang for an unknown name). */
@@ -1347,7 +1372,7 @@ object AdminCommand {
                 }
             }
             if (fallidos.isEmpty()) ok("§a[Rewards] Re-queued §e$queued§a tier reward(s) for §e$playerName§a (season $seasonName)")
-            else err("§c[Rewards] Requeue for $playerName ${if (fallidos.size == tiers.size) "FAILED" else "PARTIAL"}: " +
+            else err("§c[Rewards] Requeue for $playerName ${if (queued == 0) "FAILED" else "PARTIAL"}: " +
                 "$queued written, failed tiers: ${fallidos.joinToString(", ")} (season $seasonName)")
             CobbleRankedMod.logger.info("[AdminCommand] /rewards requeue for $playerName queued $queued rewards, failed=$fallidos")
         }

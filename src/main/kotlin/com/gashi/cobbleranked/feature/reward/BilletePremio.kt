@@ -111,6 +111,19 @@ object BilletePremio {
         !r.claimed && (r.rewardType == "season" || r.rewardType == "rank") &&
             (numeroTemporada(r.seasonName) ?: 0) >= DESDE_TEMPORADA
 
+    /** 2.3.25 · The tier key of a rank row id (`rank_<tier>_<season>_<uuid>`), as /ranked reads it. */
+    fun claveRango(r: PendingReward): String? {
+        if (!r.id.startsWith("rank_")) return null
+        val sin = r.id.removePrefix("rank_")
+        val i = sin.indexOf("_${r.seasonName}_")
+        return (if (i > 0) sin.substring(0, i) else sin.substringBefore("_")).takeIf { it.isNotBlank() }
+    }
+
+    /** The tier's display name (as /ranked shows it), or the raw key when the tier is no longer configured. */
+    fun nombreRango(r: PendingReward): String? = claveRango(r)?.let { k ->
+        try { com.gashi.cobbleranked.core.model.player.RankTier.entries.firstOrNull { it.name.equals(k, true) }?.displayName } catch (_: Throwable) { null } ?: k
+    }
+
     fun titulo(r: PendingReward): String {
         val t = r.seasonName.ifBlank { "Ranked" }
         return when (r.rewardType) {
@@ -119,7 +132,7 @@ object BilletePremio {
                 val modo = when (fmt) { "SINGLES" -> "Individual"; "DOUBLES" -> "Dobles"; "TRIPLES" -> "Triples"; else -> null }
                 "Premio ranked · $t" + (modo?.let { " · $it" } ?: "")
             }
-            "rank" -> "Premio de rango · $t"
+            "rank" -> "Premio de rango" + (nombreRango(r)?.let { " $it" } ?: "") + " · $t"
             else -> "Premio ranked · $t"
         }
     }
