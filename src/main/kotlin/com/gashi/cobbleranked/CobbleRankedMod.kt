@@ -95,9 +95,9 @@ object CobbleRankedMod : ModInitializer {
         }
 
         ServerLifecycleEvents.SERVER_STOPPING.register { _ ->
-            logger.info("[$MOD_ID] Server stopping...")
-            // 2.3.34 · recovery commands: admission closed before anything else (Codex cierre 32)
+            // 2.3.34/2.3.35 · recovery commands: admission closed before anything else, even the log line (Codex cierres 32-33)
             try { com.gashi.cobbleranked.presentation.command.AdminCommand.cerrarAdmision() } catch (_: Throwable) {}
+            logger.info("[$MOD_ID] Server stopping...")
             try {
                 if (ServiceLocator.isInitialized()) ServiceLocator.battleCoordinator.onServerStopping()
             } catch (e: Exception) {
