@@ -45,6 +45,12 @@ abstract class SqlDatabase : Database {
      * Throw away [conn] instead of giving it back to the pool (e.g. a transaction whose rollback
      * failed: its state is unknown and resetting autoCommit on it could commit half of it).
      */
+    /** 2.4.0 · Separate pool for best-effort work (telemetry); null = this backend has none (SQLite). */
+    open fun separatePool(name: String): DataSource? = null
+
+    /** True on MariaDB/MySQL. */
+    val isMySql: Boolean get() = dialect is MySqlDialect
+
     open fun discard(conn: Connection) {
         try { conn.abort(Runnable::run) } catch (_: Exception) {}
     }

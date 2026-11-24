@@ -48,6 +48,23 @@ class MySqlDatabase(private val config: MysqlConfig) : SqlDatabase() {
 
     override val dialect: SqlDialect = MySqlDialect
 
+    /**
+     * 2.4.0 · A pool of its own for best-effort side work (match telemetry): one connection, 1 s to get it,
+     * 10 s socket timeout. Never shares a connection with the game pool, so a slow or dead database here can
+     * never take a connection the match close, ELO or rewards need. The caller closes it.
+     */
+    override fun separatePool(name: String): DataSource? = HikariDataSource(HikariConfig().apply {
+        jdbcUrl = "jdbc:mysql://${config.host}:${config.port}/${config.database}?useSSL=false&allowPublicKeyRetrieval=true&socketTimeout=10000&connectTimeout=1000"
+        username = config.username
+        password = config.password
+        poolName = name
+        maximumPoolSize = 1
+        minimumIdle = 0
+        connectionTimeout = 1000
+        validationTimeout = 1000
+        initializationFailTimeout = -1
+    })
+
     override fun discard(conn: java.sql.Connection) {
         val pool = hikariDataSource
         if (pool != null) {

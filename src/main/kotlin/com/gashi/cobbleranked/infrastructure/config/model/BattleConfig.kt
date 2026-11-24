@@ -28,7 +28,36 @@ data class AntiWinTradeConfig(
     /** Tables this server writes to (wt_<scope>_*). Empty = the global-queue group ("red" / "pruebas"). */
     val scope: String = "",
     /** Scope whose marks decide season retention, on every server (production's). */
-    val retentionScope: String = "red"
+    val retentionScope: String = "red",
+    /** 2.4.0 · Anti win-trade v2 phase 1: one row per finished match for the staff bot. */
+    val telemetry: TelemetryConfig = TelemetryConfig(),
+    /** Phase 4 (not built yet): staff void orders applied by the authority. */
+    val staffReview: StaffReviewConfig = StaffReviewConfig(),
+    /** Phase 5 (not built yet): season podium held for staff approval. */
+    val podium: PodiumConfig = PodiumConfig()
+)
+
+@Serializable
+data class TelemetryConfig(
+    val enabled: Boolean = true,
+    /** Also store the gzip of the Showdown protocol (wt_<scope>_match_log). */
+    val storeLog: Boolean = true,
+    /** Protocol logs are kept for the running season plus this many days after it closes. */
+    val logKeepDaysAfterSeason: Int = 30,
+    /** Bounded queue; when full, the oldest pending row is dropped (counted in the log). */
+    val queueSize: Int = 500
+)
+
+@Serializable
+data class StaffReviewConfig(
+    val enabled: Boolean = false,
+    val pollSeconds: Int = 30
+)
+
+@Serializable
+data class PodiumConfig(
+    val hold: Boolean = false,
+    val autoApproveHours: Int = 72
 )
 
 @Serializable

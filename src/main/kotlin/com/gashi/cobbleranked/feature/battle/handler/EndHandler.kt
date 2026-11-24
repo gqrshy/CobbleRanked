@@ -221,6 +221,15 @@ class EndHandler(
                     "hueco=${winnerStats.elo - loserStats.elo}"
             )
 
+            // 2.4.0 · telemetry (best effort): the ELO both writes above actually stored.
+            try {
+                com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.noteElo(
+                    match.id.toString(),
+                    winnerUuid.toString(), winnerStats.elo + winnerEloChange, winnerEloChange,
+                    loserUuid.toString(), loserStats.elo + loserEloChange, loserEloChange
+                )
+            } catch (_: Throwable) {}
+
             // Invalidate leaderboard cache for this format
             LeaderboardCache.invalidate(match.format)
 

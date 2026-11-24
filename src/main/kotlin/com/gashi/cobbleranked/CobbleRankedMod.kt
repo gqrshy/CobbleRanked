@@ -90,6 +90,11 @@ object CobbleRankedMod : ModInitializer {
             TextPlaceholderApiIntegration.register(server)
             MailLibIntegration.initialize()
             com.gashi.cobbleranked.integration.arclight.CommandExecutor.initialize()
+            // 2.4.0 · anti win-trade v2 telemetry (own thread, own connection; never blocks the boot).
+            try {
+                val v = FabricLoader.getInstance().getModContainer(MOD_ID).map { it.metadata.version.friendlyString }.orElse("?")
+                com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.start(v)
+            } catch (e: Throwable) { logger.warn("[$MOD_ID] Telemetry not started: ${e.message}") }
             logger.info("[$MOD_ID] Services initialized")
             printConfigurationSummary()
         }
@@ -103,6 +108,7 @@ object CobbleRankedMod : ModInitializer {
             } catch (e: Exception) {
                 logger.error("[$MOD_ID] Match cleanup on stop failed: ${e.message}", e)
             }
+            try { com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.stop(3_000L) } catch (_: Throwable) {}
             CobblemonEventListener.unregister()
             RestrictionService.clearAll()
             ServiceLocator.shutdown()

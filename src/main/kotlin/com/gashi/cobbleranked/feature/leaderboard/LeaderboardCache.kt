@@ -156,6 +156,15 @@ object LeaderboardCache {
         }
     }
 
+    /**
+     * 2.4.0 · The cached top of [format] for the current season as it is right now, or null. Never loads,
+     * refreshes or touches the database (match telemetry reads it inside the match close).
+     */
+    fun peek(format: BattleFormat): List<FormatStats>? {
+        val season = ServiceLocator.seasonManager?.currentSeason?.name ?: return null
+        return cache[format]?.takeIf { it.seasonName == season }?.data
+    }
+
     fun getPlayerRank(playerUuid: UUID, format: BattleFormat): Int {
         val seasonManager = ServiceLocator.seasonManager
 

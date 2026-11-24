@@ -341,6 +341,14 @@ class BattleCoordinator(
         val teams = matchTeams[matchId] ?: emptyMap()
         // Season the battle closed in, pinned now (before any DB wait) for the win-trade booking.
         val seasonAtClose = ServiceLocator.seasonManager?.currentSeason?.name
+        // 2.4.0 · Anti win-trade v2 telemetry: one immutable snapshot, taken here before anything is torn
+        // down. Each field is read in its own runCatching; this can only yield null, never throw. Queued
+        // in `finally` (after the result is applied) on a queue/thread/connection of its own.
+        val telemetry = try {
+            com.gashi.cobbleranked.feature.telemetry.MatchCapture.capture(
+                match, result, (currentState as? MatchState.InProgress)?.battleId ?: matchBattles[matchId]
+            )
+        } catch (_: Throwable) { null }
 
         // Stop every clock NOW, not after EndHandler's 5+ seconds of delays: until then the battle
         // may still be live, and a turn timer, the chess clock or the match clock firing into a
@@ -370,6 +378,17 @@ class BattleCoordinator(
                     CobbleRankedMod.logger.error("[BattleCoordinator] win-trade evaluation failed for match ${match.id}: ${e.message}; paid")
                     com.gashi.cobbleranked.feature.battle.WinTradeGuard.Verdict.ALLOW
                 }
+                try {
+                    val battleCreated = currentState is MatchState.InProgress
+                    val seasonV1 = when {
+                        !battleCreated -> null
+                        match.type != MatchType.RANKED -> seasonAtClose
+                        else -> match.seasonName
+                    }
+                    com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.noteV1(
+                        match.id.toString(), seasonV1, winTrade.voided, winTrade.reason.name
+                    )
+                } catch (_: Throwable) {}
 
                 // Timeout prevents hanging indefinitely if endHandler blocks (30s should be enough)
                 val handlerCompleted = withTimeoutOrNull(30_000L) {
@@ -398,6 +417,8 @@ class BattleCoordinator(
             } catch (e: Exception) {
                 CobbleRankedMod.logger.error("Exception in endMatch: ${e.message}", e)
             } finally {
+                // 2.4.0 · O(1) hand-off; the battle log is copied on the server thread right before queueing.
+                try { com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.submit(telemetry) } catch (_: Throwable) {}
                 // The state captured at the start can be stale: a disconnect handled while the
                 // match was still Starting may have been followed by the battle being created.
                 val finalState = stateManager.getMatch(matchId)?.state

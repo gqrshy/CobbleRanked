@@ -1,0 +1,126 @@
+package com.gashi.cobbleranked.feature.telemetry
+
+import java.util.UUID
+
+/**
+ * 2.4.0 · Immutable picture of one finished match, taken at a fixed point of BattleCoordinator.endMatch
+ * (anti win-trade plan v2, §3.1). Unknown = null, never 0. Pure: nothing here touches Cobblemon, the
+ * database or the server; [build] gets every value through a reader lambda wrapped in its own
+ * runCatching, so a failing read only blanks that field and never reaches the match close.
+ */
+data class MatchSnapshot(
+    val matchId: String,
+    val battleId: String?,
+    val seasonStarted: String?,
+    val format: String?,
+    val type: String?,
+    val region: String?,
+    val startedAt: Long?,
+    val endedAt: Long,
+    val seasonEndScheduled: Long?,
+    val turns: Int?,
+    val endReason: String,
+    val hadBattle: Boolean,
+    val a: Participant,
+    val b: Participant,
+    val winnerUuid: String?,
+    val top10Elo: Int?,
+    /** Live reference to Cobblemon's battle log; copied later, on the server thread, once the battle is over. */
+    val battleLogRef: List<String>?
+) {
+    data class Participant(
+        val uuid: String,
+        val alive: Int? = null,
+        val teamSize: Int? = null,
+        val hpPct: Int? = null,
+        val team: String? = null,
+        val rank: Int? = null,
+        val elo: Int? = null
+    )
+
+    /** What the snapshot reads from a battle side. Every field optional. */
+    data class ActorView(
+        val alive: Int?,
+        val teamSize: Int?,
+        val hpPct: Int?,
+        val team: List<String>?
+    )
+
+    companion object {
+        /** Test-only: makes each reader throw, to prove a failing read never escapes [build]. */
+        @Volatile
+        internal var failEveryRead = false
+
+        private inline fun <T> field(read: () -> T?): T? =
+            runCatching { if (failEveryRead) error("injected read failure") else read() }.getOrNull()
+
+        /**
+         * Build the snapshot. Two-player matches only (null otherwise). The pair is ordered by uuid
+         * string, as in the v1 tables, so (a, b) is stable whoever won.
+         */
+        fun build(
+            matchId: UUID,
+            players: List<UUID>,
+            winner: UUID?,
+            loser: UUID?,
+            endReason: String,
+            endedAt: Long,
+            battleId: () -> UUID?,
+            seasonStarted: () -> String?,
+            format: () -> String?,
+            type: () -> String?,
+            region: () -> String?,
+            startedAt: () -> Long?,
+            seasonEndScheduled: () -> Long?,
+            turns: () -> Int?,
+            actor: (UUID) -> ActorView?,
+            rank: (UUID) -> Int?,
+            elo: (UUID) -> Int?,
+            top10Elo: () -> Int?,
+            battleLog: () -> List<String>?
+        ): MatchSnapshot? {
+            if (players.size != 2 || players[0] == players[1]) return null
+            val (ua, ub) = players.sortedBy { it.toString() }
+            val bid = field(battleId)
+            val hadBattle = bid != null
+            fun part(u: UUID): Participant {
+                val view = if (hadBattle) field { actor(u) } else null
+                return Participant(
+                    uuid = u.toString(),
+                    alive = view?.alive,
+                    teamSize = view?.teamSize,
+                    hpPct = view?.hpPct?.coerceIn(0, 100),
+                    team = view?.team?.let { t -> runCatching { teamJson(t) }.getOrNull() },
+                    rank = field { rank(u) },
+                    elo = field { elo(u) }
+                )
+            }
+            val win = winner?.takeIf { it != loser && (it == ua || it == ub) }
+            return MatchSnapshot(
+                matchId = matchId.toString(),
+                battleId = bid?.toString(),
+                seasonStarted = field(seasonStarted),
+                format = field(format),
+                type = field(type),
+                region = field(region),
+                startedAt = field(startedAt),
+                endedAt = endedAt,
+                seasonEndScheduled = field(seasonEndScheduled),
+                turns = if (hadBattle) field(turns) else null,
+                endReason = endReason,
+                hadBattle = hadBattle,
+                a = part(ua),
+                b = part(ub),
+                winnerUuid = win?.toString(),
+                top10Elo = field(top10Elo),
+                battleLogRef = if (hadBattle) field(battleLog) else null
+            )
+        }
+
+        /** ["garchomp","entei"] with names reduced to [a-z0-9-], max 6 entries / 24 chars each. */
+        internal fun teamJson(team: List<String>): String =
+            team.take(6).joinToString(",", "[", "]") { n ->
+                "\"" + n.lowercase().filter { it in 'a'..'z' || it in '0'..'9' || it == '-' }.take(24) + "\""
+            }
+    }
+}

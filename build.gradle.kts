@@ -6,7 +6,7 @@ plugins {
 }
 
 group = "com.gashi"
-version = "2.3.35"
+version = "2.4.0"
 
 repositories {
     mavenCentral()
@@ -58,6 +58,7 @@ dependencies {
 
     testImplementation(kotlin("test"))
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.2")
+    testImplementation("org.xerial:sqlite-jdbc:3.47.2.0")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 

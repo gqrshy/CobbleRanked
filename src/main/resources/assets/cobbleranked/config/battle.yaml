@@ -74,3 +74,8 @@ antiWinTrade:
   scope: ""
   # Marks that decide season retention, on every server (production's).
   retentionScope: "red"
+  # Anti win-trade v2 (2.4.0). Phase 1 only records each finished match (wt_<scope>_match /
+  # _match_log) for the staff bot; it never changes ELO, rewards or the v1 verdict.
+  telemetry: { enabled: true, storeLog: true, logKeepDaysAfterSeason: 30, queueSize: 500 }
+  staffReview: { enabled: false, pollSeconds: 30 }   # phase 4
+  podium: { hold: false, autoApproveHours: 72 }      # phase 5
