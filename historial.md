@@ -19,7 +19,7 @@
 - **Pendiente:** tras el reinicio, comprobar en los logs de las dos regiones la 2.3.35 sin errores, y entonces publicar
   la novedad del Buzón (OK de Felix 24-11) y la 2.3.4 (OK de 23-11); git a main (`git-a-main.sh`); flechas de
   temporadas en el pack (sesión «Pack: flechas de temporadas en Clasificación ranked»); prueba en juego del canje.
-- **07:52 UTC:** 2.3.35 viva en Kanto (07:32) y Kalos (07:42): `Services initialized`, `normalized at startup: 0`, sin errores del mod; aplica = HECHO; Pruebas también 2.3.35. Novedades publicadas en el launcher: «Tus premios de ranked sin cobrar llegan al Buzón» y «Vuelve a la elección de equipo en ranked»; tarjeta Discord (9 pendientes) en vista previa, msg 1574695328957857845, espera OK de Felix. git-a-main omitido (origin upstream). Falta probar el cobro dentro del juego.
+- **07:52 UTC:** 2.3.35 viva en Kanto (07:32) y Kalos (07:42): `Services initialized`, `normalized at startup: 0`, sin errores del mod; aplica = HECHO; Pruebas también 2.3.35. Novedades publicadas en el launcher: «Tus premios de ranked sin cobrar llegan al Buzón» y «Vuelve a la elección de equipo en ranked»; tarjeta Discord publicada con OK de Felix en #actualizaciones (msg 1574764099924009071; quedan 2 de otras sesiones para el siguiente lote). git-a-main omitido (origin upstream). Falta probar el cobro dentro del juego.
 Cierre: cerrada
 
 ## 2026-11-24 ~03:00 UTC · 2.3.20-2.3.25 · cierres 17-22 de Codex arreglados (EN CURSO, relevo)
