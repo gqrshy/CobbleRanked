@@ -19,11 +19,17 @@ import java.util.UUID
  * - victory / flee: the Cobblemon event already has the battle (it is no longer in BattleRegistry by
  *   then) and stashes its facts with [MatchTelemetry.stashFacts] before calling endMatch;
  * - any other close on the server thread: read now from BattleRegistry;
- * - a close from a timer thread: the snapshot is marked needsFacts and [completeOnServerThread] reads
- *   them on the server thread when it is queued (NULL if the battle is gone by then).
+ * - a close from a timer thread: the snapshot is marked needsFacts and BattleCoordinator asks for the read
+ *   at once ([MatchTelemetry.prefetch], right where the close is decided, before the verdict and EndHandler):
+ *   [completeOnServerThread] runs on the next server task (NULL if the battle is gone by then).
+ * The protocol is never copied twice: the end events pass the copy they already made for MatchResult (kept
+ * as is up to [MatchTelemetry.MAX_LOG_ENTRIES] entries); only a live battle log is copied here.
  * `had_battle` means "a battle was created" (a battle id is known), independent of what could be read.
  */
 object MatchCapture {
+
+    /** Test-only: stands for BattleRegistry + factsOf in [completeOnServerThread] (never set in production code). */
+    @Volatile internal var testBattleReader: ((MatchSnapshot) -> BattleFacts?)? = null
 
     /** Combat facts read in one pass on the server thread. Any field may be null (= unknown). */
     data class BattleFacts(
@@ -33,8 +39,11 @@ object MatchCapture {
         val logCut: Boolean
     )
 
-    /** Read [battle] on the server thread. [logCopy] = a protocol copy the caller already made. */
-    fun factsOf(battle: PokemonBattle, logCopy: List<String>? = null): BattleFacts? = runCatching {
+    /**
+     * Read [battle] on the server thread. [ownedCopy] = an immutable protocol copy the caller already made and
+     * hands over (MatchResult.battleLog): kept by reference when it fits, never copied again.
+     */
+    fun factsOf(battle: PokemonBattle, ownedCopy: List<String>? = null): BattleFacts? = runCatching {
         val turns = runCatching { battle.turn }.getOrNull()
         val actors = HashMap<UUID, MatchSnapshot.ActorView?>()
         runCatching {
@@ -43,11 +52,29 @@ object MatchCapture {
                 runCatching { a.getPlayerUUIDs() }.getOrNull()?.forEach { u -> actors[u] = view }
             }
         }
-        val src = logCopy ?: runCatching { battle.battleLog }.getOrNull()
-        val cut = src != null && src.size > MatchTelemetry.MAX_LOG_ENTRIES
-        val log = src?.let { l -> runCatching { (if (cut) l.subList(l.size - MatchTelemetry.MAX_LOG_ENTRIES, l.size) else l).toList() }.getOrNull() }
+        val owned = ownedCopy?.takeIf { it.isNotEmpty() }
+        val (log, cut) = boundedLog(owned, if (owned == null) runCatching { battle.battleLog }.getOrNull() else null)
         BattleFacts(turns, actors, log, cut)
     }.getOrNull()
+
+    /**
+     * The protocol to keep: [owned] (immutable, ours) by reference when it fits; else a copy of the newest
+     * MAX_LOG_ENTRIES entries of [owned] or of the [live] list. Cut = the start was dropped (its sha256 is then
+     * unknown, see TelemetryStore.pack).
+     */
+    internal fun boundedLog(owned: List<String>?, live: List<String>?): Pair<List<String>?, Boolean> {
+        val max = MatchTelemetry.MAX_LOG_ENTRIES
+        if (owned != null) {
+            return if (owned.size <= max) owned to false
+            else runCatching { ArrayList(owned.subList(owned.size - max, owned.size)) as List<String> }.getOrNull() to true
+        }
+        if (live == null) return null to false
+        return runCatching {
+            val n = live.size
+            val cut = n > max
+            ArrayList(if (cut) live.subList(n - max, n) else live) as List<String> to cut
+        }.getOrDefault(null to false)
+    }
 
     /** All of one side read together; any failing read blanks the whole view (never a fake 0). */
     private fun actorView(actor: com.cobblemon.mod.common.api.battles.model.actor.BattleActor): MatchSnapshot.ActorView? = runCatching {
@@ -66,13 +93,12 @@ object MatchCapture {
     fun capture(match: Match, result: MatchResult, battleId: UUID?): MatchSnapshot? = runCatching {
         if (!MatchTelemetry.isCapturing()) return null
         val stashed = MatchTelemetry.takeFacts(match.id.toString())
-        val server = ServiceLocator.server
-        val onThread = server == null || server.isOnThread
+        val onThread = MatchTelemetry.onServerThread()
         val facts = stashed ?: if (battleId != null && onThread) {
-            runCatching { BattleRegistry.getBattle(battleId) }.getOrNull()?.let { factsOf(it, result.battleLog.takeIf { l -> l.isNotEmpty() }) }
+            runCatching { BattleRegistry.getBattle(battleId) }.getOrNull()?.let { factsOf(it, result.battleLog) }
         } else null
         build(match, result.winnerUuids.firstOrNull(), result.loserUuids.firstOrNull(), result.reason.name, battleId, facts,
-            needsFacts = battleId != null && facts == null && !onThread)
+            needsFacts = battleId != null && facts == null && !onThread, draw = result.draw)
     }.getOrNull()
 
     /** A match closed before its battle existed (preparation failed or expired): had_battle = 0, no winner. */
@@ -84,13 +110,18 @@ object MatchCapture {
     /** Runs on the server thread: fill a needsFacts snapshot from the battle if it still exists. */
     fun completeOnServerThread(s: MatchSnapshot): MatchSnapshot = runCatching {
         if (!s.needsFacts) return s
-        val f = s.battleId?.let { id -> runCatching { BattleRegistry.getBattle(UUID.fromString(id)) }.getOrNull() }?.let { factsOf(it) }
-            ?: return s.copy(needsFacts = false)
-        MatchSnapshot.withFacts(s, f.turns, { u -> f.actors[u] }, f.log, f.logCut)
+        val test = testBattleReader
+        val f = if (test != null) test(s) else s.battleId?.let { id -> runCatching { BattleRegistry.getBattle(UUID.fromString(id)) }.getOrNull() }?.let { factsOf(it) }
+        withFactsOrBlank(s, f)
     }.getOrDefault(s.copy(needsFacts = false))
 
+    /** [s] filled with [f], or closed as «facts unknown» (NULL fields) when the battle could not be read. */
+    internal fun withFactsOrBlank(s: MatchSnapshot, f: BattleFacts?): MatchSnapshot =
+        if (f == null) s.copy(needsFacts = false) else MatchSnapshot.withFacts(s, f.turns, { u -> f.actors[u] }, f.log, f.logCut)
+
     private fun build(
-        match: Match, winner: UUID?, loser: UUID?, reason: String, battleId: UUID?, facts: BattleFacts?, needsFacts: Boolean
+        match: Match, winner: UUID?, loser: UUID?, reason: String, battleId: UUID?, facts: BattleFacts?, needsFacts: Boolean,
+        draw: Boolean = false
     ): MatchSnapshot? {
         val top = runCatching { LeaderboardCache.peek(match.format) }.getOrNull()
         return MatchSnapshot.build(
@@ -116,7 +147,8 @@ object MatchCapture {
             top10Elo = { top?.getOrNull(9)?.elo },
             battleLog = { facts?.log },
             logCut = facts?.logCut == true,
-            needsFacts = needsFacts
+            needsFacts = needsFacts,
+            draw = draw
         )
     }
 }

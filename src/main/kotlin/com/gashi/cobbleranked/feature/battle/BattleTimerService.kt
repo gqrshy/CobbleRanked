@@ -210,7 +210,7 @@ object BattleTimerService {
                     CobbleRankedMod.logger.info("[BattleTimer] Battle $battleId timed out TIED ($a vs $b) — declaring draw (no ELO)")
                     ServiceLocator.battleCoordinator.endMatch(
                         matchId,
-                        MatchResult(emptyList(), emptyList(), EndReason.TIMEOUT, faintedCounts = faintedCounts, hpRemaining = hpRemaining)
+                        MatchResult(emptyList(), emptyList(), EndReason.TIMEOUT, faintedCounts = faintedCounts, hpRemaining = hpRemaining, draw = true)
                     )
                 }
                 is MatchTimerTiebreak.Outcome.Win -> {

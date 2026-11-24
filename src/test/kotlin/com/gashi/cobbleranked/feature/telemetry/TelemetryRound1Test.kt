@@ -169,30 +169,7 @@ class TelemetryRound1Test {
         } }
     }
 
-    // ---- H11 / H18 / H19 / H22 · retention by season END, never the running season ----
-    @Test
-    fun purgeRemovesOnlySeasonsEndedBeforeTheCut() {
-        DriverManager.getConnection("jdbc:sqlite::memory:").use { c ->
-            TelemetryStore.createSchema(c, "zzp", false)
-            val p = TelemetryStore.pack(listOf("|turn|1"))
-            fun add(id: String, season: String?, at: Long) {
-                TelemetryStore.insertMatch(c, "zzp", false, snap(id, season ?: "x").copy(seasonStarted = season), TelemetryStore.Extras(), null, at)
-                TelemetryStore.insertLog(c, "zzp", false, id, "COBBLEMON", p, at)
-            }
-            // S3 ended at t=1000 (old), S4 ended at t=9000 (recent), S5 is running (old rows too).
-            for (i in 1..7) add("s3-$i", "S3", 100L + i * 100)
-            for (i in 1..3) add("s4-$i", "S4", 8_000L + i * 300)
-            add("s5-1", "S5", 50)
-            add("nul-old", null, 200); add("nul-new", null, 9_500)
-            TelemetryStore.insertLog(c, "zzp", false, "orphan-old", "COBBLEMON", p, 300)
-            val n = TelemetryStore.purgeEndedSeasons(c, "zzp", current = "S5", endedBefore = 5_000, batch = 3)
-            assertEquals(9, n, "7 of S3 + 1 null-season old + 1 orphan old")
-            val left = c.createStatement().use { st -> st.executeQuery("SELECT match_id FROM wt_zzp_match_log ORDER BY match_id").use { rs ->
-                val l = ArrayList<String>(); while (rs.next()) l += rs.getString(1); l } }
-            assertEquals(listOf("nul-new", "s4-1", "s4-2", "s4-3", "s5-1"), left)
-            assertEquals(0, TelemetryStore.purgeEndedSeasons(c, "zzp", current = "S5", endedBefore = 5_000), "idempotent")
-        }
-    }
+    // H11 / H18 / H19 / H22 retention: see TelemetryRound2Test (persisted season close, 2.4.2).
 
     // ---- H27 · rival filter is the ordered pair; rival = player refused ----
     @Test

@@ -1235,9 +1235,10 @@ object AdminCommand {
      * 2.4.0 · Last matches of a player from the telemetry table (wt_<scope>_match): relative date, format,
      * result, ELO ±, turns, duration, reason, remaining HP and the bot score.
      * Server thread: online players and uuid inputs are resolved here, from the live player list.
-     * IO: names still missing go to the user cache (bounded: 2 lookups per command), and the query runs on
-     * the telemetry history reader (its own pool of size 1, one query at a time per server; never the game
-     * pool). Rows are formatted back on the server thread, where names are looked up again.
+     * IO (2.4.2): the whole request is admitted first (one at a time per server, MatchTelemetry.historySession);
+     * inside that slot, names still missing are looked up in the user cache ON the server thread
+     * (resolverSinConexion: the cache is only ever touched there), then the query runs on the telemetry history
+     * reader (its own pool of size 1, never the game pool). Rows are formatted back on the server thread.
      */
     private fun executeHistorial(source: ServerCommandSource, playerIn: String, rivalIn: String?, n: Int): Int {
         val server = source.server
@@ -1255,30 +1256,32 @@ object AdminCommand {
             var rows: List<com.gashi.cobbleranked.feature.telemetry.TelemetryStore.HistRow>? = null
             var me: UUID? = null
             try {
-                fun cached(input: String): Pair<UUID, String>? =
-                    runCatching { server.userCache?.findByName(input)?.orElse(null)?.let { it.id to it.name } }.getOrNull()
-                val player = playerNow ?: cached(playerIn)
-                val rival = rivalIn?.let { rivalNow ?: cached(it) }
-                when {
-                    player == null -> lines += "§c[Historial] Jugador no encontrado: $playerIn"
-                    rivalIn != null && rival == null -> lines += "§c[Historial] Rival no encontrado: $rivalIn"
-                    rival != null && rival.first == player.first -> lines += "§c[Historial] El rival no puede ser el mismo jugador."
-                    else -> {
-                        me = player.first
-                        when (val r = com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.readHistory { c, scope ->
-                            scope to com.gashi.cobbleranked.feature.telemetry.TelemetryStore.history(c, scope, player.first.toString(), rival?.first?.toString(), n)
-                        }) {
-                            is com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.Read.Ok -> {
-                                rows = r.value.second
-                                lines += "§6[Historial] ${player.second}${rival?.let { " contra ${it.second}" } ?: ""} — ${r.value.second.size} partida(s) (${r.value.first}):"
-                                if (r.value.second.isEmpty()) lines += "§7  (sin partidas registradas desde la 2.4.0)"
+                val found = mutableListOf<String>()
+                val r = com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.historySession { session ->
+                    // Admitted: only now resolve what was not online (user cache, on the server thread only).
+                    val player = playerNow ?: resolverSinConexion(source, playerIn)
+                    val rival = rivalIn?.let { rivalNow ?: resolverSinConexion(source, it) }
+                    when {
+                        player == null -> found += "§c[Historial] Jugador no encontrado: $playerIn"
+                        rivalIn != null && rival == null -> found += "§c[Historial] Rival no encontrado: $rivalIn"
+                        rival != null && rival.first == player.first -> found += "§c[Historial] El rival no puede ser el mismo jugador."
+                        else -> {
+                            me = player.first
+                            val list = session.query { c, scope ->
+                                com.gashi.cobbleranked.feature.telemetry.TelemetryStore.history(c, scope, player.first.toString(), rival?.first?.toString(), n)
                             }
-                            com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.Read.Busy ->
-                                lines += "§e[Historial] Hay otra consulta de historial en curso en este servidor. Prueba en unos segundos."
-                            com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.Read.NotReady ->
-                                lines += "§e[Historial] Las tablas de telemetría aún no están listas (arrancando, sin conexión o parada). Prueba en un minuto."
+                            rows = list
+                            found += "§6[Historial] ${player.second}${rival?.let { " contra ${it.second}" } ?: ""} — ${list.size} partida(s) (${session.scope}):"
+                            if (list.isEmpty()) found += "§7  (sin partidas registradas desde la 2.4.0)"
                         }
                     }
+                }
+                when (r) {
+                    is com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.Read.Ok -> lines += found
+                    com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.Read.Busy ->
+                        lines += "§e[Historial] Hay otra consulta de historial en curso en este servidor. Prueba en unos segundos."
+                    com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.Read.NotReady ->
+                        lines += "§e[Historial] Las tablas de telemetría aún no están listas (arrancando, sin conexión o parada). Prueba en un minuto."
                 }
             } catch (e: Exception) {
                 lines += "§c[Historial] Error leyendo la base de datos: ${e.message}"
@@ -1295,10 +1298,14 @@ object AdminCommand {
                     val myHp = if (r.uuidA == mine) r.aHp else r.bHp
                     val oHp = if (r.uuidA == mine) r.bHp else r.aHp
                     val delta = if (r.uuidA == mine) r.aDelta else r.bDelta
+                    // 2.4.2 · The result the close decided (outcome), apart from the reason: a TIMEOUT can be a real
+                    // draw (clock ran out tied) or an unattributable close. Rows from before 2.4.2 have no outcome:
+                    // without a winner they stay ambiguous unless Showdown itself said DRAW.
                     val res = when {
                         r.winner == mine -> "§aganó a"
                         r.winner != null -> "§cperdió con"
-                        r.endReason == "DRAW" -> "§7empató con"
+                        r.outcome == "DRAW" || (r.outcome == null && r.endReason == "DRAW") -> "§7empató con"
+                        r.outcome == null -> "§8empate o sin resultado con"
                         else -> "§8sin resultado con"
                     }
                     val ago = com.gashi.cobbleranked.feature.battle.WinTradeMessages.duration(now - r.endedAt)

@@ -106,7 +106,7 @@ y cierres sin batalla). `seq BIGINT AUTO_INCREMENT UNIQUE` (solo orden aproximad
 `season_started` (temporada del `Match`), `season_v1` (la de la fila del v1, si hay) · `format` · `type` ·
 `region` · `started_at`, `ended_at` (ms) · `season_end_scheduled` (fin programado vigente al acabar) ·
 `turns INT NULL` · `end_reason VARCHAR(16)` · `had_battle TINYINT` · `uuid_a`, `uuid_b` (ordenados, como el v1) ·
-`winner_uuid NULL` (NULL en empate o sin ganador) · por participante `a_`/`b_`: `alive`, `team_size`, `hp_pct`
+`winner_uuid NULL` (NULL en empate o sin ganador) · `outcome` (2.4.2: `WIN`/`DRAW`/`NONE`, el resultado que decidió el cierre, aparte del motivo) · por participante `a_`/`b_`: `alive`, `team_size`, `hp_pct`
 (0-100), `team` (JSON corto), `rank` y `elo` al acabar (de la caché de clasificación; NULL si no hay) ·
 `top10_elo` del formato al acabar (NULL si no hay) · `voided_v1`, `void_reason_v1` · `a_elo_after`,
 `b_elo_after`, `a_delta`, `b_delta` (los valores que `EndHandler` calculó, entregados **después** de confirmar sus
@@ -118,8 +118,10 @@ Pruebas, cualquier otro que escriba en `format_stats`) la renueva cada minuto. S
 escriben en la BD antes de activar el ajuste (§7.1).
 
 **`match_log`** — `match_id PK`, `created_at`, `source` (`COBBLEMON` o `SHOWDOWN_NODE`), `log MEDIUMBLOB` (gzip,
-tope 256 KB; si pasa se corta por el principio), `truncated`, `sha256` del texto completo. Se conserva la temporada
-en curso + 30 días tras su cierre; la autoridad purga al arrancar, de 2 000 en 2 000.
+tope 256 KB; si pasa se corta por el principio), `truncated`, `sha256` del texto completo (NULL = desconocido: el protocolo pasó de 20 000 entradas y solo se guardó
+el final). Se conserva la temporada en curso + 30 días tras su cierre (2.4.2: el cierre es el primer momento en que la
+telemetría ve la temporada inactiva en `seasons`, guardado en `wt_<ámbito>_season_closed`); la purga va de 500 en 500,
+un lote cada vez que la cola está vacía.
 
 **`score`** (escribe el bot) — PK `(match_id, rules_version)`, `score TINYINT`, `signals TEXT`, `scored_at`.
 Repuntuar con reglas nuevas añade filas; no pisa las viejas.

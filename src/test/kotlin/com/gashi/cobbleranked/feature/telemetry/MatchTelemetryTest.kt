@@ -95,7 +95,7 @@ class MatchTelemetryTest {
     @Test
     fun deadDatabaseNeverReachesTheCaller() {
         MatchTelemetry.startWith(ds, "zzt", false, "pruebas", "2.4.0", 50)
-        assertTrue(waitFor(3_000) { count("wt_zzt_writers") == 1 })
+        assertTrue(waitFor(3_000) { MatchTelemetry.isReady() })
         MatchTelemetry.testWriteFails = true
         val t0 = System.nanoTime()
         repeat(20) { MatchTelemetry.submitNow(snap(), listOf("|turn|1")) }
@@ -108,23 +108,35 @@ class MatchTelemetryTest {
     fun slowDatabaseWithTheGamePoolTakenKeepsTheCloseInstant() {
         val gamePool = ExhaustedPool()
         MatchTelemetry.startWith(ds, "zzt", false, "pruebas", "2.4.0", 5)
-        assertTrue(waitFor(3_000) { count("wt_zzt_writers") == 1 })
+        assertTrue(waitFor(3_000) { MatchTelemetry.isReady() })
         MatchTelemetry.testWriteDelayMs = 10_000
         MatchSnapshot.failEveryRead = true
+        // 2.4.2 · the production hand-off: a close off the server thread (needsFacts) asks for the battle read
+        // at the close (prefetch) and queues in finally (submit); the server tasks run on a controlled executor.
+        val tasks = java.util.concurrent.ConcurrentLinkedQueue<Runnable>()
+        MatchTelemetry.testExecutor = object : MatchTelemetry.ServerExec {
+            override val isOnThread = false
+            override fun execute(task: Runnable) { tasks += task }
+        }
+        MatchCapture.testBattleReader = { MatchCapture.BattleFacts(4, emptyMap(), List(30_000) { "|turn|$it" }.let { MatchCapture.boundedLog(it, null).first }, true) }
         // What BattleCoordinator / EndHandler call on every close, 100 times, against a 10 s database.
         val t0 = System.nanoTime()
         repeat(100) { i ->
             val s = MatchSnapshot.build(
                 UUID.randomUUID(), listOf(UUID.randomUUID(), UUID.randomUUID()), null, null, "BATTLE_END", 1,
                 { UUID.randomUUID() }, { "S" }, { "F" }, { "T" }, { "R" }, { 1L }, { 2L }, { 3 },
-                { error("x") }, { error("x") }, { error("x") }, { error("x") }, { error("x") }
+                { error("x") }, { error("x") }, { error("x") }, { error("x") }, { error("x") }, needsFacts = true
             )!!
+            MatchTelemetry.prefetch(s)
             MatchTelemetry.noteV1(s.matchId, "S", false, "NONE")
             MatchTelemetry.noteElo(s.matchId, "a", 1, 1, "b", 1, -1)
-            MatchTelemetry.submitNow(s, null)
-            if (i == 0) Thread.sleep(100)   // let the worker start its slow write
+            MatchTelemetry.submit(s)
+            if (i == 0) { tasks.poll()?.run(); Thread.sleep(100) }   // let the worker start its slow write
         }
         val ms = (System.nanoTime() - t0) / 1_000_000
+        // The deferred reads are bounded (32 at once); the server thread runs the queued ones afterwards.
+        assertTrue(tasks.size <= 32, "deferred reads waiting: ${tasks.size}")
+        while (true) tasks.poll()?.run() ?: break
         assertTrue(ms < 500, "100 closes took $ms ms with a 10 s database")
         assertEquals(0, gamePool.borrows, "telemetry never borrows from the game pool")
         // The bounded queue (5) dropped the oldest instead of growing or blocking.
@@ -138,7 +150,8 @@ class MatchTelemetryTest {
     @Test
     fun shutdownDrainsWhatFitsInTime() {
         MatchTelemetry.startWith(ds, "zzt", false, "pruebas", "2.4.0", 100)
-        assertTrue(waitFor(3_000) { count("wt_zzt_writers") == 1 })
+        // The schema is the barrier for writes (the writers row can exist before it: heartbeat comes first).
+        assertTrue(waitFor(3_000) { MatchTelemetry.isReady() })
         repeat(10) { MatchTelemetry.submitNow(snap(), null) }
         MatchTelemetry.stop(3_000)
         assertEquals(10, count("wt_zzt_match"))

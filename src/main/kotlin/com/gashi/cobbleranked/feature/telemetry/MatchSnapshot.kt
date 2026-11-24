@@ -30,7 +30,12 @@ data class MatchSnapshot(
     /** The copy kept only the newest MatchTelemetry.MAX_LOG_ENTRIES entries. */
     val logCut: Boolean = false,
     /** A battle existed but its facts (turns, actors, log) could not be read on the server thread yet. */
-    val needsFacts: Boolean = false
+    val needsFacts: Boolean = false,
+    /**
+     * 2.4.2 · Result as decided by the close path, apart from the reason: WIN (a winner), DRAW (a real draw,
+     * e.g. the match clock ran out tied, or Showdown's tie) or NONE (no result could be attributed).
+     */
+    val outcome: String? = null
 ) {
     data class Participant(
         val uuid: String,
@@ -83,7 +88,8 @@ data class MatchSnapshot(
             top10Elo: () -> Int?,
             battleLog: () -> List<String>?,
             logCut: Boolean = false,
-            needsFacts: Boolean = false
+            needsFacts: Boolean = false,
+            draw: Boolean = false
         ): MatchSnapshot? {
             if (players.size != 2 || players[0] == players[1]) return null
             val (ua, ub) = players.sortedBy { it.toString() }
@@ -121,7 +127,12 @@ data class MatchSnapshot(
                 top10Elo = field(top10Elo),
                 battleLog = if (hadBattle) field(battleLog) else null,
                 logCut = hadBattle && logCut,
-                needsFacts = hadBattle && needsFacts
+                needsFacts = hadBattle && needsFacts,
+                outcome = when {
+                    win != null -> "WIN"
+                    draw || endReason == "DRAW" -> "DRAW"
+                    else -> "NONE"
+                }
             )
         }
 
