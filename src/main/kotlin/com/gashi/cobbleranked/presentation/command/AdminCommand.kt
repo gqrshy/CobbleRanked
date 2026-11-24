@@ -430,19 +430,19 @@ object AdminCommand {
                     .then(literal("reset")
                         .then(argument("player", StringArgumentType.word())
                             .suggests(playerSuggestions)
-                            .executes { ctx -> enOrden(ctx.source, StringArgumentType.getString(ctx, "player")) { u, n -> executeRewardsReset(ctx.source, u, n) } }
+                            .executes { ctx -> enOrden(ctx.source, "reset", StringArgumentType.getString(ctx, "player")) { u, n -> executeRewardsReset(ctx.source, u, n) } }
                         )
                     )
                     .then(literal("requeue")
                         .then(argument("player", StringArgumentType.word())
                             .suggests(playerSuggestions)
-                            .executes { ctx -> enOrden(ctx.source, StringArgumentType.getString(ctx, "player")) { u, n -> executeRewardsRequeue(ctx.source, u, n) } }
+                            .executes { ctx -> enOrden(ctx.source, "requeue", StringArgumentType.getString(ctx, "player")) { u, n -> executeRewardsRequeue(ctx.source, u, n) } }
                         )
                     )
                     .then(literal("resetAll")
                         .then(argument("player", StringArgumentType.word())
                             .suggests(playerSuggestions)
-                            .executes { ctx -> enOrden(ctx.source, StringArgumentType.getString(ctx, "player")) { u, n -> executeRewardsResetAll(ctx.source, u, n) } }
+                            .executes { ctx -> enOrden(ctx.source, "resetAll", StringArgumentType.getString(ctx, "player")) { u, n -> executeRewardsResetAll(ctx.source, u, n) } }
                         )
                     )
                 )
@@ -1152,7 +1152,7 @@ object AdminCommand {
         }
         // 2.3.32 · same local queue as reset/resetAll/requeue/season redistribute, in the order received: a send or a
         // dry count typed after a redistribute reads the rows it wrote (Codex cierre 30)
-        encolar(source, "buzon enviar $season") { runBlocking {
+        encolar(source, "rankedadmin buzon enviar \"$season\"" + (if (seco) " seco" else "")) { runBlocking {
             val rows = try { ServiceLocator.rewardRepository.findUnclaimedBySeason(season) } catch (e: Exception) {
                 fb("§c[Buzon] No se pudo leer pending_rewards: ${e.message}"); return@runBlocking
             }
@@ -1254,18 +1254,25 @@ object AdminCommand {
      * no longer run backwards (Codex cierre 21). The offline player lookup by name (it may ask Mojang) runs there too.
      * The payout-server check stays on the server thread, before anything is queued.
      */
-    private val HILO_RECUPERACION = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
-        Thread(r, "cobbleranked-recuperacion").apply { isDaemon = true }
-    }
+    private val COLA_RECUPERACION = java.util.concurrent.LinkedBlockingQueue<Runnable>()
+    private val HILO_RECUPERACION = java.util.concurrent.ThreadPoolExecutor(1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
+        COLA_RECUPERACION) { r -> Thread(r, "cobbleranked-recuperacion").apply { isDaemon = true } }
 
     /**
      * 2.3.32 · Server stopping: no new recovery command is taken and the ones already accepted (a redistribute, a
      * reset…) get up to 60 s to finish before the database closes (Codex cierre 30). Called by ServiceLocator.shutdown.
      */
+    /** 2.3.34 · SERVER_STOPPING, first thing: no recovery command starts from now on (Codex cierre 32). */
+    fun cerrarAdmision() { synchronized(cerrojoCola) { parando = true } }
+
     fun pararRecuperacion() {
         // 2.3.33 · commands still waiting in the queue are refused (staff reruns them after the restart); only the one
-        // already running gets the 60 s, and the log names it if it does not finish (Codex cierre 31)
-        parando = true
+        // already running gets the 60 s, and the log names it if it does not finish (Codex cierre 31).
+        // 2.3.34 · the waiting ones are taken out of the queue and refused right now, each named in the log (Codex cierre 32)
+        cerrarAdmision()
+        val pendientes = ArrayList<Runnable>()
+        COLA_RECUPERACION.drainTo(pendientes)
+        pendientes.forEach { try { it.run() } catch (_: Throwable) {} }
         HILO_RECUPERACION.shutdown()
         try {
             if (!HILO_RECUPERACION.awaitTermination(60, java.util.concurrent.TimeUnit.SECONDS))
@@ -1274,25 +1281,30 @@ object AdminCommand {
     }
 
     @Volatile private var parando = false
+    private val cerrojoCola = Any()
     @Volatile private var enCurso: String? = null
 
     /** Queues [cuerpo] on [HILO_RECUPERACION]: refused (staff told) once the server started stopping. */
     private fun encolar(source: ServerCommandSource, nombre: String, cuerpo: () -> Unit) {
-        val rechazo = { source.server.execute { source.sendError(Text.literal("§c[Rewards] El servidor se está apagando: «$nombre» no se ha ejecutado. Repítelo tras el reinicio.")) } }
+        val rechazo = {
+            CobbleRankedMod.logger.warn("[AdminCommand] recovery command '$nombre' refused: server stopping (rerun it after the restart)")
+            source.server.execute { source.sendError(Text.literal("§c[Rewards] El servidor se está apagando: «$nombre» no se ha ejecutado. Repítelo tras el reinicio.")) }
+        }
         if (parando) { rechazo(); return }
         try {
             HILO_RECUPERACION.execute {
-                if (parando) { rechazo(); return@execute }
-                enCurso = nombre
+                // pending → running and the admission close are one step: none starts after SERVER_STOPPING began
+                val empieza = synchronized(cerrojoCola) { if (parando) false else { enCurso = nombre; true } }
+                if (!empieza) { rechazo(); return@execute }
                 try { cuerpo() } finally { enCurso = null }
             }
         } catch (_: java.util.concurrent.RejectedExecutionException) { rechazo() }
     }
 
-    private fun enOrden(source: ServerCommandSource, input: String, accion: (UUID, String) -> Unit): Int {
+    private fun enOrden(source: ServerCommandSource, verbo: String, input: String, accion: (UUID, String) -> Unit): Int {
         if (!soloEnServidorDePago(source)) return 0
         val online = source.server.playerManager.getPlayer(input)?.let { it.uuid to it.name.string }
-        encolar(source, "rewards $input") {
+        encolar(source, "rankedadmin rewards $verbo $input") {
             try {
                 val r = online ?: resolverSinConexion(source, input)
                 if (r == null) source.server.execute {
@@ -1316,7 +1328,10 @@ object AdminCommand {
         // a player join does on the server thread (Codex cierre 29): the lookup runs ON the server thread instead.
         // This thread waits for it (bounded); the server thread may ask Mojang for an unknown name (staff tool, rare).
         val profile = try {
-            source.server.submit(java.util.function.Supplier { source.server.userCache?.findByName(input)?.orElse(null) })
+            // 2.3.34 · a stopped server runs submit() inline on THIS thread: the cache is touched only on the server thread
+            source.server.submit(java.util.function.Supplier {
+                if (!source.server.isOnThread) null else source.server.userCache?.findByName(input)?.orElse(null)
+            })
                 .get(15, java.util.concurrent.TimeUnit.SECONDS)
         } catch (e: Exception) {
             CobbleRankedMod.logger.warn("[AdminCommand] name lookup for $input failed: ${e.message}"); null
@@ -1548,7 +1563,7 @@ object AdminCommand {
         // 2.3.31 · same local queue as rewards reset/resetAll/requeue, in the order received and off the server
         // thread: a reset typed before it always runs first (Codex cierre 29)
         val (ok, err) = respuestas(source)
-        encolar(source, "season redistribute $seasonName") {
+        encolar(source, "rankedadmin season redistribute $seasonName") {
             runBlocking {
                 try {
                     val (success, fail) = sm.redistributeSeasonRewards(seasonName)
@@ -1576,7 +1591,7 @@ object AdminCommand {
         }
         val (_, err) = respuestas(source)
         val privado = { m: String -> source.server.execute { source.sendFeedback({ Text.literal(m) }, false) } }
-        encolar(source, "season verify $seasonName") {
+        encolar(source, "rankedadmin season verify $seasonName") {
             runBlocking {
                 try {
                     val (eligible, queued, claimed) = sm.countDeliveredSeasonRewards(seasonName)
