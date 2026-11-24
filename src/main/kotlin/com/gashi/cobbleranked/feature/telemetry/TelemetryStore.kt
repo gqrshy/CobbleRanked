@@ -50,12 +50,15 @@ object TelemetryStore {
                     "had_battle TINYINT NOT NULL, uuid_a VARCHAR(36) NOT NULL, uuid_b VARCHAR(36) NOT NULL, " +
                     "winner_uuid VARCHAR(36) NULL, ${participant("a")}, ${participant("b")}, top10_elo INT NULL, " +
                     "voided_v1 TINYINT NULL, void_reason_v1 VARCHAR(16) NULL, log_stats TEXT NULL, " +
-                    "created_at BIGINT NOT NULL, outcome VARCHAR(8) NULL" +
+                    "created_at BIGINT NOT NULL, outcome VARCHAR(8) NULL, matched_at BIGINT NULL" +
                     (if (mysql) ", UNIQUE KEY uq_${scope}_wtm_seq (seq)" else "") +
                     ")"
             )
             index(st, "CREATE INDEX idx_${scope}_wtm_pair ON ${matchT(scope)}(uuid_a, uuid_b, ended_at)")
             index(st, "CREATE INDEX idx_${scope}_wtm_end ON ${matchT(scope)}(ended_at)")
+            // 2.4.4 · /rankedadmin historial without a rival reads each side through its own index.
+            index(st, "CREATE INDEX idx_${scope}_wtm_ua ON ${matchT(scope)}(uuid_a, ended_at)")
+            index(st, "CREATE INDEX idx_${scope}_wtm_ub ON ${matchT(scope)}(uuid_b, ended_at)")
             index(st, "CREATE INDEX idx_${scope}_wtm_season ON ${matchT(scope)}(season_started, format, ended_at)")
             st.execute(
                 "CREATE TABLE IF NOT EXISTS ${logT(scope)} (match_id VARCHAR(64) NOT NULL PRIMARY KEY, " +
@@ -92,7 +95,7 @@ object TelemetryStore {
 
     /**
      * 2.4.2 · Tables created by 2.4.0/2.4.1 (Pruebas only): add match.outcome, make match_log.sha256 nullable
-     * (unknown when the protocol was cut at capture). Safe to re-run: each change only when still missing.
+     * (unknown when the protocol was cut at capture). 2.4.4 · add match.matched_at. Safe to re-run: each change only when still missing.
      */
     private fun migrate(conn: Connection, scope: String, mysql: Boolean) {
         val md = conn.metaData
@@ -108,6 +111,9 @@ object TelemetryStore {
             st.queryTimeout = 10
             val out = column(matchT(scope), "outcome")
             if (out == null) st.execute("ALTER TABLE ${matchT(scope)} ADD COLUMN outcome VARCHAR(8) NULL") else out.close()
+            // 2.4.4 · started_at is now the battle creation; the matching time moved to its own column.
+            val matched = column(matchT(scope), "matched_at")
+            if (matched == null) st.execute("ALTER TABLE ${matchT(scope)} ADD COLUMN matched_at BIGINT NULL") else matched.close()
             if (mysql) {
                 val sha = column(logT(scope), "sha256")
                 val notNull = sha?.let { rs -> (rs.getString("IS_NULLABLE") == "NO").also { rs.close() } } == true
@@ -136,9 +142,16 @@ object TelemetryStore {
      * INSERT IGNORE into the telemetry table only, safe to re-run. Returns the seasons recorded now.
      */
     fun markClosedSeasons(conn: Connection, scope: String, mysql: Boolean, clock: () -> Long = System::currentTimeMillis): Int {
-        val closed = conn.prepareStatement("SELECT name FROM seasons WHERE is_active = 0").use { st ->
-            st.queryTimeout = 30
-            st.executeQuery().use { rs -> val l = ArrayList<String>(); while (rs.next()) rs.getString(1)?.let { l += it }; l }
+        // 2.4.4 · Closed BY NAME, as SqlSeasonRepository.isClosedByName: every row of the name inactive (legacy
+        // duplicates exist). A name with any active row is still running: a close recorded for it earlier is
+        // dropped, so its clock starts again at the real close.
+        val (closed, running) = seasonStates(conn)
+        if (running.isNotEmpty()) {
+            conn.prepareStatement("DELETE FROM ${seasonClosedT(scope)} WHERE season_name IN (${running.joinToString(",") { "?" }})").use { st ->
+                st.queryTimeout = 30
+                running.forEachIndexed { i, n -> st.setString(i + 1, n.take(64)) }
+                st.executeUpdate()
+            }
         }
         if (closed.isEmpty()) return 0
         val seen = clock()
@@ -154,13 +167,39 @@ object TelemetryStore {
         return n
     }
 
-    /** Step 2: seasons recorded as closed before [before] (their logs are past retention). */
-    fun seasonsClosedBefore(conn: Connection, scope: String, before: Long): List<String> =
-        conn.prepareStatement("SELECT season_name FROM ${seasonClosedT(scope)} WHERE closed_at < ? ORDER BY closed_at").use { st ->
+    /**
+     * (names closed by name, names with an active row), from ONE plain autocommit SELECT on `seasons` (a
+     * consistent read, no row locks; the grouping happens here, not in SQL).
+     */
+    private fun seasonStates(conn: Connection): Pair<List<String>, List<String>> {
+        val active = LinkedHashMap<String, Boolean>()
+        conn.prepareStatement("SELECT name, is_active FROM seasons").use { st ->
+            st.queryTimeout = 30
+            st.executeQuery().use { rs ->
+                while (rs.next()) {
+                    val n = rs.getString(1) ?: continue
+                    val a = rs.getBoolean(2)
+                    active[n] = (active[n] ?: false) || a
+                }
+            }
+        }
+        return active.filterValues { !it }.keys.toList() to active.filterValues { it }.keys.toList()
+    }
+
+    /**
+     * Step 2: seasons recorded as closed before [before] (their logs are past retention). 2.4.4 · Checked again
+     * by name against `seasons` at purge time: a name with an active row (or gone from `seasons`) is never purged here.
+     */
+    fun seasonsClosedBefore(conn: Connection, scope: String, before: Long): List<String> {
+        val recorded = conn.prepareStatement("SELECT season_name FROM ${seasonClosedT(scope)} WHERE closed_at < ? ORDER BY closed_at").use { st ->
             st.queryTimeout = 30
             st.setLong(1, before)
             st.executeQuery().use { rs -> val l = ArrayList<String>(); while (rs.next()) l += rs.getString(1); l }
         }
+        if (recorded.isEmpty()) return recorded
+        val closed = seasonStates(conn).first.toHashSet()
+        return recorded.filter { it in closed }
+    }
 
     /**
      * Step 3: delete at most [batch] protocol logs of [season] (by match_id: works on MariaDB and SQLite);
@@ -209,7 +248,7 @@ object TelemetryStore {
             "season_end_scheduled", "turns", "end_reason", "had_battle", "uuid_a", "uuid_b", "winner_uuid",
             "a_alive", "a_team_size", "a_hp_pct", "a_team", "a_rank", "a_elo", "a_elo_after", "a_delta",
             "b_alive", "b_team_size", "b_hp_pct", "b_team", "b_rank", "b_elo", "b_elo_after", "b_delta",
-            "top10_elo", "voided_v1", "void_reason_v1", "log_stats", "created_at", "outcome"
+            "top10_elo", "voided_v1", "void_reason_v1", "log_stats", "created_at", "outcome", "matched_at"
         )
         val ea = x.elo[s.a.uuid]
         val eb = x.elo[s.b.uuid]
@@ -218,7 +257,7 @@ object TelemetryStore {
             s.seasonEndScheduled, s.turns, s.endReason.take(16), if (s.hadBattle) 1 else 0, s.a.uuid, s.b.uuid, s.winnerUuid,
             s.a.alive, s.a.teamSize, s.a.hpPct, s.a.team, s.a.rank, s.a.elo, ea?.first, ea?.second,
             s.b.alive, s.b.teamSize, s.b.hpPct, s.b.team, s.b.rank, s.b.elo, eb?.first, eb?.second,
-            s.top10Elo, x.voidedV1?.let { if (it) 1 else 0 }, x.voidReasonV1?.take(16), logStats, now, s.outcome
+            s.top10Elo, x.voidedV1?.let { if (it) 1 else 0 }, x.voidReasonV1?.take(16), logStats, now, s.outcome, s.matchedAt
         )
         val verb = if (mysql) "INSERT IGNORE INTO" else "INSERT OR IGNORE INTO"
         val sql = "$verb ${matchT(scope)} (${cols.joinToString(",")}) VALUES (${cols.joinToString(",") { "?" }})"
@@ -320,21 +359,25 @@ object TelemetryStore {
     fun history(conn: Connection, scope: String, uuid: String, rival: String?, n: Int): List<HistRow> {
         val m = matchT(scope)
         require(rival == null || rival != uuid) { "rival = player" }
-        val sql = "SELECT m.match_id, m.ended_at, m.started_at, m.format, m.type, m.end_reason, m.turns, m.had_battle, m.uuid_a, m.uuid_b, " +
-            "m.winner_uuid, m.a_hp_pct, m.b_hp_pct, m.a_delta, m.b_delta, m.voided_v1, m.outcome, " +
-            "(SELECT s.score FROM ${scoreT(scope)} s WHERE s.match_id = m.match_id ORDER BY s.rules_version DESC LIMIT 1) AS score " +
-            "FROM $m m WHERE " +
-            (if (rival != null) "m.uuid_a = ? AND m.uuid_b = ?" else "(m.uuid_a = ? OR m.uuid_b = ?)") +
-            " ORDER BY m.ended_at DESC LIMIT ?"
+        val cols = "match_id, ended_at, started_at, format, type, end_reason, turns, had_battle, uuid_a, uuid_b, " +
+            "winner_uuid, a_hp_pct, b_hp_pct, a_delta, b_delta, voided_v1, outcome"
+        // 2.4.4 · Without a rival each side is read through its own (uuid, ended_at) index, at most n rows per
+        // side, then merged and cut to n: never an OR that walks the whole table.
+        val rows = if (rival != null) "SELECT $cols FROM $m WHERE uuid_a = ? AND uuid_b = ? ORDER BY ended_at DESC LIMIT ?"
+            else "SELECT * FROM (SELECT $cols FROM $m WHERE uuid_a = ? ORDER BY ended_at DESC LIMIT ?) ha " +
+                "UNION ALL SELECT * FROM (SELECT $cols FROM $m WHERE uuid_b = ? ORDER BY ended_at DESC LIMIT ?) hb"
+        val sql = "SELECT u.*, (SELECT s.score FROM ${scoreT(scope)} s WHERE s.match_id = u.match_id ORDER BY s.rules_version DESC LIMIT 1) AS score " +
+            "FROM ($rows) u ORDER BY u.ended_at DESC LIMIT ?"
+        val lim = n.coerceIn(1, 50)
         return conn.prepareStatement(sql).use { st ->
             st.queryTimeout = STATEMENT_TIMEOUT_S
             var i = 1
             if (rival != null) {
                 // The pair is stored ordered by uuid string (uuid_a < uuid_b), as in MatchSnapshot.build.
                 val (x, y) = listOf(uuid, rival).sorted()
-                st.setString(i++, x); st.setString(i++, y)
-            } else { st.setString(i++, uuid); st.setString(i++, uuid) }
-            st.setInt(i, n.coerceIn(1, 50))
+                st.setString(i++, x); st.setString(i++, y); st.setInt(i++, lim)
+            } else { st.setString(i++, uuid); st.setInt(i++, lim); st.setString(i++, uuid); st.setInt(i++, lim) }
+            st.setInt(i, lim)
             st.executeQuery().use { rs ->
                 fun int(c: String): Int? = rs.getInt(c).let { if (rs.wasNull()) null else it }
                 fun long(c: String): Long? = rs.getLong(c).let { if (rs.wasNull()) null else it }

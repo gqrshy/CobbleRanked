@@ -78,7 +78,7 @@ class TelemetryRound2Test {
         assertTrue(waitFor(3_000) { MatchTelemetry.isReady() })
         var turnNow = 5
         MatchCapture.testBattleReader = { facts(turnNow) }
-        val s = deferred()
+        val s = MatchTelemetry.admit(deferred())!!
         MatchTelemetry.prefetch(s)          // at the close
         runServerTasks()                    // next server task: reads turn 5
         turnNow = 9                         // the battle moves on during the verdict / EndHandler
@@ -94,7 +94,7 @@ class TelemetryRound2Test {
         MatchTelemetry.startWith(ds, "zz2", false, "pruebas", "2.4.2", 10)
         assertTrue(waitFor(3_000) { MatchTelemetry.isReady() })
         MatchCapture.testBattleReader = { facts(7) }
-        val s = deferred()
+        val s = MatchTelemetry.admit(deferred())!!
         MatchTelemetry.prefetch(s)
         MatchTelemetry.submit(s)            // finally reached before the server task ran
         Thread.sleep(300)
@@ -114,7 +114,7 @@ class TelemetryRound2Test {
         assertTrue(waitFor(3_000) { MatchTelemetry.isReady() })
         var reads = 0
         MatchCapture.testBattleReader = { reads++; facts(3) }
-        MatchTelemetry.submit(deferred())   // no prefetch (e.g. over the cap)
+        MatchTelemetry.submit(MatchTelemetry.admit(deferred()))   // no prefetch (e.g. over the cap)
         assertTrue(waitFor(3_000) { count("wt_zz2_match") == 1 })
         runServerTasks()
         assertEquals(0, reads)

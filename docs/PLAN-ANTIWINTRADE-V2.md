@@ -104,7 +104,7 @@ existe si **las dos** escrituras de ELO entraron.
 y cierres sin batalla). `seq BIGINT AUTO_INCREMENT UNIQUE` (solo orden aproximado, nunca cursor) ·
 `match_id VARCHAR(64) PK` · `battle_id VARCHAR(36) NULL` (id de la `PokemonBattle`, para correlacionar protocolo) ·
 `season_started` (temporada del `Match`), `season_v1` (la de la fila del v1, si hay) · `format` · `type` ·
-`region` · `started_at`, `ended_at` (ms) · `season_end_scheduled` (fin programado vigente al acabar) ·
+`region` · `started_at` (creación de la batalla; NULL sin batalla), `matched_at` (emparejamiento, 2.4.4), `ended_at` (ms) · `season_end_scheduled` (fin programado vigente al acabar) ·
 `turns INT NULL` · `end_reason VARCHAR(16)` · `had_battle TINYINT` · `uuid_a`, `uuid_b` (ordenados, como el v1) ·
 `winner_uuid NULL` (NULL en empate o sin ganador) · `outcome` (2.4.2: `WIN`/`DRAW`/`NONE`, el resultado que decidió el cierre, aparte del motivo) · por participante `a_`/`b_`: `alive`, `team_size`, `hp_pct`
 (0-100), `team` (JSON corto), `rank` y `elo` al acabar (de la caché de clasificación; NULL si no hay) ·
@@ -201,6 +201,11 @@ Sin cambio de comportamiento para el jugador, sin tocar el ELO ni el v1.
   debilitarse). `dmgDealtPct` = suma del % de vida que las acciones directas del jugador quitaron a cada Pokémon
   rival, dividida entre el tamaño del equipo rival (0-100); el daño residual (veneno, clima) no cuenta. Protocolo
   cortado = `log_stats.parcial = true`, y esa partida queda fuera de `juego_pasivo`.
+- **2.4.4 · `log_stats` de la fase 1 es provisional** (riesgo aceptado tras el cierre 2 de Codex: el protocolo de Showdown
+  tiene casos sin fin —Instruct, Magic Bounce, Dancer, Future Sight a un aliado, Sleep Talk, bloqueos por objeto, HP
+  público redondeado— y cada ronda traía casos nuevos). Antes de dar peso a `juego_pasivo`, la fase 2 **recalcula** esos
+  contadores desde `match_log` con un analizador validado en registros reales (HP exacto de la línea `split`, movimientos
+  inducidos o reflejados, autoría por objetivo); el `log_stats` guardado por 2.4.x nunca se usa tal cual para esa señal.
 
 ### 3.3 Config (`battle.yaml`, bloque `antiWinTrade`)
 ```yaml

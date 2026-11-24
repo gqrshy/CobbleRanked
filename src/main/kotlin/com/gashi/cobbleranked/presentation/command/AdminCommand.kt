@@ -2363,7 +2363,11 @@ object AdminCommand {
                     loserUuids = emptyList(),
                     reason = com.gashi.cobbleranked.core.model.match.EndReason.ADMIN_CANCEL
                 )
-                ServiceLocator.battleCoordinator.endMatch(matchId, drawResult)
+                // 2.4.4 · Decided on the server thread: telemetry then reads the battle in this same task, so
+                // the row describes it at the cancel, never after a turn Showdown resolved in between.
+                val srv = source.server
+                if (srv != null) srv.execute { ServiceLocator.battleCoordinator.endMatch(matchId, drawResult) }
+                else ServiceLocator.battleCoordinator.endMatch(matchId, drawResult)
 
                 source.server?.execute {
                     source.sendFeedback({

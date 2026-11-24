@@ -15,6 +15,7 @@ data class MatchSnapshot(
     val format: String?,
     val type: String?,
     val region: String?,
+    /** 2.4.4 · When the Cobblemon battle was created (null = no battle / unknown). Duration = endedAt - startedAt. */
     val startedAt: Long?,
     val endedAt: Long,
     val seasonEndScheduled: Long?,
@@ -35,7 +36,14 @@ data class MatchSnapshot(
      * 2.4.2 · Result as decided by the close path, apart from the reason: WIN (a winner), DRAW (a real draw,
      * e.g. the match clock ran out tied, or Showdown's tie) or NONE (no result could be attributed).
      */
-    val outcome: String? = null
+    val outcome: String? = null,
+    /** 2.4.4 · When the pair was matched (preparation, team and lead selection come before the battle). */
+    val matchedAt: Long? = null,
+    /**
+     * 2.4.4 · Telemetry start this snapshot was admitted to (MatchTelemetry.admit). submit, noteV1 and noteElo
+     * only reach that same start: a close that outlives a stop/start never lands in the next start. 0 = never admitted.
+     */
+    val gen: Long = 0L
 ) {
     data class Participant(
         val uuid: String,
@@ -89,7 +97,8 @@ data class MatchSnapshot(
             battleLog: () -> List<String>?,
             logCut: Boolean = false,
             needsFacts: Boolean = false,
-            draw: Boolean = false
+            draw: Boolean = false,
+            matchedAt: () -> Long? = { null }
         ): MatchSnapshot? {
             if (players.size != 2 || players[0] == players[1]) return null
             val (ua, ub) = players.sortedBy { it.toString() }
@@ -115,7 +124,8 @@ data class MatchSnapshot(
                 format = field(format),
                 type = field(type),
                 region = field(region),
-                startedAt = field(startedAt),
+                startedAt = if (hadBattle) field(startedAt) else null,
+                matchedAt = field(matchedAt),
                 endedAt = endedAt,
                 seasonEndScheduled = field(seasonEndScheduled),
                 turns = if (hadBattle) field(turns) else null,

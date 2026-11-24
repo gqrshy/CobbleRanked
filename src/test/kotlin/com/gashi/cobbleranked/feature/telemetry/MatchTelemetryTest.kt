@@ -59,6 +59,7 @@ class MatchTelemetryTest {
     fun writesMatchLogStatsEloAndHeartbeat() {
         MatchTelemetry.startWith(ds, "zzt", false, "pruebas", "2.4.0", 50)
         val id = UUID.randomUUID().toString()
+        MatchTelemetry.admit(snap(id))
         MatchTelemetry.noteV1(id, "Season 5", false, "NONE")
         MatchTelemetry.noteElo(id, "aaaa", 1415, 15, "bbbb", 1390, -10)
         MatchTelemetry.submitNow(snap(id), listOf("|player|p1|aaaa||\n|player|p2|bbbb||\n|teamsize|p1|1\n|teamsize|p2|1", "|turn|1", "|move|p1a: x|Tackle|p2a: y", "|-damage|p2a: y|0 fnt", "|faint|p2a: y", "|win|aaaa"))
@@ -107,11 +108,11 @@ class MatchTelemetryTest {
         // What BattleCoordinator / EndHandler call on every close, 100 times, against a 10 s database.
         val t0 = System.nanoTime()
         repeat(100) { i ->
-            val s = MatchSnapshot.build(
+            val s = MatchTelemetry.admit(MatchSnapshot.build(
                 UUID.randomUUID(), listOf(UUID.randomUUID(), UUID.randomUUID()), null, null, "BATTLE_END", 1,
                 { UUID.randomUUID() }, { "S" }, { "F" }, { "T" }, { "R" }, { 1L }, { 2L }, { 3 },
                 { error("x") }, { error("x") }, { error("x") }, { error("x") }, { error("x") }, needsFacts = true
-            )!!
+            )!!)!!
             MatchTelemetry.prefetch(s)
             MatchTelemetry.noteV1(s.matchId, "S", false, "NONE")
             MatchTelemetry.noteElo(s.matchId, "a", 1, 1, "b", 1, -1)

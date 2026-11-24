@@ -27,6 +27,9 @@ import java.util.UUID
  * (at most [MatchTelemetry.MAX_LOG_ENTRIES] entries): never the MatchResult list that MATCH_ENDED hands to
  * other mods, so nothing they do to it can change what is analysed, packed and hashed.
  * `had_battle` means "a battle was created" (a battle id is known), independent of what could be read.
+ * 2.4.4 · Victory and flee copy the protocol ONCE ([ownLog], server thread): that unmodifiable list is both
+ * MatchResult.battleLog (MATCH_ENDED, replay sync) and what telemetry keeps; nobody holds its backing array,
+ * so sharing it is as safe as a second copy, without walking the protocol twice on the server thread.
  */
 object MatchCapture {
 
@@ -42,8 +45,14 @@ object MatchCapture {
     )
 
     /**
-     * Read [battle] on the server thread. [source] = a protocol list the caller already has (MatchResult.battleLog);
-     * it is copied (bounded), never kept by reference. Null = copy the battle's live log.
+     * 2.4.4 · The one copy of a battle's live protocol made at a victory/flee (server thread): unmodifiable, and
+     * its backing list is referenced by nothing else, so no reader can ever change it.
+     */
+    fun ownLog(live: List<String>): List<String> = java.util.Collections.unmodifiableList(ArrayList(live))
+
+    /**
+     * Read [battle] on the server thread. [source] = the [ownLog] copy the caller already made (reused as is,
+     * only bounded to its newest MAX_LOG_ENTRIES). Null = copy the battle's live log.
      */
     fun factsOf(battle: PokemonBattle, source: List<String>? = null): BattleFacts? = runCatching {
         val turns = runCatching { battle.turn }.getOrNull()
@@ -54,8 +63,7 @@ object MatchCapture {
                 runCatching { a.getPlayerUUIDs() }.getOrNull()?.forEach { u -> actors[u] = view }
             }
         }
-        val src = source?.takeIf { it.isNotEmpty() } ?: runCatching { battle.battleLog }.getOrNull()
-        val (log, cut) = boundedLog(src)
+        val (log, cut) = if (!source.isNullOrEmpty()) boundedOwned(source) else boundedLog(runCatching { battle.battleLog }.getOrNull())
         BattleFacts(turns, actors, log, cut)
     }.getOrNull()
 
@@ -71,6 +79,13 @@ object MatchCapture {
             val cut = n > max
             java.util.Collections.unmodifiableList(ArrayList(if (cut) src.subList(n - max, n) else src)) as List<String> to cut
         }.getOrDefault(null to false)
+    }
+
+    /** [owned] = an [ownLog] list: kept by reference, or an unmodifiable view of its newest entries (no copy). */
+    internal fun boundedOwned(owned: List<String>): Pair<List<String>, Boolean> {
+        val max = MatchTelemetry.MAX_LOG_ENTRIES
+        val n = owned.size
+        return if (n > max) java.util.Collections.unmodifiableList(owned.subList(n - max, n)) to true else owned to false
     }
 
     /** All of one side read together; any failing read blanks the whole view (never a fake 0). */
@@ -91,20 +106,30 @@ object MatchCapture {
      * [facts] = reader of the battle the caller still holds (Cobblemon victory/flee events, server thread), run
      * here, i.e. only once endMatch admitted the close. On the server thread without it: BattleRegistry.
      */
-    fun capture(match: Match, result: MatchResult, battleId: UUID?, facts: (() -> BattleFacts?)? = null): MatchSnapshot? = runCatching {
+    fun capture(
+        match: Match, result: MatchResult, battleId: UUID?, battleStartedAt: Long? = null, facts: (() -> BattleFacts?)? = null
+    ): MatchSnapshot? = runCatching {
         if (!MatchTelemetry.isCapturing()) return null
         val onThread = MatchTelemetry.onServerThread()
         val facts = if (!onThread) null else (facts?.let { f -> runCatching(f).getOrNull() } ?: battleId?.let { id ->
             runCatching { BattleRegistry.getBattle(id) }.getOrNull()?.let { factsOf(it, result.battleLog) }
         })
         build(match, result.winnerUuids.firstOrNull(), result.loserUuids.firstOrNull(), result.reason.name, battleId, facts,
-            needsFacts = battleId != null && facts == null && !onThread, draw = result.draw)
+            needsFacts = battleId != null && facts == null && !onThread, draw = result.draw, battleStartedAt = battleStartedAt)
     }.getOrNull()
 
-    /** A match closed before its battle existed (preparation failed or expired): had_battle = 0, no winner. */
-    fun captureCancel(match: Match): MatchSnapshot? = runCatching {
+    /**
+     * A match cancelled without a result. No battle: had_battle = 0. 2.4.4 · [battleId] = a battle that WAS
+     * created (e.g. the pending-match timeout fired during the start music): had_battle = 1 and its facts are
+     * read like any other close (now on the server thread, else deferred: the caller prefetches).
+     */
+    fun captureCancel(match: Match, battleId: UUID? = null, battleStartedAt: Long? = null): MatchSnapshot? = runCatching {
         if (!MatchTelemetry.isCapturing()) return null
-        build(match, null, null, "CANCEL", null, null, needsFacts = false)
+        val onThread = MatchTelemetry.onServerThread()
+        val facts = if (battleId == null || !onThread) null
+            else runCatching { BattleRegistry.getBattle(battleId) }.getOrNull()?.let { factsOf(it) }
+        build(match, null, null, "CANCEL", battleId, facts, needsFacts = battleId != null && facts == null && !onThread,
+            battleStartedAt = battleStartedAt)
     }.getOrNull()
 
     /** Runs on the server thread: fill a needsFacts snapshot from the battle if it still exists. */
@@ -121,7 +146,7 @@ object MatchCapture {
 
     private fun build(
         match: Match, winner: UUID?, loser: UUID?, reason: String, battleId: UUID?, facts: BattleFacts?, needsFacts: Boolean,
-        draw: Boolean = false
+        draw: Boolean = false, battleStartedAt: Long? = null
     ): MatchSnapshot? {
         val top = runCatching { LeaderboardCache.peek(match.format) }.getOrNull()
         return MatchSnapshot.build(
@@ -136,7 +161,8 @@ object MatchCapture {
             format = { match.format.name },
             type = { match.type.name },
             region = { MatchTelemetry.serverName() },
-            startedAt = { match.startedAt.toEpochMilli() },
+            startedAt = { battleStartedAt },
+            matchedAt = { match.startedAt.toEpochMilli() },
             // The scheduled end of the season the match STARTED in, from the season schedule (its own date,
             // time and zone), never the season running at close nor the JVM zone.
             seasonEndScheduled = { ServiceLocator.seasonManager?.scheduledEndMillis(match.seasonName) },

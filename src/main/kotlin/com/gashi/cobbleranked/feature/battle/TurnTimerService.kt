@@ -1055,7 +1055,9 @@ object TurnTimerService {
             MatchResult(
                 winnerUuids = emptyList(),
                 loserUuids = emptyList(),
-                reason = EndReason.TIMEOUT
+                reason = EndReason.TIMEOUT,
+                // 2.4.4 · Both teams at zero is a real draw (telemetry outcome DRAW, not «no result»).
+                draw = true
             )
         )
     }

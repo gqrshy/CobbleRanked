@@ -54,6 +54,8 @@ class BattleCoordinator(
     // Battle created for each match, independent of the match state (which endMatch replaces with
     // Ended): the source endMatch uses to tear the battle down.
     private val matchBattles = ConcurrentHashMap<UUID, UUID>()
+    /** 2.4.4 · When each tracked battle was created (telemetry started_at; the match's own startedAt is the matching time). */
+    private val battleStartTimes = ConcurrentHashMap<UUID, Long>()
 
     // Cooldown for arena availability notifications (5 minutes)
     private val NOTIFICATION_COOLDOWN = 300000L
@@ -364,8 +366,11 @@ class BattleCoordinator(
         // 2.4.2 · A close off the server thread asks for the battle facts NOW (next server task), not after
         // the verdict and EndHandler. The row is queued in `finally`, once the v1 verdict and ELO are noted.
         val telemetry = try {
-            com.gashi.cobbleranked.feature.telemetry.MatchCapture.capture(
-                match, result, (currentState as? MatchState.InProgress)?.battleId ?: matchBattles[matchId], battleFacts
+            com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.admit(
+                com.gashi.cobbleranked.feature.telemetry.MatchCapture.capture(
+                    match, result, (currentState as? MatchState.InProgress)?.battleId ?: matchBattles[matchId],
+                    battleStartTimes[matchId], battleFacts
+                )
             )?.also { com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.prefetch(it) }
         } catch (_: Throwable) { null }
 
@@ -431,6 +436,7 @@ class BattleCoordinator(
                 // match was still Starting may have been followed by the battle being created.
                 val finalState = stateManager.getMatch(matchId)?.state
                 val trackedBattle = matchBattles.remove(matchId)
+                battleStartTimes.remove(matchId)
                 val battleToClean = trackedBattle ?: (finalState as? MatchState.InProgress)?.battleId
                     ?: (currentState as? MatchState.InProgress)?.battleId
 
@@ -583,6 +589,7 @@ class BattleCoordinator(
             false
         } else {
             matchBattles[match.id] = battleId
+            battleStartTimes[match.id] = System.currentTimeMillis()
             stateManager.updateState(match.id, MatchState.InProgress(battleId))
             true
         }
@@ -600,11 +607,16 @@ class BattleCoordinator(
             CobbleRankedMod.logger.debug("cancelMatch: match ${match.id} is already ending, skipping")
             return
         }
-        // 2.4.0 · telemetry: a close without battle (had_battle = 0, end_reason CANCEL). O(1), never throws.
+        // 2.4.0 · telemetry: a close without a result (end_reason CANCEL). O(1), never throws.
+        // 2.4.4 · A battle may already exist (the pending-match timeout can fire during the start music, after
+        // the battle was created and tracked): then had_battle = 1 and its facts are read like any other close.
         try {
-            com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.submit(
-                com.gashi.cobbleranked.feature.telemetry.MatchCapture.captureCancel(match)
+            val createdBattle = matchBattles[match.id] ?: (stateManager.getMatch(match.id)?.state as? MatchState.InProgress)?.battleId
+            val snap = com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.admit(
+                com.gashi.cobbleranked.feature.telemetry.MatchCapture.captureCancel(match, createdBattle, battleStartTimes[match.id])
             )
+            com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.prefetch(snap)
+            com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.submit(snap)
         } catch (_: Throwable) {}
 
         try {
@@ -663,7 +675,7 @@ class BattleCoordinator(
             }
 
             matchTeams.remove(match.id)
-            matchBattles.remove(match.id)
+            matchBattles.remove(match.id).also { battleStartTimes.remove(match.id) }
 
             // CRITICAL FIX (audit A4): also remove players from the queue list so they aren't
             // "ghost-queued" forever after a cancelled/timed-out match. Without this, the only
@@ -723,7 +735,7 @@ class BattleCoordinator(
                 stateManager.unregister(match.id)
                 arenaManager.setInUse(match.arena.name, false)
                 matchTeams.remove(match.id)
-                matchBattles.remove(match.id)
+                matchBattles.remove(match.id).also { battleStartTimes.remove(match.id) }
             } catch (e: Exception) {
                 CobbleRankedMod.logger.error("[BattleCoordinator] Shutdown cleanup failed for match ${match.id}: ${e.message}", e)
             }

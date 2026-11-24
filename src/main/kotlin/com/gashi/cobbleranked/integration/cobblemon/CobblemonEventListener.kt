@@ -162,7 +162,8 @@ object CobblemonEventListener {
             reason = EndReason.BATTLE_END,
             faintedCounts = faintedCounts,
             hpRemaining = hpRemaining,
-            battleLog = battle.battleLog.toList(),
+            // 2.4.4 · The one copy of the protocol (unmodifiable): shared by MATCH_ENDED and telemetry.
+            battleLog = com.gashi.cobbleranked.feature.telemetry.MatchCapture.ownLog(battle.battleLog),
             turnCount = battle.turn
         )
 
@@ -222,7 +223,7 @@ object CobblemonEventListener {
             reason = EndReason.FORFEIT,
             faintedCounts = faintedCounts,
             hpRemaining = hpRemaining,
-            battleLog = battle.battleLog.toList(),
+            battleLog = com.gashi.cobbleranked.feature.telemetry.MatchCapture.ownLog(battle.battleLog),
             turnCount = battle.turn
         )
 

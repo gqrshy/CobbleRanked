@@ -28,6 +28,10 @@ import javax.sql.DataSource
  * /rankedadmin historial reads through a THIRD pool of size 1 (never the game pool), one query at a time
  * per server ([readHistory] answers «busy» otherwise).
  *
+ * 2.4.4 · A close is bound to the start that admitted it ([admit] stamps the snapshot with that start's
+ * generation and registers its match id). [submit], [noteV1] and [noteElo] only reach that same start: a
+ * close still running across a stop/start is dropped, never handed to the next start's queue.
+ *
  * 2.4.3 · Retention runs on a FOURTH pool of size 1 and a thread of its own ([purgeLoop]): a slow or stuck
  * purge statement never delays a row, the writers heartbeat or the schema check.
  */
@@ -36,6 +40,7 @@ object MatchTelemetry {
     private class Job(val snap: MatchSnapshot, val log: List<String>?, val logCut: Boolean)
 
     private class Runtime(
+        val gen: Long,
         val pool: DataSource,
         val reader: DataSource?,
         val purgePool: DataSource?,
@@ -50,6 +55,8 @@ object MatchTelemetry {
         @Volatile var admitting = true
         @Volatile var schemaReady = false
         val extras = ConcurrentHashMap<String, TelemetryStore.Extras>()
+        /** Match ids this start admitted (match id -> admitted at): only they take a v1 verdict or ELO. */
+        val admitted = ConcurrentHashMap<String, Long>()
         val extrasAt = ConcurrentHashMap<String, Long>()
         val pendingCopies = AtomicInteger()
         /** Deferred battle reads asked for at the close (prefetch), joined by submit in endMatch's finally. */
@@ -87,6 +94,7 @@ object MatchTelemetry {
     private val cfg get() = ServiceLocator.config.battle.antiWinTrade.telemetry
 
     @Volatile private var rt: Runtime? = null
+    private val generations = AtomicLong()
 
     private val dropped = AtomicLong()
     private val failed = AtomicLong()
@@ -157,7 +165,7 @@ object MatchTelemetry {
         capture: Boolean = true, reader: DataSource? = null, purge: DataSource? = null
     ) {
         if (rt != null) return
-        val r = Runtime(ds, reader, purge, scope, mysql, serverId, version, capture, queueSize)
+        val r = Runtime(generations.incrementAndGet(), ds, reader, purge, scope, mysql, serverId, version, capture, queueSize)
         rt = r
         r.thread = Thread({ loop(r) }, "CobbleRanked-Telemetria").apply { isDaemon = true; start() }
         if (purge != null) {
@@ -179,16 +187,35 @@ object MatchTelemetry {
     /** True once every table of the scope exists; /rankedadmin historial answers «pendiente» until then. */
     fun isReady(): Boolean = rt?.let { it.admitting && it.schemaReady } == true
 
+    /**
+     * 2.4.4 · Bind a snapshot just captured at the close to the CURRENT start: stamped with its generation and
+     * its match id registered for [noteV1]/[noteElo]. Null when nothing is capturing (the close goes on without telemetry).
+     */
+    fun admit(snap: MatchSnapshot?): MatchSnapshot? {
+        if (snap == null) return null
+        return try {
+            val r = capturing() ?: return null
+            r.admitted[snap.matchId] = System.currentTimeMillis()
+            snap.copy(gen = r.gen)
+        } catch (_: Throwable) { null }
+    }
+
+    /** The start [snap] was admitted to, if it is still the running one and still capturing. */
+    private fun ownerOf(snap: MatchSnapshot): Runtime? = capturing()?.takeIf { it.gen == snap.gen }
+
+    /** The running start, only if it admitted [matchId]. */
+    private fun ownerOf(matchId: String): Runtime? = capturing()?.takeIf { it.admitted.containsKey(matchId) }
+
     /** v1 verdict of the match (called by BattleCoordinator once WinTradeGuard answered). */
     fun noteV1(matchId: String, season: String?, voided: Boolean, reason: String?) = safe {
-        val r = capturing() ?: return@safe
+        val r = ownerOf(matchId) ?: return@safe
         r.extras.compute(matchId) { _, x -> (x ?: TelemetryStore.Extras()).copy(seasonV1 = season, voidedV1 = voided, voidReasonV1 = reason) }
         r.extrasAt.putIfAbsent(matchId, System.currentTimeMillis())
     }
 
     /** ELO EndHandler stored (the value written, floor included), delivered after both writes returned. */
     fun noteElo(matchId: String, winner: String, winnerAfter: Int, winnerDelta: Int, loser: String, loserAfter: Int, loserDelta: Int) = safe {
-        val r = capturing() ?: return@safe
+        val r = ownerOf(matchId) ?: return@safe
         r.extras.compute(matchId) { _, x ->
             val e = (x ?: TelemetryStore.Extras())
             e.copy(elo = e.elo + mapOf(winner to (winnerAfter to winnerDelta), loser to (loserAfter to loserDelta)))
@@ -204,7 +231,7 @@ object MatchTelemetry {
      */
     fun prefetch(snap: MatchSnapshot?) = safe {
         if (snap == null || !snap.needsFacts) return@safe
-        val r = capturing() ?: return@safe
+        val r = ownerOf(snap) ?: return@safe
         val ex = executor() ?: return@safe
         if (r.pendingCopies.incrementAndGet() > MAX_PENDING_COPIES) {
             r.pendingCopies.decrementAndGet()
@@ -236,7 +263,7 @@ object MatchTelemetry {
      */
     fun submit(snap: MatchSnapshot?) = safe {
         if (snap == null) return@safe
-        val r = capturing() ?: return@safe
+        val r = ownerOf(snap) ?: return@safe
         if (!snap.needsFacts) { offer(r, snap); return@safe }
         val p = r.pending[snap.matchId]
         if (p == null) {
@@ -255,7 +282,8 @@ object MatchTelemetry {
     }
 
     private fun offer(r: Runtime, snap: MatchSnapshot) {
-        if (!r.admitting) return
+        if (!r.admitting || rt !== r) return
+        r.admitted.remove(snap.matchId)
         val log = snap.battleLog
         val job = Job(snap.copy(battleLog = null), log, snap.logCut)
         while (!r.queue.offer(job)) {
@@ -417,6 +445,7 @@ object MatchTelemetry {
         lastPrune = now
         r.extrasAt.entries.removeIf { e -> (now - e.value > 30 * 60_000L).also { old -> if (old) r.extras.remove(e.key) } }
         r.pending.entries.removeIf { e -> now - e.value.at > 10 * 60_000L }
+        r.admitted.entries.removeIf { e -> now - e.value > 30 * 60_000L }
     }
 
     private fun warn(msg: String) {
@@ -464,12 +493,13 @@ object MatchTelemetry {
         r.admitting = false
         val t = r.thread
         r.purgeThread?.interrupt()
-        try { t?.join(drainMs) } catch (_: InterruptedException) {}
+        // join(0) waits forever in Java: a zero budget means «do not drain», never «wait without limit».
+        if (drainMs > 0) try { t?.join(drainMs) } catch (_: InterruptedException) {}
         rt = null
         if (t?.isAlive == true) t.interrupt()
         val left = r.queue.size
         r.queue.clear()
-        r.extras.clear(); r.extrasAt.clear(); r.pending.clear()
+        r.extras.clear(); r.extrasAt.clear(); r.pending.clear(); r.admitted.clear()
         // Closing Hikari can wait on a stuck JDBC call: never on the calling (server) thread.
         val pools = listOfNotNull(r.pool, r.reader, r.purgePool).distinct().filterIsInstance<AutoCloseable>()
         if (pools.isNotEmpty()) {
