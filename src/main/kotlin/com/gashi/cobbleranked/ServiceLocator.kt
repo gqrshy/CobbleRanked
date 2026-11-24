@@ -276,7 +276,11 @@ object ServiceLocator {
                     CobbleRankedMod.logger.error("[Rewards] scdk unavez normalization failed: ${e.message}", e)
                 }
             }
-            // 2.3.3 · Buzón tickets of unclaimed prizes (payout servers only; idempotent per row)
+        }
+        // 2.3.3 · Buzón tickets of unclaimed prizes (payout servers only; idempotent per row). 2.3.30 · on their own
+        // coroutine: tickets of rows that already exist never wait for the rebuild of an interrupted distribution
+        // above (rows that rebuild writes request their own ticket when saved) (Codex cierre 27)
+        modScope.launch {
             try {
                 com.gashi.cobbleranked.feature.reward.BilletePremio.conciliarAlArrancar()
             } catch (e: Exception) {

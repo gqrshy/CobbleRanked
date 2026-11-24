@@ -63,7 +63,8 @@ object RankedExtra {
     private val valesMision = ConcurrentHashMap<UUID, Map<String, String>>()
     private val reclamando = ConcurrentHashMap.newKeySet<UUID>()
     private val vistaMision = ConcurrentHashMap<UUID, Pair<String, Int>>()
-    private val nav = ConcurrentHashMap<UUID, AtomicLong>()
+    /** 2.3.30 · the one navigation counter shared with RankedMenu (Codex cierre 27). */
+    private val nav: ConcurrentHashMap<UUID, AtomicLong> get() = RankedMenu.navCompartida
     /**
      * Codex r5: the steps Ranked takes itself (every [navegar]), apart from [nav], which other commands also move
      * ([adelanta]). The answer to a payment yields only to these: a newer screen of this shop (list, quote, notice).
@@ -419,6 +420,7 @@ object RankedExtra {
             return
         }
         adelanta(u) // the purchase runs: its result (published by `sale` when it arrives) is what the player waits for
+        val m0 = propio(u) // 2.3.30 · a newer shop screen of the player's own (another quote) is not covered (Codex cierre 27)
         ServiceLocator.modScope.launch(Dispatchers.IO) {
             var puesto = false
             val r = try {
@@ -436,7 +438,7 @@ object RankedExtra {
                 vistas3[u]?.let { it.categoria = TRIGGERS.indexOfFirst { t -> t.first == e.trigger }.coerceAtLeast(0) }
                 val nombre = Fm.texto(e.displayName, 200)
                 // the path is decided when the answer arrives (the switch may have changed meanwhile)
-                sale(p, deV3, pago = true, aviso = when (r) {
+                val aviso = when (r) {
                     is PurchaseResult.Success -> true to ("Has comprado $nombre por ${Fm.num(e.priceScc)} SCC.%n%" +
                         if (puesto) "Ya lo llevas puesto." else "No se pudo equipar: pulsa Equipar.")
                     is PurchaseResult.AlreadyOwned -> true to "Ya tenías $nombre.%n%No se te ha cobrado nada."
@@ -444,7 +446,9 @@ object RankedExtra {
                     is PurchaseResult.Unavailable -> false to "La tienda de efectos no está disponible ahora mismo.%n%No se te ha cobrado nada."
                     is PurchaseResult.Failed -> false to (if (r.refunded) "No se pudo guardar la compra.%n%Te hemos devuelto los ${Fm.num(r.price)} SCC."
                         else "No se pudo guardar la compra.%n%Avisa al staff: se te cobraron ${Fm.num(r.price)} SCC.")
-                })
+                }
+                if (propio(u) != m0) return@execute avisoEnChat(p, aviso)
+                sale(p, deV3, pago = true, aviso = aviso)
             }
         }
     }
@@ -640,8 +644,8 @@ object RankedExtra {
         pintarMisiones(p, null)
     }
 
-    private fun pintarMisiones(p: ServerPlayerEntity, aviso: Pair<Boolean, String>?) {
-        val n = navegar(p.uuid)
+    private fun pintarMisiones(p: ServerPlayerEntity, aviso: Pair<Boolean, String>?, desde: Long? = null) {
+        val n = desde ?: navegar(p.uuid)
         val cfg = ServiceLocator.config.missions
         ServiceLocator.modScope.launch(Dispatchers.IO) {
             val progreso: Map<String, PlayerMission>? = if (!cfg.enabled) emptyMap() else try {
@@ -707,12 +711,13 @@ object RankedExtra {
         val id = token?.let { valesMision[p.uuid]?.get(it) } ?: return pintarMisiones(p, null)
         valesMision.computeIfPresent(p.uuid) { _, m -> m - token }
         if (!reclamando.add(p.uuid)) return
+        val n0 = navegar(p.uuid) // 2.3.30 · the click is the step its answer belongs to (Codex cierre 27)
         ServiceLocator.modScope.launch(Dispatchers.IO) {
             val ok = try { ServiceLocator.missionService.claimMissionReward(p, id) } catch (e: Exception) {
                 CobbleRankedMod.logger.error("[RankedMenu] mission claim failed: ${e.message}", e); false
             } finally { reclamando.remove(p.uuid) }
             ServiceLocator.server?.execute {
-                if (!p.isRemoved) pintarMisiones(p, if (ok) true to "Recompensa de la misión reclamada." else false to "Esa misión no se puede reclamar ahora.")
+                if (!p.isRemoved) pintarMisiones(p, if (ok) true to "Recompensa de la misión reclamada." else false to "Esa misión no se puede reclamar ahora.", n0)
             }
         }
     }

@@ -70,8 +70,13 @@ object RankedMenu {
     private val formatoElegido = ConcurrentHashMap<UUID, BattleFormat>()
     /** Players on the queue screen: their search clock is refreshed every second. value = mode (competitivo|casual). */
     private val viendoCola = ConcurrentHashMap<UUID, String>()
-    /** Navigation counter: a database reply that arrives after the player moved on is dropped. */
-    private val nav = ConcurrentHashMap<UUID, AtomicLong>()
+    /**
+     * Navigation counter: a database reply that arrives after the player moved on is dropped. 2.3.30 · ONE counter
+     * shared with RankedExtra (shop and missions): a step in either moves it, so a reply of one never covers a screen
+     * of the other (Codex cierre 27).
+     */
+    internal val navCompartida = ConcurrentHashMap<UUID, AtomicLong>()
+    private val nav: ConcurrentHashMap<UUID, AtomicLong> get() = navCompartida
     /** Mailbox vouchers on screen: voucher → reward key, per player (rebuilt on every mailbox push). */
     private val vales = ConcurrentHashMap<UUID, Map<String, String>>()
     private val valeTodo = ConcurrentHashMap<UUID, String>()
@@ -1259,7 +1264,9 @@ object RankedMenu {
      * it is published: over the reloaded Buzón when the player is still on that step and free; in the chat, once,
      * when a match (step or battle) holds the player, a newer step took over, or the reload failed.
      */
-    private fun buzon(player: ServerPlayerEntity, pedida: Int, despues: ((Fm) -> Unit)? = null, resultado: Pair<Boolean, List<String>>? = null) {
+    private fun buzon(player: ServerPlayerEntity, pedida: Int, despues: ((Fm) -> Unit)? = null, desde: Long? = null, resultado: Pair<Boolean, List<String>>? = null) {
+        // 2.3.30 · a claim's answer keeps the step taken at its click ([desde]): a later screen is never covered
+        if (resultado != null && desde != null) return buzonConResultado(player, desde, resultado)
         val n = navegar(player.uuid)
         if (resultado != null) return buzonConResultado(player, n, resultado)
         buzonCargar(player, n, pedida, despues)
@@ -1267,7 +1274,7 @@ object RankedMenu {
 
     private fun buzonConResultado(player: ServerPlayerEntity, n: Long, resultado: Pair<Boolean, List<String>>) {
         if (player.isRemoved) return
-        if (enPartida(player.uuid)) return avisoEnChat(player, resultado.first, resultado.second)
+        if (enPartida(player.uuid) || !vigente(player.uuid, n)) return avisoEnChat(player, resultado.first, resultado.second)
         buzonCargar(player, n, 0, { fm -> fm.aviso(resultado.first, resultado.second, "sc_ranked_buzon") }) {
             avisoEnChat(player, resultado.first, resultado.second)
         }
@@ -1368,6 +1375,7 @@ object RankedMenu {
         val key = vales[player.uuid]?.get(vale) ?: return buzon(player, 0)
         vales.computeIfPresent(player.uuid) { _, m -> m - vale } // one use
         if (!reclamando.add(player.uuid)) return
+        val n0 = navegar(player.uuid) // 2.3.30 · the click is the step its answer belongs to (Codex cierre 27)
         ServiceLocator.modScope.launch(Dispatchers.IO) {
             PremioRk.precargarSuspendido() // 2.3.20 · suspends on the one catalogue load (no IO thread held)
             var ok = false
@@ -1392,7 +1400,7 @@ object RankedMenu {
                 if (player.isRemoved) return@execute
                 if (ok) SoundUtil.playRewardClaim(player) else SoundUtil.playError(player)
                 // 2.3.29 · one result, its destination decided when published (Codex cierre 26)
-                buzon(player, 0, resultado = when {
+                buzon(player, 0, desde = n0, resultado = when {
                     ok && fallos.get() > 0 -> false to listOf("Premio reclamado: $titulo", FALLO_ENTREGA)
                     ok -> true to listOf("Premio reclamado:", titulo)
                     bloqueada -> false to listOf(SOLO_EN_PAGO)
@@ -1407,6 +1415,7 @@ object RankedMenu {
     private fun reclamarTodo(player: ServerPlayerEntity, vale: String?) {
         if (vale == null || valeTodo.remove(player.uuid, vale).not()) return buzon(player, 0)
         if (!reclamando.add(player.uuid)) return
+        val n0 = navegar(player.uuid) // 2.3.30 · the click is the step its answer belongs to (Codex cierre 27)
         ServiceLocator.modScope.launch(Dispatchers.IO) {
             PremioRk.precargarSuspendido() // 2.3.20 · suspends on the one catalogue load (no IO thread held)
             var hechos = 0
@@ -1432,7 +1441,7 @@ object RankedMenu {
                 if (player.isRemoved) return@execute
                 if (hechos > 0) SoundUtil.playRewardClaim(player) else SoundUtil.playError(player)
                 // 2.3.29 · one result, its destination decided when published (Codex cierre 26)
-                buzon(player, 0, resultado = when {
+                buzon(player, 0, desde = n0, resultado = when {
                     hechos > 0 -> (fallos.get() == 0 && hechos == total) to (listOf(if (hechos == 1) "Has reclamado 1 premio." else "Has reclamado $hechos premios.") +
                         (if (hechos < total) listOf("${total - hechos} no se han podido reclamar.") else emptyList()) +
                         (if (fallos.get() > 0) listOf(FALLO_ENTREGA) else emptyList()) +
