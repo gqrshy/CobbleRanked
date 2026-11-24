@@ -1,5 +1,10 @@
 # historial · CobbleRanked
 
+## 2026-11-24 23:50 UTC · Ticket #0076 (Iam_Crissssssss, «top 5 dobles Season 4 sin premio») · SOLO CONSULTA
+- **Hallazgo:** no es fallo de entrega. En dobles S4 quedó 5.º por ELO (1261) con **12 partidas**; el premio de temporada pide 20 (`seasonRewardMinMatches` por defecto, sin override). Entre los que llegan a 20 el top 5 es 05ecad57, 64ce8588, 09a402a5, 4c29e36c, 2e1213fd, y esos 5 tienen su fila (champion/elite/veteran). Sin fila S4 para él; su buzón vacío es correcto.
+- **Revisión general:** las 27 filas S4/S5 sin cobrar de `pending_rewards` están como 27 billetes en `sccoins.buzon_objetos` (24 jugadores, `ref` distintos, sin duplicados aunque Kanto 07:32 y Kalos 12:37 los guardaron los dos), estado 0 = esperan a que el jugador los recoja. Ninguno se ha cobrado aún.
+Cierre: cerrada
+
 ## 2026-11-24 23:00 UTC · 2.4.9-2.4.17 telemetría: cierres 7 a 15 de Codex · EN CURSO
 - **Cierre 7** (H96/H97) → 2.4.9 (d6a8c12): batalla retenida desde su creación (HeldBattles) para cierres en los que Cobblemon ya la quitó; ganador sin perdedor deja de guardarse como victoria.
 - **Cierre 8** (H98-H100 + H17) → 2.4.10 (917d22a): batallas retenidas solo con la captura activa, se sueltan tras leerlas, barrido cada minuto y vaciado al parar; el estado Ended y MATCH_ENDED vuelven a recibir el mismo resultado; plan §7.1 con inventario explícito de escritores (H17).
