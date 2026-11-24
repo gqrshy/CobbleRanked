@@ -1,5 +1,20 @@
 # historial · CobbleRanked
 
+## 2026-11-24 ~03:00 UTC · 2.3.20-2.3.25 · cierres 17-22 de Codex arreglados (EN CURSO, relevo)
+- **Arreglado:** catálogo de cosméticos sin aparcar hilos IO; `buzon prueba/enviar` comprueban que el Buzón está activo
+  (`Buzon.activo` por reflexión); Top: un solo estado para cabecera y cuerpo, temporada pedida conservada si falla la
+  lectura, orden por número (prod = Season 1-5, comprobado en BD), flecha de vuelta; Mojang en 2 hilos propios; billete
+  = `globe_banner_pattern` (el papel se gastaba en recetas), título con el rango, «Si nunca has cobrado…», «SCC
+  vinculados»; avisos de compra al chat si hay paso de partida; reset/resetAll/requeue fuera del hilo, en orden, con
+  GET_LOCK de red y recuento real.
+- **Aceptado (fuera de alcance):** diario del Buzón en el hilo del servidor (API de CustomCoreSCC) → aceptados.md.
+- **Verificado:** build + JUnit OK en cada versión; Pruebas con 2.3.21 arranca sin excepciones del mod,
+  `normalized at startup: 0`, `buzon enviar "Season 4" seco` = 27 filas. Vista previa novedad Buzón en diseño-pruebas
+  (mensaje 1574582386283388969), sin OK de Felix todavía.
+- **Pendiente:** cierre 23 (2.3.25, `E:/tmp/ranked-buzon/codex-cierre23/`) → «Sin hallazgos»; jar final a Pruebas;
+  armar Kanto/KalosFabric; OK de Felix a la novedad; publicar la 2.3.4 cuando esté viva.
+Cierre: queda abierta — relevo (encargo E:/tmp/relevos/2026-11-24-ranked-buzon-cierre23.md)
+
 ## 2026-11-23 · 2.3.4 · /ranked y /ranked menu vuelven a abrir la elección si se cerró
 - **Pedido (Felix):** si el menú de elección se cierra a mitad de ranked (Esc, o otra ventana como los resultados del
   Escondite), `/ranked` y `/ranked menu` no lo vuelven a abrir.
