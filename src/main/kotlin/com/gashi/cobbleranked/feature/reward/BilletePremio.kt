@@ -28,7 +28,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
 /**
  * 2.3.0 · Ranked prizes in the network Buzón (Felix 23-11: many Season 4 winners never opened /ranked to claim).
  *
- * The ticket is a POINTER, never the prize: a paper whose custom_data holds the `pending_rewards` id, the row's issue
+ * The ticket is a POINTER, never the prize: a banner-pattern sheet (2.3.20; was paper) whose custom_data holds the `pending_rewards` id, the row's issue
  * (`created_at`) and a fingerprint of its commands. The row stays the truth. Right-click → [RewardManager.claimReward]
  * with owner, issue and fingerprint inside the atomic compare-and-set, so a copied, duplicated, traded or outdated
  * ticket can neither pay twice, pay someone else, nor pay a prize different from the one it shows. /ranked keeps
@@ -208,7 +208,10 @@ object BilletePremio {
     // ------------------------------------------------------------------ item
 
     fun crear(r: PendingReward): ItemStack {
-        val s = ItemStack(Items.PAPER)
+        // 2.3.20 · a banner pattern, not paper: no crafting recipe takes it (paper made rockets, maps and books eat
+        // the ticket), the loom never consumes it and it has no use action; its pattern line is hidden
+        val s = ItemStack(Items.GLOBE_BANNER_PATTERN)
+        s.set(DataComponentTypes.HIDE_ADDITIONAL_TOOLTIP, net.minecraft.util.Unit.INSTANCE)
         val t = NbtCompound()
         t.putString(MARCA, r.id)
         t.putLong(MARCA_EMISION, r.createdAt)

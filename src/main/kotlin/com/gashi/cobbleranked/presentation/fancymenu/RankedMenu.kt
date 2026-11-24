@@ -24,6 +24,7 @@ import com.gashi.cobbleranked.presentation.gui.screen.MatchReadyGui
 import com.gashi.cobbleranked.presentation.gui.screen.TeamSelectionGui
 import com.gashi.cobbleranked.presentation.util.SoundUtil
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.launch
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents
 import net.minecraft.registry.Registries
@@ -230,7 +231,8 @@ object RankedMenu {
             // a failed lookup is retried after a short pause (Mojang may be back), never on every open
             if ((fallosNombre[u] ?: 0L) > ahora - REINTENTO_NOMBRE_MS) return@mapNotNull null
             buscandoNombre.computeIfAbsent(u) {
-                ServiceLocator.modScope.launch(Dispatchers.IO) {
+                // 2.3.20 · Mojang lookups run on their own 2 threads server-wide, never on the pool MariaDB uses
+                ServiceLocator.modScope.launch(HILOS_MOJANG) {
                     try {
                         val n = runCatching { s.sessionService.fetchProfile(u, true)?.profile()?.name }.getOrNull()
                         if (!n.isNullOrBlank()) { nombresResueltos[u] = n; fallosNombre.remove(u) }
@@ -242,6 +244,9 @@ object RankedMenu {
         if (trabajos.isNotEmpty()) kotlinx.coroutines.withTimeoutOrNull(ESPERA_NOMBRES_MS) { trabajos.forEach { it.join() } }
     }
     private const val ESPERA_NOMBRES_MS = 1500L
+    private val HILOS_MOJANG = java.util.concurrent.Executors.newFixedThreadPool(2) { r ->
+        Thread(r, "cobbleranked-mojang").apply { isDaemon = true }
+    }.asCoroutineDispatcher()
 
     /** UUID → when its last Mojang lookup failed (retried after [REINTENTO_NOMBRE_MS]). */
     private val fallosNombre = ConcurrentHashMap<UUID, Long>()
@@ -701,17 +706,18 @@ object RankedMenu {
             val historia = temporadas.map { it.name }
             // off-season: the last ended one; if that read fails, the highest CLOSED season of the history (another
             // region may already have opened the next one, which stays out of this fallback)
+            val pedidaValida = pedidaTemp?.takeIf { it != 0 } // 0 = omitted; negative or not a number = «No encontrada»
+            // 2.3.20 · a requested season already in the history needs no default: the last-ended read is skipped
+            val enHistoria = pedidaValida?.let { p -> historia.firstOrNull { BilletePremio.numeroTemporada(it) == p } }
             var ultimaOk = true
-            val porDefecto = if (fuera) (try { ServiceLocator.seasonRepository.findLastEnded()?.name } catch (_: Exception) { ultimaOk = false; null }
+            val porDefecto = if (!fuera) temporadaActual() else if (enHistoria != null) null else (try { ServiceLocator.seasonRepository.findLastEnded()?.name } catch (_: Exception) { ultimaOk = false; null }
                 ?: temporadas.filter { !it.isActive && BilletePremio.numeroTemporada(it.name) != null }
                     .maxByOrNull { BilletePremio.numeroTemporada(it.name) ?: -1 }?.name)
-                else temporadaActual()
             val nombres = historia
                 .plus(listOfNotNull(porDefecto))
                 .mapNotNull { nm -> BilletePremio.numeroTemporada(nm)?.let { it to nm } }
                 .toMap()
             val nums = nombres.keys.sorted()
-            val pedidaValida = pedidaTemp?.takeIf { it != 0 } // 0 = omitted; negative or not a number = «No encontrada»
             val noExiste = historialOk && pedidaValida != null && nombres[pedidaValida] == null
             val sinHistorial = !historialOk && pedidaValida != null && nombres[pedidaValida] == null
             val season = pedidaValida?.let { nombres[it] } ?: porDefecto
@@ -738,13 +744,15 @@ object RankedMenu {
                 val fm = Fm(player)
                 fm.set("sc_rk_t_fmt", clave(f))
                 // season selector: ◀ older | Temporada N | newer ▶ (numbers carried by tabs and paginator)
-                val i = num?.let { nums.indexOf(it) } ?: -1
-                fm.set("sc_rk_t_tnum", (num ?: 0).toString())
-                fm.set("sc_rk_t_temp", Fm.texto(if (noExiste) "Temporada $pedidaValida" else temporada(season), 150, true))
+                // 2.3.20 · on a failed history read the requested number stays on screen (tabs and arrows keep it)
+                val numVisto = if (sinHistorial) pedidaValida else num
+                val i = if (sinHistorial) -1 else num?.let { nums.indexOf(it) } ?: -1
+                fm.set("sc_rk_t_tnum", (numVisto ?: 0).toString())
+                fm.set("sc_rk_t_temp", Fm.texto(if (noExiste || sinHistorial) "Temporada $pedidaValida" else temporada(season), 150, true))
                 fm.set("sc_rk_t_hay_tant", i > 0)
                 fm.set("sc_rk_t_hay_tsig", i >= 0 && i < nums.size - 1)
-                fm.set("sc_rk_t_tant", (if (i > 0) nums[i - 1] else num ?: 0).toString())
-                fm.set("sc_rk_t_tsig", (if (i >= 0 && i < nums.size - 1) nums[i + 1] else num ?: 0).toString())
+                fm.set("sc_rk_t_tant", (if (i > 0) nums[i - 1] else numVisto ?: 0).toString())
+                fm.set("sc_rk_t_tsig", (if (i >= 0 && i < nums.size - 1) nums[i + 1] else numVisto ?: 0).toString())
                 val lista = filas.orEmpty()
                 val yo = lista.indexOfFirst { it.uuid == player.uuid }
                 // the header says what the query of the chosen season established, nothing else
