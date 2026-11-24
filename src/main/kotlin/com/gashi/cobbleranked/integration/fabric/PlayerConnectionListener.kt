@@ -55,6 +55,9 @@ object PlayerConnectionListener {
 
         cleanupRedisMatchReady(uuid)
 
+        // 2.4.15 · Before the selection GUIs are cleared (the selector may then cancel the match first).
+        runCatching { ServiceLocator.battleCoordinator.noteDisconnect(uuid) }
+
         // Clean up GUI states (prevents memory leak and stale CompletableDeferreds)
         MatchReadyGui.cleanupResult(uuid)
         TeamSelectionGui.clearState(uuid)

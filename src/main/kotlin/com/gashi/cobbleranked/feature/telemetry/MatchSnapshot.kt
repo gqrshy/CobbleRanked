@@ -164,10 +164,16 @@ data class MatchSnapshot(
             return s.copy(turns = turns, a = fill(s.a), b = fill(s.b), battleLog = log, logCut = logCut, needsFacts = false)
         }
 
-        /** ["garchomp","entei"] with names reduced to [a-z0-9-], max 6 entries / 24 chars each. */
+        /**
+         * ["garchomp","ninetales-alola"] with names reduced to [a-z0-9-], max 6 entries. 2.4.15 · Ids are kept whole
+         * (dudunsparce-three-segment, urshifu-rapid-strike-gmax): up to TEAM_ID_MAX chars each, so 6 of them fit the
+         * TelemetryStore.TEAM_COL column; a longer id (none in Cobblemon) is left out, never cut.
+         */
         internal fun teamJson(team: List<String>): String =
-            team.take(6).joinToString(",", "[", "]") { n ->
-                "\"" + n.lowercase().filter { it in 'a'..'z' || it in '0'..'9' || it == '-' }.take(24) + "\""
-            }
+            team.take(6).map { n -> n.lowercase().filter { it in 'a'..'z' || it in '0'..'9' || it == '-' } }
+                .filter { it.length <= TEAM_ID_MAX }
+                .joinToString(",", "[", "]") { "\"" + it + "\"" }
+
+        const val TEAM_ID_MAX = 64
     }
 }

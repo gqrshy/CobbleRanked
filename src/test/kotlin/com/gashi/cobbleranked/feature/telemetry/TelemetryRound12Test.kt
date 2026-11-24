@@ -72,18 +72,22 @@ class TelemetryRound12Test {
     fun theDrainBudgetStartsAtCloseAdmission() {
         val f = file()
         val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
         var writer: Thread? = null
         MatchTelemetry.startWith(ds(f), "zzl", false, "pruebas", "2.4.14", 10)
         assertTrue(waitFor(3_000) { MatchTelemetry.isReady() })
         MatchTelemetry.testWriteHook = {
             writer = Thread.currentThread(); entered.countDown()
-            val end = System.currentTimeMillis() + 400
-            while (System.currentTimeMillis() < end) { try { Thread.sleep(20) } catch (_: InterruptedException) {} }
+            release.await(3, TimeUnit.SECONDS)
         }
         MatchTelemetry.submitNow(snap(), listOf("|turn|1"))
         assertTrue(entered.await(3, TimeUnit.SECONDS))
         MatchTelemetry.closeAdmission(100)
-        Thread.sleep(150)
+        Thread.sleep(300)
+        // 2.4.15 · Released past the deadline while this start is STILL current (no stop yet): only the deadline refuses it.
+        release.countDown()
+        assertTrue(waitFor(3_000) { MatchTelemetry.stats().second == 1L }, "the write past the deadline is refused before any stop()")
+        assertEquals(0, count(f, "wt_zzl_match"))
         val t0 = System.nanoTime()
         MatchTelemetry.stop(3_000L)
         val ms = (System.nanoTime() - t0) / 1_000_000

@@ -56,8 +56,10 @@ object MatchTelemetry {
     ) {
         val queue = ArrayBlockingQueue<Job>(queueSize)
         @Volatile var admitting = true
-        /** 2.4.14 · End of the drain budget, set once when admission closes (MAX while admitting). */
-        @Volatile var drainUntil = Long.MAX_VALUE
+        /** 2.4.15 · End of the drain budget on the monotonic clock (System.nanoTime), set once when admission closes. */
+        @Volatile var drainDeadlineNs = 0L
+        /** True once [drainDeadlineNs] is set (written after it). */
+        @Volatile var draining = false
         @Volatile var schemaReady = false
         val extras = ConcurrentHashMap<String, TelemetryStore.Extras>()
         /** Match ids this start admitted (match id -> admitted at): only they take a v1 verdict or ELO. */
@@ -411,12 +413,17 @@ object MatchTelemetry {
         r.written.incrementAndGet()
     }
 
-    /** 2.4.14 · [open] is re-checked after the pool wait and before every statement (GatedSql). */
+    /** 2.4.15 · [open] is checked before the pool is asked, after its wait and before every statement (GatedSql). */
     private fun <T> withConn(r: Runtime, open: () -> Boolean, block: (java.sql.Connection) -> T): T =
-        r.pool.connection.use { c -> block(GatedSql.connection(c, open)) }
+        GatedSql.borrow(r.pool, open).use { c -> block(c) }
 
     /** Match rows: while this start runs, and during the drain until its deadline. */
-    private fun mayWrite(r: Runtime): Boolean = rt === r && System.currentTimeMillis() < r.drainUntil
+    private fun mayWrite(r: Runtime): Boolean = rt === r && (!r.draining || System.nanoTime() - r.drainDeadlineNs < 0)
+
+    /** Milliseconds left of the drain budget (0 once it ran out); nanoTime, so a wall-clock change cannot stretch it. */
+    private fun drainLeftMs(r: Runtime): Long =
+        if (!r.draining) Long.MAX_VALUE
+        else java.util.concurrent.TimeUnit.NANOSECONDS.toMillis((r.drainDeadlineNs - System.nanoTime()).coerceAtLeast(0))
 
     private fun purgeAlive(r: Runtime) = rt === r && r.admitting
 
@@ -462,8 +469,7 @@ object MatchTelemetry {
         testPurgeHook?.invoke()
         val before = System.currentTimeMillis() - r.keepDays * 86_400_000L
         val alive = { purgeAlive(r) }
-        val seasons = ds.connection.use { raw ->
-            val c = GatedSql.connection(raw, alive)
+        val seasons = GatedSql.borrow(ds, alive).use { c ->
             TelemetryStore.markClosedSeasons(c, r.scope, r.mysql, alive = alive)
             TelemetryStore.seasonsClosedBefore(c, r.scope, before)
         }
@@ -471,7 +477,7 @@ object MatchTelemetry {
         for (season in seasons + listOf<String?>(null)) {
             while (purgeAlive(r)) {
                 testPurgeHook?.invoke()
-                val n = ds.connection.use { raw -> TelemetryStore.purgeBatch(GatedSql.connection(raw, alive), r.scope, season, before, PURGE_BATCH, alive) }
+                val n = GatedSql.borrow(ds, alive).use { c -> TelemetryStore.purgeBatch(c, r.scope, season, before, PURGE_BATCH, alive) }
                 deleted += n
                 if (n < PURGE_BATCH) break
                 Thread.sleep(PURGE_PAUSE_MS)
@@ -508,7 +514,7 @@ object MatchTelemetry {
     /** An admitted history request: [query] runs SQL on the history reader pool. */
     class HistorySession internal constructor(private val ds: DataSource, val scope: String, private val open: () -> Boolean) {
         /** 2.4.14 · Behind the gate: a request admitted before a stop sends no SQL once it stopped. */
-        fun <R> query(block: (java.sql.Connection, String) -> R): R = ds.connection.use { c -> block(GatedSql.connection(c, open), scope) }
+        fun <R> query(block: (java.sql.Connection, String) -> R): R = GatedSql.borrow(ds, open).use { c -> block(c, scope) }
     }
 
     /**
@@ -544,7 +550,10 @@ object MatchTelemetry {
     /** Closes admission and fixes the drain deadline the first time only (a later stop() never extends it). */
     private fun closeOnce(r: Runtime, drainMs: Long) {
         synchronized(r) {
-            if (r.drainUntil == Long.MAX_VALUE) r.drainUntil = System.currentTimeMillis() + drainMs.coerceAtLeast(0)
+            if (!r.draining) {
+                r.drainDeadlineNs = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(drainMs.coerceAtLeast(0))
+                r.draining = true
+            }
             r.admitting = false
         }
     }
@@ -556,7 +565,7 @@ object MatchTelemetry {
         val t = r.thread
         r.purgeThread?.interrupt()
         // 2.4.14 · Only what is left of the budget fixed by closeAdmission (or by this call).
-        val budget = minOf(drainMs, r.drainUntil - System.currentTimeMillis())
+        val budget = minOf(drainMs, drainLeftMs(r))
         // join(0) waits forever in Java: a zero budget means «do not drain», never «wait without limit».
         if (budget > 0) try { t?.join(budget) } catch (_: InterruptedException) {}
         rt = null

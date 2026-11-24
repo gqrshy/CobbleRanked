@@ -16,6 +16,9 @@ import java.util.zip.GZIPOutputStream
  */
 object TelemetryStore {
 
+    /** 2.4.15 · a_team / b_team width: 6 ids of up to MatchSnapshot.TEAM_ID_MAX chars plus quotes, commas and brackets. */
+    const val TEAM_COL = 512
+
     private val SCOPE_RX = Regex("[a-z0-9_]{1,16}")
     const val STATEMENT_TIMEOUT_S = 5
     const val LOG_MAX_BYTES = 256 * 1024
@@ -38,7 +41,7 @@ object TelemetryStore {
         conn.createStatement().use { st ->
             st.queryTimeout = 10
             fun participant(p: String) =
-                "${p}_alive INT NULL, ${p}_team_size INT NULL, ${p}_hp_pct INT NULL, ${p}_team VARCHAR(255) NULL, " +
+                "${p}_alive INT NULL, ${p}_team_size INT NULL, ${p}_hp_pct INT NULL, ${p}_team VARCHAR($TEAM_COL) NULL, " +
                     "${p}_rank INT NULL, ${p}_elo INT NULL, ${p}_elo_after INT NULL, ${p}_delta INT NULL"
             st.execute(
                 "CREATE TABLE IF NOT EXISTS ${matchT(scope)} (" +
@@ -122,6 +125,12 @@ object TelemetryStore {
                 val reg = column(matchT(scope), "region")
                 val size = reg?.let { rs -> rs.getInt("COLUMN_SIZE").also { rs.close() } } ?: 64
                 if (size < 64) st.execute("ALTER TABLE ${matchT(scope)} MODIFY region VARCHAR(64) NULL")
+                // 2.4.15 · Team ids are kept whole: the team columns grow to TEAM_COL.
+                for (p in listOf("a", "b")) {
+                    val team = column(matchT(scope), "${p}_team")
+                    val n = team?.let { rs -> rs.getInt("COLUMN_SIZE").also { rs.close() } } ?: TEAM_COL
+                    if (n < TEAM_COL) st.execute("ALTER TABLE ${matchT(scope)} MODIFY ${p}_team VARCHAR($TEAM_COL) NULL")
+                }
             }
         }
         moveOldMatchingTimes(conn, scope)

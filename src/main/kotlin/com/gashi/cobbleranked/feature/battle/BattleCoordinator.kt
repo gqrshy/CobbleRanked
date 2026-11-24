@@ -51,6 +51,21 @@ class BattleCoordinator(
     // Track matches being ended to prevent duplicate processing (race condition guard)
     private val endingMatches = ConcurrentHashMap.newKeySet<UUID>()
 
+    /** 2.4.15 · Matches a player left while choosing team or leads (telemetry: the close is DISCONNECT, not CANCEL). */
+    private val leftInSelection = ConcurrentHashMap.newKeySet<UUID>()
+
+    /**
+     * Called on disconnect BEFORE the selection GUIs are cleared: the selector may then fail and cancelMatch win the
+     * close before the server-thread DISCONNECT close runs. Telemetry only; the game result does not change.
+     */
+    fun noteDisconnect(playerUuid: UUID) {
+        runCatching {
+            stateManager.getAllMatches().firstOrNull { m -> m.players.any { it.uuid == playerUuid } }?.let { m ->
+                if (m.state is MatchState.TeamSelection || m.state is MatchState.LeadSelection) leftInSelection.add(m.id)
+            }
+        }
+    }
+
     // Battle created for each match, independent of the match state (which endMatch replaces with
     // Ended): the source endMatch uses to tear the battle down.
     private val matchBattles = ConcurrentHashMap<UUID, UUID>()
@@ -340,6 +355,8 @@ class BattleCoordinator(
         telemetryReason: com.gashi.cobbleranked.feature.telemetry.TelemetryEndReason? = null,
         battleFacts: (() -> com.gashi.cobbleranked.feature.telemetry.MatchCapture.BattleFacts?)? = null
     ): Boolean {
+        // 2.4.15 · Taken whatever wins the close, so the set never keeps an ended match.
+        leftInSelection.remove(matchId)
         // Idempotency guard: prevent duplicate endMatch processing (race condition)
         if (!endingMatches.add(matchId)) {
             CobbleRankedMod.logger.debug("endMatch already in progress for match $matchId, skipping duplicate call")
@@ -631,6 +648,8 @@ class BattleCoordinator(
             CobbleRankedMod.logger.debug("cancelMatch: match ${match.id} is no longer registered, skipping")
             return
         }
+        // 2.4.15 · Taken whatever wins the close below, so the set never keeps an ended match.
+        val leftWhileChoosing = leftInSelection.remove(match.id)
         // Guard: if match is already being ended via endMatch (e.g., disconnect forfeit), skip
         if (!endingMatches.add(match.id)) {
             CobbleRankedMod.logger.debug("cancelMatch: match ${match.id} is already ending, skipping")
@@ -648,7 +667,8 @@ class BattleCoordinator(
                 BattleTimerService.cleanupBattle(createdBattle)
             }
             val snap = com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.admit(
-                com.gashi.cobbleranked.feature.telemetry.MatchCapture.captureCancel(match, createdBattle, battleStartTimes[match.id])
+                com.gashi.cobbleranked.feature.telemetry.MatchCapture.captureCancel(match, createdBattle, battleStartTimes[match.id],
+                    reason = if (leftWhileChoosing) "DISCONNECT" else "CANCEL")
             )
             com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.prefetch(snap)
             com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.submit(snap)

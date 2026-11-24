@@ -200,13 +200,13 @@ object MatchCapture {
      * created (e.g. the pending-match timeout fired during the start music): had_battle = 1 and its facts are
      * read like any other close (now on the server thread, else deferred: the caller prefetches).
      */
-    fun captureCancel(match: Match, battleId: UUID? = null, battleStartedAt: Long? = null): MatchSnapshot? = runCatching {
+    fun captureCancel(match: Match, battleId: UUID? = null, battleStartedAt: Long? = null, reason: String = "CANCEL"): MatchSnapshot? = runCatching {
         val gen = MatchTelemetry.capturingGen() ?: return null
         val onThread = MatchTelemetry.onServerThread()
         val facts = if (battleId == null || !onThread) null
             else battleOf(battleId)?.let { factsOf(it) }
         if (onThread) held.remove(battleId)
-        build(match, null, null, "CANCEL", battleId, facts, needsFacts = battleId != null && facts == null && !onThread,
+        build(match, null, null, reason, battleId, facts, needsFacts = battleId != null && facts == null && !onThread,
             battleStartedAt = battleStartedAt)?.copy(gen = gen)
     }.getOrNull()
 
