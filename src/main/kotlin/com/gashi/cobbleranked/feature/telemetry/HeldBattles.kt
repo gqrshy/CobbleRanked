@@ -11,8 +11,10 @@ import java.util.concurrent.ConcurrentHashMap
  * found nothing: had_battle = 1 with no turns, HP, teams or protocol. The held object is still readable
  * (the victory/flee events read the same kind of already-removed battle).
  *
- * Bounded and expiring: at most [maxHeld] entries; [retire] (every close) keeps an entry only [retireMs] more
- * (enough for the close's deferred server-thread read), and an entry never retired is dropped after [maxAgeMs].
+ * Bounded and expiring: at most [maxHeld] entries; [remove] once the close read it; [retire] (every close) keeps an
+ * entry only [retireMs] more (enough for the close's deferred server-thread read), and an entry never retired is
+ * dropped after [maxAgeMs]. 2.4.10 · Expired entries are dropped by [sweep] (telemetry worker, once a minute), not only
+ * when another battle is held or retired; [clear] when telemetry stops.
  * Only read on the server thread (MatchCapture); [T] is generic so the bookkeeping is testable without Cobblemon.
  */
 internal class HeldBattles<T : Any>(
@@ -42,11 +44,16 @@ internal class HeldBattles<T : Any>(
     /** The held battle, unless it expired. */
     fun get(id: UUID): T? = held[id]?.takeIf { it.until > clock() }?.battle
 
+    /** The close read this battle: drop the reference now. */
+    fun remove(id: UUID?) {
+        if (id != null) held.remove(id)
+    }
+
     fun size(): Int = held.size
 
     fun clear() = held.clear()
 
-    private fun sweep() {
+    fun sweep() {
         val now = clock()
         held.entries.removeIf { it.value.until <= now }
     }

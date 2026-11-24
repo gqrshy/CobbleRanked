@@ -426,12 +426,15 @@ class BattleCoordinator(
                     CobbleRankedMod.logger.error("[BattleCoordinator] endHandler.handle() timed out for match ${match.id}")
                 }
 
-                stateManager.updateState(matchId, MatchState.Ended(result))
+                // 2.4.10 · ONE public result for the match state and MATCH_ENDED, as in 2.3.35 (both handed the same
+                // object). A public endMatch keeps the integration's own result untouched; the victory/flee closes
+                // (battleFacts != null) carry telemetry's unmodifiable protocol copy, so they publish a mutable copy
+                // of their own, made here off the server thread; telemetry keeps its copy apart.
+                val publicResult = if (battleFacts != null) result.copy(battleLog = ArrayList(result.battleLog)) else result
+                stateManager.updateState(matchId, MatchState.Ended(publicResult))
 
                 // Fire MATCH_ENDED event for external integrations
-                // 2.4.7 · Subscribers get a mutable list of their own, as in 2.3.35 (they may filter it); the copy is
-                // made here, off the server thread, and never touches what telemetry stores.
-                CobbleRankedEvents.MATCH_ENDED.invoker().onMatchEnded(match, result.copy(battleLog = ArrayList(result.battleLog)))
+                CobbleRankedEvents.MATCH_ENDED.invoker().onMatchEnded(match, publicResult)
 
                 // Sync available arena count to Redis after match ends
                 val crossServerManager = ServiceLocator.crossServerManager

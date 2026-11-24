@@ -395,9 +395,13 @@ escribir tras el CAS → no escribe); tests del bot para roles y doble clic; **e
 
 ### 7.1 Modo por temporada
 - Al **empezar** cada temporada la autoridad escribe `season_mode` (si no existe) con `adjust` y `hold` de la config
-  de ese momento, **solo si todos los escritores vivos de la BD** (filas de `writers` con latido de menos de 10 min:
-  Kanto, Kalos, **Pruebas** y cualquier otro) llevan una versión con la barrera del §6.1; si no, la temporada queda
-  con `adjust = 0` y se avisa en el log. Para Season 5, que ya empezó, la fila se crea con el comando
+  de ese momento, **solo si el inventario completo de escritores está confirmado**. El inventario es explícito: la
+  lista `telemetry.writers-esperados` de la config (se añade en 2.5.0; hoy `kanto`, `kalos`, `pruebasmods`) **más cualquier otra fila
+  presente en `writers`**, viva o no. Cada uno debe tener latido de menos de 10 min **y** una versión con la barrera
+  del §6.1. Un escritor esperado sin fila, con latido viejo o con versión sin barrera = **inventario no confirmado**:
+  la temporada queda con `adjust = 0` y se avisa en el log (nombrando cuáles faltan). Un latido viejo nunca se ignora
+  (puede ser un escritor activo cuyo latido falla) y un latido reciente solo vale para la versión que lo escribió:
+  el binario que arranca escribe su versión en el primer latido, antes de admitir escrituras de partidas. Para Season 5, que ya empezó, la fila se crea con el comando
   `/rankedadmin podio activar`, que hace la misma comprobación.
 - **Desde la activación no se vuelve atrás:** ningún servidor que escriba en la BD (Pruebas incluido) vuelve por
   debajo de 2.4.x mientras exista una temporada con `adjust = 1` activa o en `CERRADA…APROBADA`. Queda escrito en

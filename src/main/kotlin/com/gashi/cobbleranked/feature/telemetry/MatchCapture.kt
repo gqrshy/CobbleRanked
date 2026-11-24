@@ -37,9 +37,25 @@ object MatchCapture {
     /** 2.4.9 · Battles of tracked matches, kept from their creation (see [HeldBattles]). */
     internal val held = HeldBattles<PokemonBattle>()
 
-    /** 2.4.9 · Server thread, the tick the battle is created: keep a reference to it. Never throws. */
+    /**
+     * 2.4.9 · Server thread, the tick the battle is created: keep a reference to it. Never throws.
+     * 2.4.10 · Only while telemetry is capturing (nothing reads it otherwise).
+     */
     fun hold(battleId: UUID) {
-        runCatching { BattleRegistry.getBattle(battleId)?.let { held.hold(battleId, it) } }
+        runCatching {
+            if (MatchTelemetry.capturingGen() == null) return
+            BattleRegistry.getBattle(battleId)?.let { held.hold(battleId, it) }
+        }
+    }
+
+    /** 2.4.10 · Drop expired references (telemetry worker, once a minute). Never throws. */
+    fun sweepHeld() {
+        runCatching { held.sweep() }
+    }
+
+    /** 2.4.10 · Telemetry stopped: drop every reference. Never throws. */
+    fun clearHeld() {
+        runCatching { held.clear() }
     }
 
     /** 2.4.9 · The match closed (any path): the held battle expires shortly. Never throws. */
@@ -135,6 +151,8 @@ object MatchCapture {
         val facts = if (!onThread) null else (facts?.let { f -> runCatching(f).getOrNull() } ?: battleId?.let { id ->
             battleOf(id)?.let { factsOf(it) }
         })
+        // 2.4.10 · Read on the server thread (or nothing left to read): the held reference is no longer needed.
+        if (onThread) held.remove(battleId)
         build(match, result.winnerUuids.firstOrNull(), result.loserUuids.firstOrNull(), result.reason.name, battleId, facts,
             needsFacts = battleId != null && facts == null && !onThread, draw = draw, battleStartedAt = battleStartedAt)?.copy(gen = gen)
     }.getOrNull()
@@ -149,6 +167,7 @@ object MatchCapture {
         val onThread = MatchTelemetry.onServerThread()
         val facts = if (battleId == null || !onThread) null
             else battleOf(battleId)?.let { factsOf(it) }
+        if (onThread) held.remove(battleId)
         build(match, null, null, "CANCEL", battleId, facts, needsFacts = battleId != null && facts == null && !onThread,
             battleStartedAt = battleStartedAt)?.copy(gen = gen)
     }.getOrNull()
@@ -157,7 +176,9 @@ object MatchCapture {
     fun completeOnServerThread(s: MatchSnapshot): MatchSnapshot = runCatching {
         if (!s.needsFacts) return s
         val test = testBattleReader
-        val f = if (test != null) test(s) else s.battleId?.let { id -> runCatching { UUID.fromString(id) }.getOrNull()?.let { battleOf(it) } }?.let { factsOf(it) }
+        val id = s.battleId?.let { runCatching { UUID.fromString(it) }.getOrNull() }
+        val f = if (test != null) test(s) else id?.let { battleOf(it) }?.let { factsOf(it) }
+        runCatching { held.remove(id) }
         withFactsOrBlank(s, f)
     }.getOrDefault(s.copy(needsFacts = false))
 

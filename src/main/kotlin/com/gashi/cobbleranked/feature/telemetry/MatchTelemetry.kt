@@ -455,6 +455,7 @@ object MatchTelemetry {
         r.extrasAt.entries.removeIf { e -> (now - e.value > 30 * 60_000L).also { old -> if (old) r.extras.remove(e.key) } }
         r.pending.entries.removeIf { e -> now - e.value.at > 10 * 60_000L }
         r.admitted.entries.removeIf { e -> now - e.value > 30 * 60_000L }
+        MatchCapture.sweepHeld()
     }
 
     private fun warn(msg: String) {
@@ -509,6 +510,7 @@ object MatchTelemetry {
         val left = r.queue.size
         r.queue.clear()
         r.extras.clear(); r.extrasAt.clear(); r.pending.clear(); r.admitted.clear()
+        MatchCapture.clearHeld()
         // Closing Hikari can wait on a stuck JDBC call: never on the calling (server) thread.
         val pools = listOfNotNull(r.pool, r.reader, r.purgePool).distinct().filterIsInstance<AutoCloseable>()
         if (pools.isNotEmpty()) {
@@ -526,6 +528,7 @@ object MatchTelemetry {
         testWriteDelayMs = 0; testWriteFails = false; testExecutor = null; testBeatEveryMs = 0; testPurgeHook = null
         reportedDrops = 0; lastDropLog = 0; lastPrune = 0
         MatchCapture.testBattleReader = null
+        MatchCapture.clearHeld()
         lastWarn = 0
     }
 }
