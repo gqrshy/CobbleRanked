@@ -17,6 +17,22 @@
   2.3.5 esté viva en Kanto y Kalos. **Felix dio el OK al texto (23-11 ~17:20 hora RD)**: se publica tal cual en
   cuanto 2.3.5 arranque sin errores en las dos regiones, sin volver a preguntar.
 
+## 2026-11-24 00:30 UTC · 2.3.11-2.3.19 · cierres 8-16 de Codex + fallo de dinero vivo de `scdk unavez` (EN CURSO, relevo)
+- **Cierres 8-16 arreglados** (commits b8…de78a27): un envío en vuelo por fila con relectura antes de guardar, filtro de
+  temporada en repeticiones, huella con longitudes, textos del billete con el descriptor de /ranked (PremioRk,
+  secciones «primera vez / repetido»), plazos de red JDBC (socketTimeout 60 s, connectTimeout 10 s, findById 10 s),
+  reset/requeue/hitos rechazados fuera de Kanto/Kalos, Top entre temporadas, carga única del catálogo de cosméticos.
+- **Fallo de dinero en producción (2.2.40, desde Season 4):** las filas de rango con un solo `scdk unavez` se leían
+  partidas por «;» y pagaban también la lista de repetido. 34 cobros: 12×5.000 ₽ de más, Fabideus2004 y DmocXd (S5,
+  repetidos) 50.000 ₽ + 3 llaves Evento de más y sin su fragmento. **Felix: dejarlo así.** Arreglo: formato versionado
+  (SOH delante) + normalización al arrancar; la única fila pendiente se normalizó a mano en prod (OK de Felix).
+- **Aceptados por Felix (23-11):** desconexión/cambio de región o minijuego durante el cobro, fallo del diario del
+  Buzón + caída antes del INSERT. Lista completa: `E:/tmp/ranked-buzon/aceptados.md`.
+- **Verificado:** JUnit OK (95 tests) en cada versión; Pruebas con 2.3.18 arranca sin excepciones del mod, conecta con
+  los plazos nuevos, `normalized at startup: 0`, `buzon enviar "Season 4" seco` muestra las secciones bien.
+- **Pendiente:** cierre 17 (2.3.19) en `E:/tmp/ranked-buzon/codex-cierre17/` → «Sin hallazgos»; jar final a Pruebas;
+  armar Kanto/KalosFabric (vivo 2.2.40, md5 `85e63a8d…`); vista previa de la novedad del Buzón; publicar la 2.3.4.
+
 ## 2026-11-23 · 2.3.0-2.3.10 · premios de ranked al Buzón + ranking de temporadas anteriores (EN CURSO, relevo)
 - **Pedido (Felix):** premios de ranked «no entregados»; usar el Buzón de la PokéNav; ver seasons anteriores. **Causa:**
   no se pierden, esperan en `pending_rewards` a que pulsen «Reclamar» (Season 4: 44 cobrados, 26+1 sin cobrar; S3 54, S2 7).
