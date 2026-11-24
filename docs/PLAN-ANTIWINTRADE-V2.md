@@ -1,7 +1,8 @@
 # Plan · Anti win-trade v2 + canal de staff `#ranked-control`
 
-Estado: **v2 del plan, corregida tras la revisión 1 de Codex (25 hallazgos, todos resueltos aquí)** (2026-11-24).
-Nada construido. Pendiente: revisión 2 de Codex y OK de Felix.
+Estado: **v3 del plan, corregida tras las revisiones 1 (25 hallazgos) y 2 (18) de Codex, todos resueltos aquí**
+(2026-11-24). Nada construido. Pendiente: OK de Felix. El código de las fases 4 y 5 tendrá sus propias rondas de
+Codex hasta «Sin hallazgos» (cierre `xhigh`).
 Origen: ticket #0072 (el 2.º de Season 4 SINGLES acusa de wintrade al 1.º). El diagnóstico no encontró pruebas
 porque `battle_records` no guarda turnos, duración, ELO antes/después ni quién se rindió. Felix pidió «Plan completo».
 
@@ -35,7 +36,15 @@ decide es el staff, y cada decisión queda registrada con nombre.
   primer premio que encuentre por jugador/formato/temporada (`:248`). `startSeason` arrastra las estadísticas de la
   temporada anterior leyendo `format_stats` (`carryOverStats`, `:589`).
 - `battle_records` (una fila por jugador y partida: temporada, formato, `timestamp`, `is_winner`, `player_uuid`,
-  `opponent_uuid`) cubre **toda** Season 5 desde su inicio: sirve para los recuentos de temporada de las señales.
+  `opponent_uuid`) se escribe solo en la rama puntuada y fuera de formatos aleatorios, sin empates, sin ámbito
+  (Pruebas se mezcla con la red porque comparte nombre de temporada), sin `match_id` y con la hora posterior al fin
+  de la partida. **No sirve como fuente de las señales**; solo como base de «rivales distintos» de los mínimos de
+  premio, que es lo que ya usa hoy la elegibilidad.
+- Otros escritores de `format_stats`: el decaimiento por inactividad (`runEloDecay`, `SeasonManager.kt:1032`) lee la
+  temporada en memoria y escribe sin comprobar la BD. Pruebas también escribe en `format_stats` compartida.
+- `addSeasonReward` resuelve `pickOne` (sorteo) al encolar y guarda el resultado; tras el `INSERT` en
+  `pending_rewards` el billete del Buzón se tramita en segundo plano (`BilletePremio.trasEncolar`) y al arrancar se
+  concilian los que faltan (`conciliarAlArrancar`).
 - Volumen real: 70-150 partidas ranked al día (pico 154 el 22-11). `wt_red_log`: 211 filas en 2,5 días, 2 anuladas.
 - Season 5: 2026-11-22 → **2027-01-20**.
 - Bot «Alertas SC» (`E:/PROYECTOS-MC/SCAvisosPrivados`, Node 20, discord.js 14, Docker en Hetzner): pool MariaDB
@@ -99,8 +108,14 @@ y cierres sin batalla). `seq BIGINT AUTO_INCREMENT UNIQUE` (solo orden aproximad
 `turns INT NULL` · `end_reason VARCHAR(16)` · `had_battle TINYINT` · `uuid_a`, `uuid_b` (ordenados, como el v1) ·
 `winner_uuid NULL` (NULL en empate o sin ganador) · por participante `a_`/`b_`: `alive`, `team_size`, `hp_pct`
 (0-100), `team` (JSON corto), `rank` y `elo` al acabar (de la caché de clasificación; NULL si no hay) ·
-`top10_elo` del formato al acabar (NULL si no hay) · `voided_v1`, `void_reason_v1` · `log_stats TEXT NULL` ·
-`created_at`. **Desconocido = NULL**, nunca 0. Índices: `(uuid_a, uuid_b, ended_at)`, `(ended_at)`.
+`top10_elo` del formato al acabar (NULL si no hay) · `voided_v1`, `void_reason_v1` · `a_elo_after`,
+`b_elo_after`, `a_delta`, `b_delta` (los valores que `EndHandler` calculó, entregados **después** de confirmar sus
+escrituras; NULL si no llegaron) · `log_stats TEXT NULL` · `created_at`. **Desconocido = NULL**, nunca 0.
+Índices: `(uuid_a, uuid_b, ended_at)`, `(ended_at)`, `(season_started, format, ended_at)`.
+
+**`writers`** (fase 1) — `server_id PK`, `scope`, `version`, `heartbeat_at`. Cada servidor con el mod (Kanto, Kalos,
+Pruebas, cualquier otro que escriba en `format_stats`) la renueva cada minuto. Sirve para saber qué versiones
+escriben en la BD antes de activar el ajuste (§7.1).
 
 **`match_log`** — `match_id PK`, `created_at`, `source` (`COBBLEMON` o `SHOWDOWN_NODE`), `log MEDIUMBLOB` (gzip,
 tope 256 KB; si pasa se corta por el principio), `truncated`, `sha256` del texto completo. Se conserva la temporada
@@ -112,7 +127,8 @@ Repuntuar con reglas nuevas añade filas; no pisa las viejas.
 **`review`** (insertan el bot y `/rankedadmin`; aplica el mod) — `id BIGINT AUTO_INCREMENT PK`,
 `interaction_id VARCHAR(64) UNIQUE` (id de la interacción de Discord o `mc:<uuid sin guiones>:<ms>`),
 `scope_season VARCHAR(64)`, `target` (match_id o uuid), `action VARCHAR(16)` (`ANULAR`, `RESTAURAR`, `EXCLUIR`,
-`QUITAR_EXCL`, `APROBAR`; `REVISAR` y `LIMPIO` también se registran aquí aunque no cambian nada),
+`QUITAR_EXCL`, `APROBAR`, `PUBLICADO` (el bot confirma que publicó una revisión del informe); `REVISAR` y `LIMPIO`
+también se registran aquí aunque no cambian nada),
 `expected_version INT`, `staff_id VARCHAR(48)`, `staff_name`, `reason VARCHAR(255)`, `created_at`, `applied_at`
 (NULL = pendiente), `result VARCHAR(32)` (`OK`, `FUERA_DE_PLAZO`, `VERSION_VIEJA`, `SIN_DATOS`, `SIN_CAMBIO`,
 `NO_PERMITIDO`, `ERROR`), `applied_by`. Solo se añaden filas; el mod solo rellena `applied_at/result/applied_by`.
@@ -124,23 +140,28 @@ Repuntuar con reglas nuevas añade filas; no pisa las viejas.
 `applied TINYINT DEFAULT 0`, `created_at`.
 
 **`season_mode`** — `season_name PK`, `adjust TINYINT`, `hold TINYINT` (espera visto bueno), `auto_approve_hours`,
-`fixed_at`, `fixed_by_version`.
+`fixed_at`, `fixed_by_version`, `carried_over TINYINT` (el arrastre desde la temporada anterior está completo).
 
 **`podium`** — `season_name PK`, `state` (`CERRADA` → `AJUSTADA` → `PENDIENTE` → `APROBADA` → `PAGADA`),
-`revision INT`, `closed_at`, `adjusted_at`, `materialized_at`, `approved_at`, `approved_by`, `auto_approved`,
-`approved_revision`, `expected_rewards INT`, `paid_at`.
+`revision INT`, `rules_json` (reglas de elegibilidad y premios congeladas en la primera materialización),
+`closed_at`, `adjusted_at`, `materialized_at`, `published_revision`, `published_at` (publicación del informe
+confirmada por el bot), `approved_at`, `approved_by`, `auto_approved`, `approved_revision`, `expected_rewards INT`,
+`archived_revision`, `paid_at`.
 
 **`podium_excl`** — PK `(season_name, uuid)`, `reason`, `staff_id`, `staff_name`, `created_at`, `removed_at`.
 
-**`final`** — PK `(season_name, revision, format, uuid)`, `rank` (NULL si no elegible), `elo_final`,
+**`final`** — PK `(season_name, revision, format, uuid)`, `sport_rank` (puesto en la clasificación deportiva,
+como el archivo de hoy, elegibles o no), `prize_rank` (puesto entre los elegibles; NULL si no lo es), `elo_final`,
 `matches`, `wins`, `opponents`, `eligible`, `excluded_by` (`V1`, `STAFF`, `MINIMOS` o NULL), `reward_id`,
-`reward_tier`, `reward_json` (contenido congelado del premio). La revisión aprobada es la que se paga.
+`reward_tier`, `reward_json` (contenido congelado del premio, con el sorteo `pickOne` ya resuelto),
+`ticket_ok TINYINT` (billete del Buzón confirmado), `notice_ok TINYINT` (aviso de exclusión entregado a la cola).
+Alcance: el del archivo configurado (`topPlayersCount` o todos), y como mínimo hasta el último puesto premiado.
+La revisión aprobada es la que se paga.
 
 **Permisos de BD** (enumerados, sin comodines, en `SCAvisosPrivados/docs/ranked-grants.sql`; se aplican con
 `sudo -u mysql mariadb` **después de cada migración que cree tablas**, para los dos scopes `red` y `pruebas`, y se
 prueban conectando con el usuario real del bot): `scpd_bot` → `SELECT` en `wt_<s>_match`, `_match_log`, `_log`,
-`_rated`, `_staff_void`, `_podium`, `_podium_excl`, `_final`, `_season_mode`, `battle_records`, `format_stats`,
-`seasons`; `SELECT, INSERT` en `wt_<s>_score` y `wt_<s>_review`; `SELECT (uuid, red, ts)` en `sclogin.conexion`.
+`_rated`, `_staff_void`, `_podium`, `_podium_excl`, `_final`, `_season_mode`, `format_stats`, `seasons`; `SELECT, INSERT` en `wt_<s>_score` y `wt_<s>_review`; `SELECT (uuid, red, ts)` en `sclogin.conexion`.
 Ningún UPDATE ni DELETE. Su estado propio (`rc_envio`, `rc_tarjeta`) va en `sctickets`.
 
 ## 3. Fase 1 — El mod apunta cada partida (CobbleRanked 2.4.0)
@@ -153,11 +174,14 @@ Sin cambio de comportamiento para el jugador, sin tocar el ELO ni el v1.
   los actores**, no de `faintedCounts`, y la referencia al `battleLog`). **Cada campo se lee dentro de su propio
   `runCatching`**: cualquier fallo deja ese campo en NULL y nunca sube una excepción al cierre. Si no hay batalla
   (`Starting`), `had_battle = 0` y los campos de combate en NULL.
-- El ELO, rango y `top10_elo` se añaden al snapshot desde valores ya calculados (sin consultas nuevas en el camino
-  del cierre).
+- Rango y `top10_elo` salen de la caché de clasificación (sin consultas nuevas en el camino del cierre). El ELO
+  después y el delta de cada jugador los entrega `EndHandler` **tras confirmar sus dos escrituras** (una observación
+  best effort: si no llegan antes de que la cola procese la fila, quedan en NULL y la tarjeta enseña «ELO: sin
+  dato»). Desde la fase 4, la fuente fiable es `rated`.
 - **Cola propia acotada** (500 elementos; llena = se descarta la más vieja y se cuenta en el log) con **un hilo
-  propio** y como mucho 1 conexión a la vez del pool: el análisis del protocolo, el gzip y el `INSERT IGNORE` van
-  ahí, nunca en el ejecutor ni el presupuesto de 30 s del cierre de partida. Tope 5 s por escritura.
+  propio** y **su propia conexión** (pool aparte de tamaño 1, `connectionTimeout` 1 s), nunca una del pool del juego:
+  si no hay conexión, la fila se descarta. El análisis del protocolo, el gzip y el `INSERT IGNORE` van ahí, nunca en
+  el ejecutor ni el presupuesto de 30 s del cierre de partida. Tope 5 s por escritura.
 - Al apagar: 3 s para vaciar; lo que no entre se pierde (telemetría, aceptado).
 
 ### 3.2 `log_stats` y protocolo
@@ -168,11 +192,13 @@ Sin cambio de comportamiento para el jugador, sin tocar el ELO ni el v1.
   (mismo servidor, fichero local) en el hilo de la cola y lo escribe en `match_log` con `source = SHOWDOWN_NODE`.
   El bot nunca lee ficheros de las regiones. Si no se puede correlacionar por `battle_id`, no hay plan B y
   `juego_pasivo` queda fuera (se decide con Felix antes de seguir).
-- `ShowdownLogStats.kt` (puro, con tests) cuenta **por acción del actor**: cada `|move|` es una acción; los
-  `-immune/-fail/-notarget/-miss` que le siguen se asocian a esa acción (un movimiento de área con dos inmunes es
-  una acción sin efecto, no dos). `cant` = acción perdida. Cambios voluntarios aparte de los forzados
-  (`|drag|`, tras debilitarse). Daño residual (veneno, clima) no cuenta como daño hecho. Protocolo cortado =
-  `log_stats.parcial = true`.
+- `ShowdownLogStats.kt` (puro, con tests) cuenta **por acción del actor**: cada `|move|` es una acción; sus
+  resultados se miran **en todos sus objetivos**: la acción es «sin efecto» solo si ningún objetivo recibió daño,
+  estado, cambio de características ni otro efecto (un movimiento de área que daña a uno y al otro le es inmune es
+  una acción con efecto). `cant` = acción perdida. Cambios voluntarios aparte de los forzados (`|drag|`, tras
+  debilitarse). `dmgDealtPct` = suma del % de vida que las acciones directas del jugador quitaron a cada Pokémon
+  rival, dividida entre el tamaño del equipo rival (0-100); el daño residual (veneno, clima) no cuenta. Protocolo
+  cortado = `log_stats.parcial = true`, y esa partida queda fuera de `juego_pasivo`.
 
 ### 3.3 Config (`battle.yaml`, bloque `antiWinTrade`)
 ```yaml
@@ -186,11 +212,14 @@ podium: { hold: false, autoApproveHours: 72 }      # fase 5; el número lo decid
 turnos, duración, motivo, vida restante y puntuación del bot. Solo lectura, fuera del hilo del servidor.
 
 ### 3.5 Pruebas que cierran la fase
-- JUnit: `ShowdownLogStats` con los fixtures (área, residual, cambio forzado, protocolo parcial); `MatchSnapshot`
+- JUnit: `ShowdownLogStats` con los fixtures (área con acierto e inmunidad a la vez, residual, cambio forzado,
+  protocolo parcial); `MatchSnapshot`
   para cada `EndReason`, empate, cierre sin batalla, huida con equipos de tamaño distinto; SQL de `match` en SQLite
   (insert idempotente).
 - **Fallos inyectados** (flag solo de test): excepción en cada lectura del snapshot, BD caída y BD lenta (10 s) en la
-  escritura → el ELO, los premios por victoria y el traslado siguen exactamente el camino normal.
+  escritura, **con el pool del juego ocupado a la vez** → el ELO, los premios por victoria y el traslado siguen
+  exactamente el camino normal, y se mide que el tiempo del pago no cambia.
+- `writers` muestra Kanto, Kalos y Pruebas con su versión.
 - En Pruebas (scope `pruebas`): partida real → fila con turnos > 0, duración coherente, ELO que cuadra con la
   línea `[Elo]` del log, `match_log` que se descomprime y cuyo `sha256` cuadra.
 - 91 tests actuales verdes; arranque sin excepciones del mod.
@@ -202,20 +231,27 @@ Módulo `src/ranked/` en SCAvisosPrivados, rama `feat/ranked-control` salida del
 nada**: solo puntúa y guarda en `score`.
 
 ### 4.1 Lectura
-Cada 15 s: `SELECT … FROM wt_<s>_match m LEFT JOIN wt_<s>_score s ON s.match_id = m.match_id AND
-s.rules_version = ? WHERE s.match_id IS NULL AND m.ended_at > now - 7 días ORDER BY m.ended_at LIMIT 200`.
-Sin cursor: una fila confirmada tarde por otra región o un hueco de AUTO_INCREMENT no se salta nunca; puntuar dos
-veces es imposible por la PK `(match_id, rules_version)` (`INSERT IGNORE`).
+- **En vivo**, cada 15 s: `SELECT … FROM wt_<s>_match m LEFT JOIN wt_<s>_score s ON s.match_id = m.match_id AND
+  s.rules_version = ? WHERE s.match_id IS NULL AND m.ended_at BETWEEN <desde> AND now - 10 min ORDER BY m.ended_at
+  LIMIT 200`, con `<desde>` = el mayor de (now − 7 días, `rc_estado.ultimo_visto` − 1 h). Sin cursor: una fila
+  confirmada tarde por otra región o un hueco de AUTO_INCREMENT no se salta nunca; puntuar dos veces es imposible
+  por la PK `(match_id, rules_version)` (`INSERT IGNORE`). Tras una caída de más de 7 días, `ultimo_visto` lleva el
+  lector a donde se quedó.
+- **Cálculos históricos** (calibración, reglas nuevas, repuntuar): siempre con un intervalo explícito (p. ej. inicio
+  de temporada → ahora), nunca con la ventana móvil.
 
 ### 4.2 Contexto y denominadores (fijos, para que repuntuar dé lo mismo)
-- Todo se calcula con datos **hasta el `ended_at` de la partida** (ventanas cortadas ahí), nunca con el estado
-  actual: el rango, el ELO y el `top10_elo` vienen de la fila `match`; las últimas 48 h se miden contra
-  `season_end_scheduled` de la fila.
-- Recuentos de temporada (pareja, concentración, victorias de uno, cuenta alimentadora) desde `battle_records`
-  (cobertura completa de Season 5), solo tipo ranked, cortados en `ended_at`. Empate = partida, no victoria.
-  Las partidas anuladas por el v1 sí cuentan (son justo la señal).
-- Señales que necesitan `match` (rendición, pasividad, duración, vida) solo existen desde 2.4.0: cada puntuación
-  guarda `cobertura: completa | parcial`.
+- **Corte de disponibilidad:** una partida se puntúa cuando han pasado 10 min desde su `ended_at` (la cola del mod
+  tarda ≤ 5 s), y sus recuentos usan solo filas `match` del **mismo scope** con `ended_at ≤` el de la partida
+  (incluida ella) y `created_at ≤ ended_at + 10 min`. Repuntuar más tarde da lo mismo aunque luego lleguen filas
+  rezagadas.
+- El rango, el ELO y el `top10_elo` vienen de la fila `match`; las últimas 48 h se miden contra
+  `season_end_scheduled` de la fila; nunca el estado actual.
+- Recuentos de temporada (pareja, concentración, victorias de uno, cuenta alimentadora) **desde `match`** del mismo
+  scope y temporada (`season_started`), solo tipo ranked. Empate = partida, no victoria. Las anuladas por el v1 sí
+  cuentan (son justo la señal). `battle_records` no se usa (mezcla Pruebas, sin empates ni ámbito).
+- Season 5 solo tiene `match` desde que entre 2.4.0: los recuentos de temporada de esas partidas llevan
+  `cobertura: parcial (datos desde <fecha>)` y la tarjeta lo dice; desde Season 6, `completa`.
 
 ### 4.3 Señales (pesos iniciales en `data/ranked/reglas.json`, recargable sin reiniciar)
 
@@ -259,17 +295,22 @@ semanas de datos y sus tests de dobles pasados.
 - **Resumen diario**: partidas, sospechosas, alertas, revisiones pendientes, parejas más repetidas, marcas del v1,
   movimientos del top 10.
 - **Envío idempotente** (tarjetas, alertas, resumen e informe del podio): antes de enviar se guarda la intención
-  en `rc_envio` (clave única `scope+match_id+tipo+versión`, estado `PENDIENTE`); el mensaje lleva esa clave como
-  `nonce` con `enforce_nonce` y en el pie del embed. Tras enviar: `ENVIADO` + id del mensaje. Al arrancar, cada
-  `PENDIENTE` se resuelve buscando la clave en los últimos 100 mensajes del canal: si está, se guarda su id; si no,
-  se envía. Así ni se duplica ni se pierde.
+  en `rc_envio` con su clave completa (`tarjeta:<scope>:<match_id>:<versión>`, `alerta:…`,
+  `resumen:<scope>:<fecha>`, `podio:<scope>:<temporada>:<revisión>`), un **id corto** derivado (sha1 de la clave en
+  base32, 25 caracteres, el máximo de Discord para `nonce`), el id del último mensaje del canal antes del intento y
+  estado `PENDIENTE`. El mensaje lleva el id corto como `nonce` con `enforce_nonce` y en el pie del embed. Tras
+  enviar: `ENVIADO` + id del mensaje. **Reconciliación al arrancar y cada minuto:** cada `PENDIENTE` se busca
+  paginando el historial del canal **desde el id guardado antes del intento** (todas las páginas que haga falta;
+  el bot tiene «Leer historial» explícito): si está, se guarda su id; si no, se envía. Si no se pudo comprobar
+  (sin permiso, error), queda `INCIERTO`: no se reenvía y sale en el resumen diario y en el log.
 - **Ritmo:** 1 mensaje/s por el freno existente; error vacío = límite. Atrasos: hasta 200 tarjetas en orden; el resto
   en un mensaje («N partidas sin tarjeta, míralas con `/rankedadmin historial`»).
 - **Privacidad:** nunca una IP ni una red; solo «red compartida: sí (N días)».
 
 Pruebas: compositor (medidas, textos largos bajan de letra, equipos de 1 a 6); render de los tres estados enseñado a
 Felix; partida real de Pruebas → tarjeta en < 30 s en el canal de pruebas; 300 filas de golpe sin `RateLimitError`;
-**caída del bot justo después de que Discord acepte el envío** y justo antes → ni duplicado ni hueco.
+**caída del bot justo después de que Discord acepte el envío** y justo antes → ni duplicado ni hueco, también con
+más de 100 mensajes posteriores y con la ventana del `nonce` ya vencida.
 
 ## 6. Fase 4 — Anulación por staff + ajuste al cierre (CobbleRanked 2.4.x, bot)
 
@@ -282,6 +323,11 @@ el cierre no vaya a aplicar.
   de `format_stats` y `player_stats` → fila `wt_<scope>_rated` → COMMIT. El CAS de cierre (`UPDATE seasons SET
   is_active = FALSE`) espera a que terminen las transacciones de ELO abiertas, y después de él ninguna escritura de
   ELO puede entrar. Se cierran así el «ELO tardío» y el guardado a medias (o entran los dos jugadores o ninguno).
+- En la misma transacción se exige `season_mode.carried_over = 1` de la temporada (si su fila existe): sin el
+  arrastre completo no entra ELO (§7.4).
+- **El decaimiento por inactividad entra en la misma barrera:** cada escritura suya va en una transacción con el
+  bloqueo compartido de la fila de temporada y revalida `is_active` y el nombre dentro; si la temporada cerró, no
+  escribe. Así ningún escritor automático cambia `format_stats` después del CAS.
 - Los eventos (cambio de tier, premios de tier) se disparan después del COMMIT, como hoy después del guardado.
 - Es código delicado (decide ELO y premios): Codex hasta «Sin hallazgos», cierre `xhigh`.
 
@@ -297,7 +343,10 @@ el cierre no vaya a aplicar.
 
 ### 6.3 Qué hace el mod con cada orden (autoridad del scope, cada `pollSeconds`, una transacción por orden, en orden de `id`)
 1. Bloqueo compartido de la fila de temporada **activa**; si la temporada de la partida ya no es la activa →
-   `FUERA_DE_PLAZO` (después del cierre solo vale «Excluir del podio»).
+   `FUERA_DE_PLAZO` (después del cierre solo vale «Excluir del podio»). En la misma transacción se lee
+   `season_mode` de esa temporada: si no existe o `adjust = 0` → `NO_PERMITIDO` (una anulación que el cierre no
+   aplicaría nunca se acepta, venga del botón, del comando o de una orden ya insertada). El comando y el bot hacen la
+   misma comprobación al admitir la orden, para avisar en el acto.
 2. Fila `rated` de la partida: si no existe → `SIN_DATOS` (la partida no puntuó, o no hay constancia de sus dos
    escrituras); sin marca ni ajuste.
 3. `SELECT … FROM staff_void WHERE match_id = ? FOR UPDATE`; si `version ≠ expected_version` → `VERSION_VIEJA`
@@ -312,7 +361,11 @@ el cierre no vaya a aplicar.
   sin premio de temporada). Se leen de `staff_void` (estado `ANULADA`) al congelar la lista de retenidos; `wt_log`
   queda intacto, así que un re-proceso del v1 ve su propio veredicto.
 - **Qué deja de contar una partida anulada:** ELO, partidas, victorias y rival distinto (para los mínimos de
-  premio). Es decir, a efectos de la clasificación final la partida no existió, salvo como marca.
+  premio). Es decir, a efectos de la clasificación final la partida no existió, salvo como marca. **Rivales
+  distintos:** se parte del recuento que ya usa hoy la elegibilidad (partidas puntuadas por pareja en
+  `battle_records`, que cubre toda la temporada) y se resta, por pareja, el número de anulaciones del staff de esa
+  pareja en la temporada; el rival sigue contando mientras le quede al menos una partida válida (una anulación
+  posterior a 2.4.x no borra un enfrentamiento válido anterior).
 - **Semántica del ajuste (decisión del plan):** se revierte el delta que se aplicó en esa partida y el suelo se aplica
   una vez al final (`GREATEST(suelo, elo + Σ d_elo)`). No se recalcula el historial entero sin esas partidas (los
   ELO de las partidas posteriores dependen del rating del momento y recalcular todo cambiaría a terceros). El tope
@@ -326,19 +379,26 @@ sin esperar visto bueno. Ver §7 pasos 1-3 y 6.
 
 Pruebas que cierran la fase: JUnit de la transacción (anular, repetir, restaurar, anular → restaurar → anular,
 reenvío tardío con versión vieja, sin fila `rated`, partida ya anulada por el v1, orden con id de interacción
-repetido); tests del bot para roles y doble clic; **ensayo MariaDB con las dos instancias locales A/B** (§7.4).
+repetido, temporada sin `season_mode` o con `adjust = 0` → `NO_PERMITIDO`, misma pareja con una partida válida
+anterior y otra anulada → el rival sigue contando; con solo la anulada → deja de contar; decaimiento que intenta
+escribir tras el CAS → no escribe); tests del bot para roles y doble clic; **ensayo MariaDB con las dos instancias locales A/B** (§7.4).
 **Codex hasta «Sin hallazgos», cierre `xhigh`.**
 
 ## 7. Fase 5 — Cierre único, clasificación final y pago retenido hasta el visto bueno (CobbleRanked 2.5.0)
 
 ### 7.1 Modo por temporada
 - Al **empezar** cada temporada la autoridad escribe `season_mode` (si no existe) con `adjust` y `hold` de la config
-  de ese momento. Para Season 5, que ya empezó, la fila se crea al desplegar la versión, **solo si las dos regiones
-  de pago ya llevan esa versión** (se comprueba antes de crearla).
-- **Valla para binarios viejos:** al cerrar una temporada con `adjust = 1`, en la misma transacción del CAS se pone
-  `seasons.rewards_distributed = 1`. Una versión anterior que arranque (vuelta atrás) ve la temporada como liquidada
-  y no paga por su cuenta; para las temporadas v2 la verdad es `podium.state`. Regla escrita: no se vuelve por debajo
-  de 2.4.x mientras haya una temporada en `CERRADA…APROBADA`.
+  de ese momento, **solo si todos los escritores vivos de la BD** (filas de `writers` con latido de menos de 10 min:
+  Kanto, Kalos, **Pruebas** y cualquier otro) llevan una versión con la barrera del §6.1; si no, la temporada queda
+  con `adjust = 0` y se avisa en el log. Para Season 5, que ya empezó, la fila se crea con el comando
+  `/rankedadmin podio activar`, que hace la misma comprobación.
+- **Desde la activación no se vuelve atrás:** ningún servidor que escriba en la BD (Pruebas incluido) vuelve por
+  debajo de 2.4.x mientras exista una temporada con `adjust = 1` activa o en `CERRADA…APROBADA`. Queda escrito en
+  `CLAUDE.md` del proyecto y en el skill `desplegar`, y el mod lo comprueba al arrancar: una versión con la barrera
+  que ve en `writers` a otro escritor sin ella lo grita en el log y en el canal de staff.
+- **Valla para binarios viejos al pagar:** al cerrar una temporada con `adjust = 1`, en la misma transacción del CAS
+  se pone `seasons.rewards_distributed = 1`. Una versión anterior que arranque ve la temporada como liquidada y no
+  paga por su cuenta; para las temporadas v2 la verdad es `podium.state`.
 
 ### 7.2 Una sola función de cierre
 Los tres caminos (arranque con temporada distinta, rotación, `endCurrentSeason`) llaman a `SeasonClose.close(name)`.
@@ -349,12 +409,20 @@ autoridad de pago, cada paso idempotente y reanudable desde el estado guardado:
    fila `podium` en `CERRADA`. O entra todo o nada: no existe temporada cerrada sin fila que reanudar.
 2. **AJUSTADA:** una transacción aplica los `elo_adj` sin aplicar (ELO, partidas, victorias) y los marca
    `applied = 1`. Por la barrera del §6.1 ya no puede entrar ELO.
-3. **Materializar:** congela la lista de retenidos del v1 (+ marcas staff), calcula la clasificación final con los
-   mínimos de premio sobre los datos ajustados (rivales distintos sin las partidas anuladas), aplica
-   `podium_excl`, y escribe `final` revisión 1 **hasta el último puesto premiado** (los que suben por retenidos o
-   exclusiones incluidos), con `reward_id`, tramo y contenido del premio congelados desde `rewards.yaml` en ese
-   momento, y `expected_rewards`. El archivo de la clasificación (fichero y caché) se genera desde `final` y se
-   puede regenerar. Con `hold = 1` → `PENDIENTE`; con `hold = 0` → directo a **pagar**.
+3. **Materializar:** la primera vez guarda en `podium.rules_json` las reglas de elegibilidad (mínimos) y la sección
+   de premios de temporada de `rewards.yaml` de ese momento; **todas las revisiones usan esas reglas congeladas**,
+   aunque luego se recargue la config. Congela la lista de retenidos del v1 (+ marcas staff), calcula la
+   clasificación final sobre los datos ajustados (rivales distintos según §6.3), aplica `podium_excl` y escribe
+   `final` con `sport_rank` (alcance del archivo configurado) y `prize_rank` hasta el último puesto premiado (los que
+   suben por retenidos o exclusiones incluidos), con `reward_id`, tramo y contenido congelados (el sorteo `pickOne`
+   se resuelve aquí, una vez), y `expected_rewards`. En una revisión nueva, un jugador que conserva su `prize_rank`
+   **conserva su premio resuelto** (mismo sorteo); solo los puestos que cambian o se incorporan se resuelven, con
+   las reglas congeladas. El archivo de la clasificación (fichero y caché) usa `sport_rank` de la revisión aprobada
+   y se puede regenerar; informe y reparto usan `prize_rank`.
+   - Con `hold = 1` → `PENDIENTE`.
+   - Con `hold = 0`: **la misma transacción** que escribe `final` revisión 1 pone `APROBADA`, `approved_revision = 1`
+     y `auto_approved = 1`. No existe un estado «materializada sin aprobar» con `hold = 0`: tras una caída se
+     reanuda desde `AJUSTADA` (rematerializa) o desde `APROBADA` (paga), y todas las rutas leen `approved_revision`.
 4. **PENDIENTE (solo `hold = 1`):** los jugadores ven «La temporada ha terminado. Los premios se entregan en cuanto el
    staff confirme la clasificación final.» El bot publica el **informe del podio** desde `final` (revisión actual):
    por formato, todos los puestos con premio (no solo el top 10), con partidas, % de victorias, rivales distintos,
@@ -369,19 +437,32 @@ autoridad de pago, cada paso idempotente y reanudable desde el estado guardado:
    - `APROBAR`: solo si `state = PENDIENTE` y `expected_version = revision` → `APROBADA`, `approved_revision`.
      Una exclusión que llega después ve `APROBADA` y queda `FUERA_DE_PLAZO`; una aprobación sobre un informe que
      ya cambió queda `VERSION_VIEJA`. Lo aprobado es exactamente lo que se vio.
-   - Aprobación automática: si pasan `auto_approve_hours` sin decisión, el mod aprueba la revisión vigente
-     (`auto_approved = 1`). El bot avisa al 50 % y al 90 % del plazo. `0` = nunca.
-6. **Pago (desde `APROBADA`, o desde `AJUSTADA+materializada` con `hold = 0`):** recorre las filas de `final` de la
-   revisión aprobada con premio y llama a `addSeasonReward` con el `reward_id`, puesto y contenido **congelados**
-   (no se vuelve a leer `rewards.yaml` ni `format_stats`). Idempotente por `reward_id`, que es único por temporada,
-   formato y jugador (índice único en `pending_rewards` para esas temporadas; dos intentos concurrentes no pueden
-   crear dos). Termina en `PAGADA` **solo cuando el número de filas de premio confirmadas en `pending_rewards` =
-   `expected_rewards`**; si no, sigue `APROBADA` y se reintenta en el siguiente sondeo y al arrancar. Los avisos a
-   excluidos (texto propio, distinto del de marcas del v1) se emiten aquí, después de aprobar.
+   - **Publicación confirmada:** cuando el bot ha publicado el informe de una revisión (envío `ENVIADO`, §5),
+     inserta una orden `PUBLICADO` con esa revisión; el mod pone `published_revision` y `published_at` (solo si la
+     revisión sigue siendo la vigente).
+   - Aprobación automática: el plazo `auto_approve_hours` **cuenta desde `published_at` de la revisión vigente**,
+     no desde el cierre: el staff siempre tiene el plazo entero con el informe delante. Los avisos del bot al 50 % y
+     al 90 % usan la misma fecha. Para que los premios nunca se queden atascados si el bot no publica nunca, hay un
+     tope fijo: a los **7 días del cierre** se aprueba la revisión vigente aunque no se haya publicado (se registra
+     así en `podium` y en el log). `auto_approve_hours = 0` = nunca automática (ni el tope). El comando de
+     aprobación manual sigue disponible siempre.
+6. **Pago (desde `APROBADA`, sea cual sea `hold`):** recorre las filas de `final` de `approved_revision` con premio
+   y llama a `addSeasonReward` con el `reward_id`, puesto y contenido **congelados** (no se vuelve a leer
+   `rewards.yaml` ni `format_stats`). Idempotente por `reward_id`, que es único por temporada, formato y jugador
+   (índice único en `pending_rewards` para esas temporadas; dos intentos concurrentes no pueden crear dos).
+   Para cada premio se comprueba además que la fila de `pending_rewards` tiene el contenido congelado y que su
+   **billete del Buzón está confirmado**; lo que falte se repara con la conciliación de billetes, que para las
+   temporadas en `APROBADA` corre **en cada sondeo**, no solo al arrancar; al confirmarse se pone `ticket_ok = 1`.
+   Después se publican el archivo y la caché desde la revisión aprobada (`archived_revision`) y se encolan los
+   avisos a excluidos (texto propio, distinto del de marcas del v1; `notice_ok = 1`).
+   **`PAGADA` solo cuando todo está hecho:** filas de premio = `expected_rewards`, todos con `ticket_ok`, archivo
+   publicado (`archived_revision = approved_revision`) y avisos encolados. Hasta entonces sigue `APROBADA` y el
+   barrido la retoma, así que nada de esto se queda sin dueño.
 
 ### 7.3 Una sola puerta para todas las rutas de premios de temporada
 `SeasonPayoutGate.estado(season)` → `NORMAL` (temporada sin `season_mode` o `adjust = 0`: la ruta de hoy),
-`RETENIDA` (v2 sin aprobar) o `V2` (v2 aprobada: solo paga la función del paso 6). `distributeSeasonRewards`,
+`RETENIDA` (v2 en `CERRADA`, `AJUSTADA` o `PENDIENTE`) o `V2` (v2 en `APROBADA` o `PAGADA`: solo paga la función
+del paso 6, con `approved_revision`). `distributeSeasonRewards`,
 `…Quietly`, `redistributeSeasonRewards`, `reconcileLastEndedSeasonRewards` y `/season verify` consultan la puerta
 primero: con `RETENIDA` devuelven «retenida» (un resultado distinto de «0 fallos», que nunca lleva a
 `markRewardsDistributed`); con `V2` delegan en el pago desde `final`, y `verify` cuenta contra `final`.
@@ -389,12 +470,17 @@ primero: con `RETENIDA` devuelven «retenida» (un resultado distinto de «0 fal
 `PAGADA` (no solo la última temporada cerrada) y reanuda cada una desde su estado.
 
 ### 7.4 Arrastre a la temporada siguiente
-`startSeason` puede abrir la temporada N+1 con el podio de N pendiente, pero **el arrastre de estadísticas
-(`carryOverStats`) espera a que N esté al menos en `AJUSTADA`** y se marca hecho en su propia fila
-(`season_mode.carried_over`), en vez de darse por completo por número de filas. Como el cierre ajusta en el mismo
-proceso justo después del CAS, en la práctica la espera es de segundos; si la autoridad cae entre medias, el
-arrastre se hace al reanudar el ajuste. Hasta entonces, la N+1 empieza con los valores por defecto para quien juegue
-en esos segundos (riesgo pequeño, se registra en el log).
+`startSeason` puede abrir la temporada N+1 con el podio de N pendiente, pero:
+- **El arrastre (`carryOverStats`) espera a que N esté al menos en `AJUSTADA`** y se hace en **una sola
+  transacción** que escribe todas las filas de N+1 y pone `season_mode(N+1).carried_over = 1` (unos miles de filas;
+  si cae a mitad, no queda nada y se repite entero al reanudar). La fila `season_mode` de N+1 se crea con
+  `carried_over = 0` antes de abrir N+1.
+- **Hasta `carried_over = 1` no hay partidas puntuables en N+1** en ninguna región: la cola ranked dice «La nueva
+  temporada empieza en unos segundos» (cada región consulta la marca cada 10 s), y aunque una partida llegase a
+  acabar, la barrera del §6.1 exige la marca dentro de su transacción y la deja sin ELO. Así nadie juega con una
+  base incorrecta ni el arrastre pisa una partida ya jugada.
+- Como el cierre ajusta en el mismo proceso justo después del CAS, la espera normal es de segundos; si la autoridad
+  cae entre medias, al arrancar reanuda ajuste y arrastre antes de nada.
 
 ### 7.5 Respaldo sin bot
 `/rankedadmin podio estado | excluir <jugador> <motivo> | quitar <jugador> | aprobar <revisión>`: filas `review`.
@@ -407,8 +493,14 @@ en esos segundos (riesgo pequeño, se registra en el log).
   flag de test para fijar el orden exacto: caída tras el CAS; escritura de ELO que llega justo después del CAS
   (debe quedar sin ELO); dos regiones cerrando a la vez; aprobación contra exclusión simultáneas; fallo entre dos
   filas de premio y reanudación; arranque de N+1 antes del ajuste; dos temporadas pendientes a la vez; caída entre
-  el último premio y `PAGADA`; recarga de `rewards.yaml` entre la aprobación y un reintento (el premio no cambia);
-  **arranque de la versión anterior con una temporada v2 pendiente** (no paga). Por cada premio esperado se
+  el último premio y `PAGADA`; caída entre la fila de premio y su billete, y fallo del puente del Buzón con el
+  servidor vivo (el billete se repara en el siguiente sondeo); recarga de `rewards.yaml` **antes de una exclusión**
+  y entre la aprobación y un reintento (el premio de quien conserva puesto no cambia ni se vuelve a sortear);
+  `hold = 0` con caída tras materializar y tras el primer premio; caída a mitad del arrastre e intento de puntuar
+  antes de reanudarlo (sin ELO); bot caído más que el plazo de aprobación (no se aprueba hasta publicar o el tope de
+  7 días); **arranque de la versión anterior con una temporada v2 pendiente** (no paga) y **escritor de la versión
+  anterior pausado justo antes de guardar ELO mientras se cierra una temporada** (la activación lo habría impedido:
+  se comprueba que `/rankedadmin podio activar` se niega con ese escritor en `writers`). Por cada premio esperado se
   comprueba destinatario, puesto, tramo y billete del Buzón.
 - **Dinero: este plan y el código por Codex hasta «Sin hallazgos» (cierre `xhigh`); tests de dinero de Codex
   intentando cobrar dos veces, cobrar sin aprobación o cobrar con un tramo distinto del aprobado.**
@@ -458,6 +550,7 @@ en esos segundos (riesgo pequeño, se registra en el log).
 ## 11. Decisiones que necesita Felix
 
 1. OK al plan (o cambios).
-2. Pago de temporada retenido hasta el visto bueno: ¿aprobación automática a las 72 h, otro plazo, o nunca?
+2. Pago de temporada retenido hasta el visto bueno: ¿aprobación automática a las 72 h desde que el informe sale en
+   Discord (con tope de 7 días desde el cierre), otro plazo, o nunca?
 3. Quién puede Anular y aprobar el podio: ¿solo Directores y Owner (propuesta) o también Profesores?
 4. Veredicto del ticket #0072.
