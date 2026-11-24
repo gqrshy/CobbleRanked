@@ -429,7 +429,9 @@ class BattleCoordinator(
                 stateManager.updateState(matchId, MatchState.Ended(result))
 
                 // Fire MATCH_ENDED event for external integrations
-                CobbleRankedEvents.MATCH_ENDED.invoker().onMatchEnded(match, result)
+                // 2.4.7 · Subscribers get a mutable list of their own, as in 2.3.35 (they may filter it); the copy is
+                // made here, off the server thread, and never touches what telemetry stores.
+                CobbleRankedEvents.MATCH_ENDED.invoker().onMatchEnded(match, result.copy(battleLog = ArrayList(result.battleLog)))
 
                 // Sync available arena count to Redis after match ends
                 val crossServerManager = ServiceLocator.crossServerManager

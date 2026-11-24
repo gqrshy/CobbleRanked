@@ -27,9 +27,10 @@ import java.util.UUID
  * (at most [MatchTelemetry.MAX_LOG_ENTRIES] entries): never the MatchResult list that MATCH_ENDED hands to
  * other mods, so nothing they do to it can change what is analysed, packed and hashed.
  * `had_battle` means "a battle was created" (a battle id is known), independent of what could be read.
- * 2.4.4 · Victory and flee copy the protocol ONCE ([ownLog], server thread): that unmodifiable list is both
- * MatchResult.battleLog (MATCH_ENDED, replay sync) and what telemetry keeps; nobody holds its backing array,
- * so sharing it is as safe as a second copy, without walking the protocol twice on the server thread.
+ * 2.4.4 · Victory and flee copy the protocol ONCE ([ownLog], server thread) and hand telemetry that copy
+ * through their reader. 2.4.7 · Only that owned copy is reused: a list an integration passes to the public
+ * endMatch is never kept (the battle's live log is copied instead), and MATCH_ENDED subscribers get a mutable
+ * copy of their own made off the server thread (2.3.35 behaviour).
  */
 object MatchCapture {
 
@@ -54,7 +55,7 @@ object MatchCapture {
      * Read [battle] on the server thread. [source] = the [ownLog] copy the caller already made (reused as is,
      * only bounded to its newest MAX_LOG_ENTRIES). Null = copy the battle's live log.
      */
-    fun factsOf(battle: PokemonBattle, source: List<String>? = null): BattleFacts? = runCatching {
+    fun factsOf(battle: PokemonBattle, owned: List<String>? = null): BattleFacts? = runCatching {
         val turns = runCatching { battle.turn }.getOrNull()
         val actors = HashMap<UUID, MatchSnapshot.ActorView?>()
         runCatching {
@@ -63,7 +64,7 @@ object MatchCapture {
                 runCatching { a.getPlayerUUIDs() }.getOrNull()?.forEach { u -> actors[u] = view }
             }
         }
-        val (log, cut) = if (!source.isNullOrEmpty()) boundedOwned(source) else boundedLog(runCatching { battle.battleLog }.getOrNull())
+        val (log, cut) = if (!owned.isNullOrEmpty()) boundedOwned(owned) else boundedLog(runCatching { battle.battleLog }.getOrNull())
         BattleFacts(turns, actors, log, cut)
     }.getOrNull()
 
@@ -115,7 +116,7 @@ object MatchCapture {
         val gen = MatchTelemetry.capturingGen() ?: return null
         val onThread = MatchTelemetry.onServerThread()
         val facts = if (!onThread) null else (facts?.let { f -> runCatching(f).getOrNull() } ?: battleId?.let { id ->
-            runCatching { BattleRegistry.getBattle(id) }.getOrNull()?.let { factsOf(it, result.battleLog) }
+            runCatching { BattleRegistry.getBattle(id) }.getOrNull()?.let { factsOf(it) }
         })
         build(match, result.winnerUuids.firstOrNull(), result.loserUuids.firstOrNull(), result.reason.name, battleId, facts,
             needsFacts = battleId != null && facts == null && !onThread, draw = draw, battleStartedAt = battleStartedAt)?.copy(gen = gen)

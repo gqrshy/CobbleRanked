@@ -156,21 +156,23 @@ object CobblemonEventListener {
             hpRemaining[uuid] = actor.pokemonList.sumOf { it.health }
         }
 
+        // 2.4.7 · ONE copy of the protocol on the server thread, owned by this close: telemetry reuses it as is;
+        // MATCH_ENDED subscribers get their own mutable copy, made off the server thread (BattleCoordinator).
+        val owned = com.gashi.cobbleranked.feature.telemetry.MatchCapture.ownLog(battle.battleLog)
         val result = MatchResult(
             winnerUuids = winners,
             loserUuids = losers,
             reason = EndReason.BATTLE_END,
             faintedCounts = faintedCounts,
             hpRemaining = hpRemaining,
-            // 2.4.4 · The one copy of the protocol (unmodifiable): shared by MATCH_ENDED and telemetry.
-            battleLog = com.gashi.cobbleranked.feature.telemetry.MatchCapture.ownLog(battle.battleLog),
+            battleLog = owned,
             turnCount = battle.turn
         )
 
         // 2.4.0 · telemetry: the battle is already out of BattleRegistry here; endMatch reads it through this
         // reader (server thread) only once its idempotency guard admitted the close (2.4.3).
         ServiceLocator.battleCoordinator.closeMatch(matchId, result) {
-            com.gashi.cobbleranked.feature.telemetry.MatchCapture.factsOf(battle, result.battleLog)
+            com.gashi.cobbleranked.feature.telemetry.MatchCapture.factsOf(battle, owned)
         }
     }
 
@@ -217,19 +219,20 @@ object CobblemonEventListener {
             faintedCounts[uuid] = actor.pokemonList.count { it.health <= 0 }
         }
 
+        val owned = com.gashi.cobbleranked.feature.telemetry.MatchCapture.ownLog(battle.battleLog)
         val result = MatchResult(
             winnerUuids = winnerUuids,
             loserUuids = listOf(fledUuid),
             reason = EndReason.FORFEIT,
             faintedCounts = faintedCounts,
             hpRemaining = hpRemaining,
-            battleLog = com.gashi.cobbleranked.feature.telemetry.MatchCapture.ownLog(battle.battleLog),
+            battleLog = owned,
             turnCount = battle.turn
         )
 
         // 2.4.0 · telemetry: read through endMatch once the close is admitted (2.4.3), as for a victory.
         ServiceLocator.battleCoordinator.closeMatch(matchId, result) {
-            com.gashi.cobbleranked.feature.telemetry.MatchCapture.factsOf(battle, result.battleLog)
+            com.gashi.cobbleranked.feature.telemetry.MatchCapture.factsOf(battle, owned)
         }
     }
 
