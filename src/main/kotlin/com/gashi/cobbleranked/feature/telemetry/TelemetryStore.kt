@@ -114,6 +114,13 @@ object TelemetryStore {
             // 2.4.4 · started_at is now the battle creation; the matching time moved to its own column.
             val matched = column(matchT(scope), "matched_at")
             if (matched == null) st.execute("ALTER TABLE ${matchT(scope)} ADD COLUMN matched_at BIGINT NULL") else matched.close()
+            // Rows written before 2.4.4 kept the MATCHING time in started_at: move it to matched_at and leave the
+            // battle start unknown (NULL), so no duration is read off the preparation. Every 2.4.4+ row has
+            // matched_at, so this only ever touches old rows; safe to re-run (also if a previous run was cut).
+            st.queryTimeout = 30
+            st.executeUpdate(
+                "UPDATE ${matchT(scope)} SET matched_at = started_at, started_at = NULL WHERE matched_at IS NULL AND started_at IS NOT NULL"
+            )
             if (mysql) {
                 val sha = column(logT(scope), "sha256")
                 val notNull = sha?.let { rs -> (rs.getString("IS_NULLABLE") == "NO").also { rs.close() } } == true

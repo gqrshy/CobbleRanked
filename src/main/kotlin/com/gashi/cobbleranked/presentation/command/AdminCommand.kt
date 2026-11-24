@@ -470,6 +470,7 @@ object AdminCommand {
                         .suggests(playerSuggestions)
                         .executes { ctx -> executeHistorial(ctx.source, StringArgumentType.getString(ctx, "player"), null, 10) }
                         .then(literal("*")
+                            .executes { ctx -> executeHistorial(ctx.source, StringArgumentType.getString(ctx, "player"), null, 10) }
                             .then(argument("n", IntegerArgumentType.integer(1, 50))
                                 .executes { ctx ->
                                     executeHistorial(ctx.source, StringArgumentType.getString(ctx, "player"), null, IntegerArgumentType.getInteger(ctx, "n"))
@@ -1287,6 +1288,9 @@ object AdminCommand {
                 lines += "§c[Historial] Error leyendo la base de datos: ${e.message}"
             }
             server.execute {
+                // 2.4.4 · A stopping server runs execute() inline on this IO thread: no player list or profile
+                // cache reads off the server thread; the reply is dropped.
+                if (!server.isOnThread) return@execute
                 fun nameOf(u: String): String = runCatching { UUID.fromString(u) }.getOrNull()?.let { id ->
                     server.playerManager.getPlayer(id)?.name?.string ?: server.userCache?.getByUuid(id)?.orElse(null)?.name
                 } ?: u.take(8)
@@ -2346,44 +2350,32 @@ object AdminCommand {
             )
         }, false)
 
-        ServiceLocator.modScope.launch {
-            try {
-                // FIX (audit): enrutar por BattleCoordinator.endMatch, el UNICO camino que libera
-                // TODOS los recursos en su bloque finally: stateManager.unregister,
-                // arenaManager.setInUse(false), RestrictionService.clear, cleanupBattle de timers y
-                // BattleCloneRegistry.clearBattle. El codigo anterior instanciaba un EndHandler suelto
-                // y llamaba handle() directamente: hacia solo el calculo de ELO y dejaba el match ZOMBI
-                // (los dos jugadores bloqueados para encolar, arena marcada ocupada y restriccion ARENA
-                // activa hasta reiniciar; el que se relogeaba se comia una derrota ranked por una
-                // partida que el admin habia anulado como empate). endMatch tambien para la batalla
-                // Cobblemon via cleanupBattleEntities, asi que el closeBattle manual sobraba. Con
-                // listas vacias + ADMIN_CANCEL, EndHandler.handle sale por handleDraw (:65-68): sin ELO.
-                val drawResult = com.gashi.cobbleranked.core.model.match.MatchResult(
-                    winnerUuids = emptyList(),
-                    loserUuids = emptyList(),
-                    reason = com.gashi.cobbleranked.core.model.match.EndReason.ADMIN_CANCEL
-                )
-                // 2.4.4 · Decided on the server thread: telemetry then reads the battle in this same task, so
-                // the row describes it at the cancel, never after a turn Showdown resolved in between.
-                val srv = source.server
-                if (srv != null) srv.execute { ServiceLocator.battleCoordinator.endMatch(matchId, drawResult) }
-                else ServiceLocator.battleCoordinator.endMatch(matchId, drawResult)
-
-                source.server?.execute {
-                    source.sendFeedback({
-                        LangService.getText("admin_forceend_success",
-                            "{battle_id}" to matchIdStr,
-                            "{player1}" to player1Name,
-                            "{player2}" to player2Name
-                        )
-                    }, true)
-                }
-            } catch (e: Exception) {
-                com.gashi.cobbleranked.CobbleRankedMod.logger.error("[ForceEnd] Failed to force-end match $matchIdStr: ${e.message}", e)
-                source.server?.execute {
-                    source.sendError(LangService.getText("admin_forceend_failed", "{error_message}" to (e.message ?: "Unknown error")))
-                }
+        // FIX (audit): enrutar por BattleCoordinator.endMatch, el UNICO camino que libera TODOS los recursos en su
+        // bloque finally (stateManager.unregister, arena, RestrictionService, timers, BattleCloneRegistry). Con listas
+        // vacias + ADMIN_CANCEL, EndHandler.handle sale por handleDraw: sin ELO.
+        // 2.4.4 · Decided HERE, on the server thread the command runs on (never a coroutine plus execute(), which a
+        // stopping server runs inline on the caller): telemetry reads the battle in this same task, and the success
+        // message is sent only when endMatch admitted this close (false = already closing, e.g. the server stop).
+        try {
+            val drawResult = com.gashi.cobbleranked.core.model.match.MatchResult(
+                winnerUuids = emptyList(),
+                loserUuids = emptyList(),
+                reason = com.gashi.cobbleranked.core.model.match.EndReason.ADMIN_CANCEL
+            )
+            if (ServiceLocator.battleCoordinator.endMatch(matchId, drawResult)) {
+                source.sendFeedback({
+                    LangService.getText("admin_forceend_success",
+                        "{battle_id}" to matchIdStr,
+                        "{player1}" to player1Name,
+                        "{player2}" to player2Name
+                    )
+                }, true)
+            } else {
+                source.sendError(LangService.getText("admin_forceend_not_found", "{battle_id}" to matchIdStr))
             }
+        } catch (e: Exception) {
+            com.gashi.cobbleranked.CobbleRankedMod.logger.error("[ForceEnd] Failed to force-end match $matchIdStr: ${e.message}", e)
+            source.sendError(LangService.getText("admin_forceend_failed", "{error_message}" to (e.message ?: "Unknown error")))
         }
 
         return Command.SINGLE_SUCCESS

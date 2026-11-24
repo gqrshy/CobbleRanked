@@ -320,18 +320,20 @@ class BattleCoordinator(
     fun endMatch(
         matchId: UUID,
         result: MatchResult,
+        /** 2.4.4 · The close decided a real draw (match clock tied, total knockout). Telemetry only; kept out of MatchResult. */
+        draw: Boolean = false,
         battleFacts: (() -> com.gashi.cobbleranked.feature.telemetry.MatchCapture.BattleFacts?)? = null
-    ) {
+    ): Boolean {
         // Idempotency guard: prevent duplicate endMatch processing (race condition)
         if (!endingMatches.add(matchId)) {
             CobbleRankedMod.logger.debug("endMatch already in progress for match $matchId, skipping duplicate call")
-            return
+            return false
         }
 
         val match = stateManager.getMatch(matchId)
         if (match == null) {
             endingMatches.remove(matchId)
-            return
+            return false
         }
 
         val currentState = match.state
@@ -369,7 +371,7 @@ class BattleCoordinator(
             com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.admit(
                 com.gashi.cobbleranked.feature.telemetry.MatchCapture.capture(
                     match, result, (currentState as? MatchState.InProgress)?.battleId ?: matchBattles[matchId],
-                    battleStartTimes[matchId], battleFacts
+                    battleStartTimes[matchId], battleFacts, draw
                 )
             )?.also { com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.prefetch(it) }
         } catch (_: Throwable) { null }
@@ -480,6 +482,7 @@ class BattleCoordinator(
                 ServiceLocator.globalQueue?.onMatchClosed(match)
             }
         }
+        return true
     }
 
     /**

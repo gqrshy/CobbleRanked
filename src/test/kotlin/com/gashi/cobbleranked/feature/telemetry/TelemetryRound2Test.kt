@@ -39,8 +39,10 @@ class TelemetryRound2Test {
 
     private fun offThreadServer() {
         MatchTelemetry.testExecutor = object : MatchTelemetry.ServerExec {
-            override val isOnThread = false
-            override fun execute(task: Runnable) { tasks += task }
+            // The queued task runs «on the server thread» (as the real one does); anything else is off it.
+            private val serving = ThreadLocal.withInitial { false }
+            override val isOnThread get() = serving.get()
+            override fun execute(task: Runnable) { tasks += Runnable { serving.set(true); try { task.run() } finally { serving.set(false) } } }
         }
     }
 
@@ -78,7 +80,7 @@ class TelemetryRound2Test {
         assertTrue(waitFor(3_000) { MatchTelemetry.isReady() })
         var turnNow = 5
         MatchCapture.testBattleReader = { facts(turnNow) }
-        val s = MatchTelemetry.admit(deferred())!!
+        val s = MatchTelemetry.testAdmit(deferred())!!
         MatchTelemetry.prefetch(s)          // at the close
         runServerTasks()                    // next server task: reads turn 5
         turnNow = 9                         // the battle moves on during the verdict / EndHandler
@@ -94,7 +96,7 @@ class TelemetryRound2Test {
         MatchTelemetry.startWith(ds, "zz2", false, "pruebas", "2.4.2", 10)
         assertTrue(waitFor(3_000) { MatchTelemetry.isReady() })
         MatchCapture.testBattleReader = { facts(7) }
-        val s = MatchTelemetry.admit(deferred())!!
+        val s = MatchTelemetry.testAdmit(deferred())!!
         MatchTelemetry.prefetch(s)
         MatchTelemetry.submit(s)            // finally reached before the server task ran
         Thread.sleep(300)
@@ -114,7 +116,7 @@ class TelemetryRound2Test {
         assertTrue(waitFor(3_000) { MatchTelemetry.isReady() })
         var reads = 0
         MatchCapture.testBattleReader = { reads++; facts(3) }
-        MatchTelemetry.submit(MatchTelemetry.admit(deferred()))   // no prefetch (e.g. over the cap)
+        MatchTelemetry.submit(MatchTelemetry.testAdmit(deferred()))   // no prefetch (e.g. over the cap)
         assertTrue(waitFor(3_000) { count("wt_zz2_match") == 1 })
         runServerTasks()
         assertEquals(0, reads)

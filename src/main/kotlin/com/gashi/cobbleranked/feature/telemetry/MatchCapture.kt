@@ -107,15 +107,18 @@ object MatchCapture {
      * here, i.e. only once endMatch admitted the close. On the server thread without it: BattleRegistry.
      */
     fun capture(
-        match: Match, result: MatchResult, battleId: UUID?, battleStartedAt: Long? = null, facts: (() -> BattleFacts?)? = null
+        match: Match, result: MatchResult, battleId: UUID?, battleStartedAt: Long? = null, facts: (() -> BattleFacts?)? = null,
+        draw: Boolean = false
     ): MatchSnapshot? = runCatching {
-        if (!MatchTelemetry.isCapturing()) return null
+        // 2.4.4 · The telemetry start is fixed BEFORE anything is read: the snapshot carries it, and admit only
+        // accepts it while that same start is running.
+        val gen = MatchTelemetry.capturingGen() ?: return null
         val onThread = MatchTelemetry.onServerThread()
         val facts = if (!onThread) null else (facts?.let { f -> runCatching(f).getOrNull() } ?: battleId?.let { id ->
             runCatching { BattleRegistry.getBattle(id) }.getOrNull()?.let { factsOf(it, result.battleLog) }
         })
         build(match, result.winnerUuids.firstOrNull(), result.loserUuids.firstOrNull(), result.reason.name, battleId, facts,
-            needsFacts = battleId != null && facts == null && !onThread, draw = result.draw, battleStartedAt = battleStartedAt)
+            needsFacts = battleId != null && facts == null && !onThread, draw = draw, battleStartedAt = battleStartedAt)?.copy(gen = gen)
     }.getOrNull()
 
     /**
@@ -124,12 +127,12 @@ object MatchCapture {
      * read like any other close (now on the server thread, else deferred: the caller prefetches).
      */
     fun captureCancel(match: Match, battleId: UUID? = null, battleStartedAt: Long? = null): MatchSnapshot? = runCatching {
-        if (!MatchTelemetry.isCapturing()) return null
+        val gen = MatchTelemetry.capturingGen() ?: return null
         val onThread = MatchTelemetry.onServerThread()
         val facts = if (battleId == null || !onThread) null
             else runCatching { BattleRegistry.getBattle(battleId) }.getOrNull()?.let { factsOf(it) }
         build(match, null, null, "CANCEL", battleId, facts, needsFacts = battleId != null && facts == null && !onThread,
-            battleStartedAt = battleStartedAt)
+            battleStartedAt = battleStartedAt)?.copy(gen = gen)
     }.getOrNull()
 
     /** Runs on the server thread: fill a needsFacts snapshot from the battle if it still exists. */

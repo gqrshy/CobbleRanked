@@ -10,9 +10,10 @@ data class MatchResult(
     val faintedCounts: Map<UUID, Int> = emptyMap(),  // UUID -> number of opponent's Pokemon this player defeated
     val hpRemaining: Map<UUID, Int> = emptyMap(),    // UUID -> total remaining HP from battle (post-battle actual HP)
     val battleLog: List<String> = emptyList(),  // Showdown protocol messages from Cobblemon
-    val turnCount: Int = 0,  // Number of turns in the battle
-    /** 2.4.2 · The close decided a real draw (e.g. the match clock ran out with both sides tied). Telemetry only. */
-    val draw: Boolean = false
+    val turnCount: Int = 0  // Number of turns in the battle
+    // 2.4.4 · No new fields here: MatchResult is the public MATCH_ENDED payload and a data class, so a field changes
+    // its constructor/copy JVM signatures for integrations compiled against older versions. The draw flag travels
+    // as BattleCoordinator.endMatch(draw = …).
 )
 
 enum class EndReason {

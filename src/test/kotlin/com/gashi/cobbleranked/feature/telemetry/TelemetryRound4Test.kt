@@ -133,7 +133,7 @@ class TelemetryRound4Test {
     fun aCloseAdmittedBeforeARestartNeverReachesTheNextStart() {
         MatchTelemetry.startWith(ds, "zz4", false, "pruebas", "2.4.4", 10)
         assertTrue(waitFor(3_000) { MatchTelemetry.isReady() })
-        val old = MatchTelemetry.admit(snap("m-old"))!!
+        val old = MatchTelemetry.testAdmit(snap("m-old"))!!
         MatchTelemetry.stop(1_000)
         MatchTelemetry.startWith(ds, "zz4", false, "pruebas", "2.4.4", 10)
         assertTrue(waitFor(3_000) { MatchTelemetry.isReady() })
@@ -142,7 +142,7 @@ class TelemetryRound4Test {
         MatchTelemetry.noteElo("m-old", A, 1, 1, B, 1, -1)
         MatchTelemetry.submit(old)
         // A close of the new start still works, and takes its own extras.
-        val fresh = MatchTelemetry.admit(snap("m-new"))!!
+        val fresh = MatchTelemetry.testAdmit(snap("m-new"))!!
         MatchTelemetry.noteV1("m-new", "S5", false, "NONE")
         MatchTelemetry.submit(fresh)
         assertTrue(waitFor(3_000) { count("wt_zz4_match") >= 1 })
@@ -222,6 +222,75 @@ class TelemetryRound4Test {
                 }
             }
             assertTrue("idx_zzh_wtm_ua" in idx && "idx_zzh_wtm_ub" in idx, idx.toString())
+        }
+    }
+
+    // ---- Cierre 3 · la generación se fija antes de capturar ----
+
+    @Test
+    fun aCaptureStampedBeforeARestartIsNotAdmittedByTheNextStart() {
+        MatchTelemetry.startWith(ds, "zz4", false, "pruebas", "2.4.5", 10)
+        assertTrue(waitFor(3_000) { MatchTelemetry.isReady() })
+        val stamped = snap("m-cross").copy(gen = MatchTelemetry.capturingGen()!!)   // what capture does first
+        MatchTelemetry.stop(1_000)
+        MatchTelemetry.startWith(ds, "zz4", false, "pruebas", "2.4.5", 10)
+        assertTrue(waitFor(3_000) { MatchTelemetry.isReady() })
+        assertNull(MatchTelemetry.admit(stamped), "stamped by the old start: never admitted by the new one")
+        MatchTelemetry.submit(stamped)
+        Thread.sleep(400)
+        assertEquals(0, count("wt_zz4_match"))
+        assertNull(MatchTelemetry.admit(snap("m-unstamped")), "a snapshot never stamped is never admitted")
+    }
+
+    // ---- Cierre 3 · apagado: execute() en línea en el hilo que llama ----
+
+    @Test
+    fun aDeferredReadRunInlineOffTheServerThreadNeverReadsTheBattle() {
+        // A stopping server runs execute() inline on the caller (a timer thread).
+        MatchTelemetry.testExecutor = object : MatchTelemetry.ServerExec {
+            override val isOnThread = false
+            override fun execute(task: Runnable) = task.run()
+        }
+        MatchTelemetry.startWith(ds, "zz4", false, "pruebas", "2.4.5", 10)
+        assertTrue(waitFor(3_000) { MatchTelemetry.isReady() })
+        var reads = 0
+        MatchCapture.testBattleReader = { reads++; MatchCapture.BattleFacts(9, emptyMap(), listOf("|turn|9"), false) }
+        val s = MatchTelemetry.testAdmit(snap("m-stop", battle = UUID.randomUUID(), battleStart = 900L).copy(needsFacts = true))!!
+        MatchTelemetry.prefetch(s)
+        MatchTelemetry.submit(s)
+        assertTrue(waitFor(3_000) { count("wt_zz4_match") == 1 })
+        assertEquals(0, reads, "the battle is never read off the server thread")
+        assertNull(one("SELECT turns FROM wt_zz4_match") { r -> r.getInt(1).let { if (r.wasNull()) null else it } })
+    }
+
+    // ---- Cierre 3 · filas anteriores: started_at era el emparejamiento ----
+
+    @Test
+    fun rowsBefore244MoveTheirMatchingTimeOutOfStartedAt() {
+        DriverManager.getConnection("jdbc:sqlite::memory:").use { c ->
+            TelemetryStore.createSchema(c, "zzo", false)
+            c.createStatement().use { st ->
+                // An old row (2.4.3: matching time in started_at, no matched_at) and a 2.4.4+ row.
+                st.execute("INSERT INTO wt_zzo_match (match_id, started_at, ended_at, end_reason, had_battle, uuid_a, uuid_b, created_at) VALUES ('old', 100, 900, 'TIMEOUT', 1, 'a', 'b', 900)")
+                st.execute("INSERT INTO wt_zzo_match (match_id, started_at, matched_at, ended_at, end_reason, had_battle, uuid_a, uuid_b, created_at) VALUES ('new', 500, 100, 900, 'TIMEOUT', 1, 'a', 'b', 900)")
+            }
+            TelemetryStore.createSchema(c, "zzo", false)
+            TelemetryStore.createSchema(c, "zzo", false)   // safe to re-run
+            val rows = c.createStatement().use { st ->
+                st.executeQuery("SELECT match_id, started_at, matched_at FROM wt_zzo_match ORDER BY match_id").use { rs ->
+                    val l = ArrayList<Triple<String, Long?, Long?>>()
+                    while (rs.next()) {
+                        val sa = rs.getLong(2).let { if (rs.wasNull()) null else it }
+                        val ma = rs.getLong(3).let { if (rs.wasNull()) null else it }
+                        l += Triple(rs.getString(1), sa, ma)
+                    }
+                    l
+                }
+            }
+            assertEquals<List<Triple<String, Long?, Long?>>>(listOf(Triple("new", 500L, 100L), Triple("old", null, 100L)), rows)
+            val hist = TelemetryStore.history(c, "zzo", "a", null, 10).associateBy { it.matchId }
+            assertNull(hist["old"]!!.startedAt, "no duration from the preparation")
+            assertEquals(500L, hist["new"]!!.startedAt)
         }
     }
 }

@@ -187,18 +187,25 @@ object MatchTelemetry {
     /** True once every table of the scope exists; /rankedadmin historial answers «pendiente» until then. */
     fun isReady(): Boolean = rt?.let { it.admitting && it.schemaReady } == true
 
+    /** Generation of the running, capturing start (MatchCapture stamps it on the snapshot before reading anything). */
+    fun capturingGen(): Long? = capturing()?.gen
+
     /**
-     * 2.4.4 · Bind a snapshot just captured at the close to the CURRENT start: stamped with its generation and
-     * its match id registered for [noteV1]/[noteElo]. Null when nothing is capturing (the close goes on without telemetry).
+     * 2.4.4 · Bind a snapshot captured at the close to its start: accepted only while the start it was stamped
+     * with ([MatchSnapshot.gen], fixed before the capture) is still the running one; its match id is then
+     * registered for [noteV1]/[noteElo]. Null otherwise (the close goes on without telemetry).
      */
     fun admit(snap: MatchSnapshot?): MatchSnapshot? {
         if (snap == null) return null
         return try {
-            val r = capturing() ?: return null
+            val r = capturing()?.takeIf { it.gen == snap.gen } ?: return null
             r.admitted[snap.matchId] = System.currentTimeMillis()
-            snap.copy(gen = r.gen)
+            snap
         } catch (_: Throwable) { null }
     }
+
+    /** Test hook: stamp a hand-built snapshot with the running start and admit it. */
+    internal fun testAdmit(snap: MatchSnapshot): MatchSnapshot? = capturingGen()?.let { admit(snap.copy(gen = it)) }
 
     /** The start [snap] was admitted to, if it is still the running one and still capturing. */
     private fun ownerOf(snap: MatchSnapshot): Runtime? = capturing()?.takeIf { it.gen == snap.gen }
@@ -243,7 +250,9 @@ object MatchTelemetry {
             ex.execute {
                 try {
                     safe {
-                        val done = MatchCapture.completeOnServerThread(snap)
+                        // 2.4.4 · A stopping server runs execute() inline on the CALLER (a timer thread): never read
+                        // the battle off the server thread; the row keeps those fields NULL.
+                        val done = if (ex.isOnThread) MatchCapture.completeOnServerThread(snap) else snap.copy(needsFacts = false)
                         val offerNow = synchronized(p) { p.done = done; p.submitted }
                         if (offerNow && r.pending.remove(snap.matchId, p)) offer(r, done)
                     }

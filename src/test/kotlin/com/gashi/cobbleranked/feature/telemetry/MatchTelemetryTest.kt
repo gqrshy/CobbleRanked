@@ -59,7 +59,7 @@ class MatchTelemetryTest {
     fun writesMatchLogStatsEloAndHeartbeat() {
         MatchTelemetry.startWith(ds, "zzt", false, "pruebas", "2.4.0", 50)
         val id = UUID.randomUUID().toString()
-        MatchTelemetry.admit(snap(id))
+        MatchTelemetry.testAdmit(snap(id))
         MatchTelemetry.noteV1(id, "Season 5", false, "NONE")
         MatchTelemetry.noteElo(id, "aaaa", 1415, 15, "bbbb", 1390, -10)
         MatchTelemetry.submitNow(snap(id), listOf("|player|p1|aaaa||\n|player|p2|bbbb||\n|teamsize|p1|1\n|teamsize|p2|1", "|turn|1", "|move|p1a: x|Tackle|p2a: y", "|-damage|p2a: y|0 fnt", "|faint|p2a: y", "|win|aaaa"))
@@ -101,14 +101,16 @@ class MatchTelemetryTest {
         // at the close (prefetch) and queues in finally (submit); the server tasks run on a controlled executor.
         val tasks = java.util.concurrent.ConcurrentLinkedQueue<Runnable>()
         MatchTelemetry.testExecutor = object : MatchTelemetry.ServerExec {
-            override val isOnThread = false
-            override fun execute(task: Runnable) { tasks += task }
+            // The queued task runs «on the server thread» (as the real one does); anything else is off it.
+            private val serving = ThreadLocal.withInitial { false }
+            override val isOnThread get() = serving.get()
+            override fun execute(task: Runnable) { tasks += Runnable { serving.set(true); try { task.run() } finally { serving.set(false) } } }
         }
         MatchCapture.testBattleReader = { MatchCapture.BattleFacts(4, emptyMap(), List(30_000) { "|turn|$it" }.let { MatchCapture.boundedLog(it).first }, true) }
         // What BattleCoordinator / EndHandler call on every close, 100 times, against a 10 s database.
         val t0 = System.nanoTime()
         repeat(100) { i ->
-            val s = MatchTelemetry.admit(MatchSnapshot.build(
+            val s = MatchTelemetry.testAdmit(MatchSnapshot.build(
                 UUID.randomUUID(), listOf(UUID.randomUUID(), UUID.randomUUID()), null, null, "BATTLE_END", 1,
                 { UUID.randomUUID() }, { "S" }, { "F" }, { "T" }, { "R" }, { 1L }, { 2L }, { 3 },
                 { error("x") }, { error("x") }, { error("x") }, { error("x") }, { error("x") }, needsFacts = true
