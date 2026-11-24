@@ -134,7 +134,9 @@ object RankedExtra {
                 if (aviso != null) avisoEnChat(p, aviso)
                 return@execute
             }
-            if (!TiendaV3.publica(pago, nav[p.uuid]?.get() == n, propio(p.uuid) == m)) return@execute
+            // 2.3.29 · a newer step took over: the screen is not opened, but a result notice still reaches the
+            // player once, in the chat (Codex cierre 26)
+            if (!TiendaV3.publica(pago, nav[p.uuid]?.get() == n, propio(p.uuid) == m)) { aviso?.let { avisoEnChat(p, it) }; return@execute }
             f()
         }
     }
@@ -647,7 +649,10 @@ object RankedExtra {
             } catch (e: Exception) { null }
             luego(p, n, false, 0L, aviso) { // 2.3.28 · the mission claim's answer reaches the chat during a match
                 val fm = Fm(p)
-                if (progreso == null) return@luego fm.aviso(false, "No se han podido cargar las misiones. Prueba otra vez.", "sc_ranked_casual")
+                if (progreso == null) {
+                    aviso?.let { avisoEnChat(p, it) } // 2.3.29 · the claim already ran: its answer is not lost
+                    return@luego fm.aviso(false, "No se han podido cargar las misiones. Prueba otra vez.", "sc_ranked_casual")
+                }
                 val (tab, pedida) = vistaMision[p.uuid] ?: ("diarias" to 0)
                 val lista: List<Pair<String, MissionDefinition>> = if (!cfg.enabled) emptyList()
                     else if (tab == "semanales") cfg.resolvedWeeklyMissions().map { "weekly_${it.id}" to it }

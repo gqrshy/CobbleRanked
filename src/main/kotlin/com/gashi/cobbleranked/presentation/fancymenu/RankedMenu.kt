@@ -1254,17 +1254,38 @@ object RankedMenu {
 
     private fun vale(): String = (1..10).map { "abcdefghjkmnpqrstuvwxyz23456789"[azar.nextInt(31)] }.joinToString("")
 
-    private fun buzon(player: ServerPlayerEntity, pedida: Int, despues: ((Fm) -> Unit)? = null) {
+    /**
+     * [resultado] (2.3.29, Codex cierre 26): the answer of a claim that already ran. Its destination is decided when
+     * it is published: over the reloaded Buzón when the player is still on that step and free; in the chat, once,
+     * when a match (step or battle) holds the player, a newer step took over, or the reload failed.
+     */
+    private fun buzon(player: ServerPlayerEntity, pedida: Int, despues: ((Fm) -> Unit)? = null, resultado: Pair<Boolean, List<String>>? = null) {
         val n = navegar(player.uuid)
+        if (resultado != null) return buzonConResultado(player, n, resultado)
+        buzonCargar(player, n, pedida, despues)
+    }
+
+    private fun buzonConResultado(player: ServerPlayerEntity, n: Long, resultado: Pair<Boolean, List<String>>) {
+        if (player.isRemoved) return
+        if (enPartida(player.uuid)) return avisoEnChat(player, resultado.first, resultado.second)
+        buzonCargar(player, n, 0, { fm -> fm.aviso(resultado.first, resultado.second, "sc_ranked_buzon") }) {
+            avisoEnChat(player, resultado.first, resultado.second)
+        }
+    }
+
+    private fun buzonCargar(player: ServerPlayerEntity, n: Long, pedida: Int, despues: ((Fm) -> Unit)?, sinPantalla: (() -> Unit)? = null) {
         ServiceLocator.modScope.launch(Dispatchers.IO) {
             PremioRk.precargarSuspendido() // 2.3.20 · suspends on the one catalogue load (no IO thread held)
             val lista = try { cargarPendientes(player.uuid, temporadaActual()) } catch (e: Exception) {
                 CobbleRankedMod.logger.error("[RankedMenu] mailbox load failed: ${e.message}", e); null
             }
             val hechas = cobradas(player.uuid)
-            luego(player, n) {
+            ServiceLocator.server?.execute {
+                if (player.isRemoved) return@execute
+                if (sinPantalla != null && (!vigente(player.uuid, n) || enPartida(player.uuid) || lista == null)) return@execute sinPantalla()
+                if (!vigente(player.uuid, n)) return@execute
                 val fm = Fm(player)
-                if (lista == null) return@luego fm.aviso(false, "No se ha podido abrir el buzón. Prueba otra vez.", "sc_ranked")
+                if (lista == null) return@execute fm.aviso(false, "No se ha podido abrir el buzón. Prueba otra vez.", "sc_ranked")
                 val np = paginas(lista.size, 3)
                 val pag = pedida.coerceIn(0, np - 1)
                 val mapa = HashMap<String, String>()
@@ -1350,6 +1371,7 @@ object RankedMenu {
         ServiceLocator.modScope.launch(Dispatchers.IO) {
             PremioRk.precargarSuspendido() // 2.3.20 · suspends on the one catalogue load (no IO thread held)
             var ok = false
+            var error = false
             var bloqueada = false
             var titulo = ""
             val fallos = java.util.concurrent.atomic.AtomicInteger()
@@ -1361,6 +1383,7 @@ object RankedMenu {
                     ok = reclamarUno(player, p, fallos)
                 }
             } catch (e: Exception) {
+                error = true
                 CobbleRankedMod.logger.error("[RankedMenu] claim $key failed: ${e.message}", e)
             } finally {
                 reclamando.remove(player.uuid)
@@ -1368,19 +1391,14 @@ object RankedMenu {
             ServiceLocator.server?.execute {
                 if (player.isRemoved) return@execute
                 if (ok) SoundUtil.playRewardClaim(player) else SoundUtil.playError(player)
-                // never cover a match (step or battle): the result goes to the chat (2.3.28, Codex cierre 25)
-                if (enPartida(player.uuid)) return@execute when {
-                    ok && fallos.get() > 0 -> avisoEnChat(player, false, listOf("Premio reclamado: $titulo.", FALLO_ENTREGA))
-                    ok -> avisoEnChat(player, true, listOf("Premio reclamado: $titulo"))
-                    bloqueada -> avisoEnChat(player, false, listOf(SOLO_EN_PAGO))
-                    else -> avisoEnChat(player, false, listOf("Ese premio ya no está pendiente."))
-                }
-                buzon(player, 0) { fm ->
-                    if (ok && fallos.get() > 0) fm.aviso(false, listOf("Premio reclamado: $titulo", FALLO_ENTREGA), "sc_ranked_buzon")
-                    else if (ok) fm.aviso(true, listOf("Premio reclamado:", titulo), "sc_ranked_buzon")
-                    else if (bloqueada) fm.aviso(false, SOLO_EN_PAGO, "sc_ranked_buzon")
-                    else fm.aviso(false, "Ese premio ya no está pendiente.", "sc_ranked_buzon")
-                }
+                // 2.3.29 · one result, its destination decided when published (Codex cierre 26)
+                buzon(player, 0, resultado = when {
+                    ok && fallos.get() > 0 -> false to listOf("Premio reclamado: $titulo", FALLO_ENTREGA)
+                    ok -> true to listOf("Premio reclamado:", titulo)
+                    bloqueada -> false to listOf(SOLO_EN_PAGO)
+                    error -> false to listOf("No se ha podido reclamar ahora. Prueba otra vez.")
+                    else -> false to listOf("Ese premio ya no está pendiente.")
+                })
             }
         }
     }
@@ -1392,6 +1410,7 @@ object RankedMenu {
         ServiceLocator.modScope.launch(Dispatchers.IO) {
             PremioRk.precargarSuspendido() // 2.3.20 · suspends on the one catalogue load (no IO thread held)
             var hechos = 0
+            var error = false
             var total = 0
             var bloqueadas = 0
             val fallos = java.util.concurrent.atomic.AtomicInteger()
@@ -1404,6 +1423,7 @@ object RankedMenu {
                         CobbleRankedMod.logger.error("[RankedMenu] bulk claim ${p.key} failed: ${e.message}", e); false
                     }) hechos++
             } catch (e: Exception) {
+                error = true
                 CobbleRankedMod.logger.error("[RankedMenu] bulk claim failed: ${e.message}", e)
             } finally {
                 reclamando.remove(player.uuid)
@@ -1411,25 +1431,16 @@ object RankedMenu {
             ServiceLocator.server?.execute {
                 if (player.isRemoved) return@execute
                 if (hechos > 0) SoundUtil.playRewardClaim(player) else SoundUtil.playError(player)
-                // never cover a match (step or battle): the result goes to the chat (2.3.28, Codex cierre 25)
-                if (enPartida(player.uuid)) return@execute when {
-                    hechos > 0 -> avisoEnChat(player, fallos.get() == 0 && hechos == total, listOf(if (hechos == 1) "Has reclamado 1 premio." else "Has reclamado $hechos premios.") +
+                // 2.3.29 · one result, its destination decided when published (Codex cierre 26)
+                buzon(player, 0, resultado = when {
+                    hechos > 0 -> (fallos.get() == 0 && hechos == total) to (listOf(if (hechos == 1) "Has reclamado 1 premio." else "Has reclamado $hechos premios.") +
                         (if (hechos < total) listOf("${total - hechos} no se han podido reclamar.") else emptyList()) +
                         (if (fallos.get() > 0) listOf(FALLO_ENTREGA) else emptyList()) +
                         (if (bloqueadas > 0) listOf(SOLO_EN_PAGO) else emptyList()))
-                    bloqueadas > 0 -> avisoEnChat(player, false, listOf(SOLO_EN_PAGO))
-                    else -> avisoEnChat(player, false, listOf("No había premios por reclamar."))
-                }
-                buzon(player, 0) { fm ->
-                    when {
-                        hechos > 0 -> fm.aviso(true, listOf(if (hechos == 1) "Has reclamado 1 premio." else "Has reclamado $hechos premios.") +
-                            (if (hechos < total) listOf("${total - hechos} no se han podido reclamar.") else emptyList()) +
-                            (if (fallos.get() > 0) listOf(FALLO_ENTREGA) else emptyList()) +
-                            (if (bloqueadas > 0) listOf(SOLO_EN_PAGO) else emptyList()), "sc_ranked_buzon")
-                        bloqueadas > 0 -> fm.aviso(false, SOLO_EN_PAGO, "sc_ranked_buzon")
-                        else -> fm.aviso(false, "No había premios por reclamar.", "sc_ranked_buzon")
-                    }
-                }
+                    error || total > 0 -> false to listOf("No se han podido reclamar los premios ahora. Prueba otra vez.")
+                    bloqueadas > 0 -> false to listOf(SOLO_EN_PAGO)
+                    else -> false to listOf("No había premios por reclamar.")
+                })
             }
         }
     }
