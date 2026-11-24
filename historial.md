@@ -1,5 +1,17 @@
 # historial · CobbleRanked
 
+## 2026-11-24 · plan anti win-trade v2 + canal de staff #ranked-control (ticket #0072) · SOLO PLAN
+- **Pedido (Felix):** «Plan completo» tras el ticket #0072 (sin pruebas de wintrade: la BD no guarda turnos, duración ni ELO por partida).
+- **Hecho:** `docs/PLAN-ANTIWINTRADE-V2.md` (5 fases: datos por partida en `wt_<scope>_match`; motor de señales 0-100 en el bot
+  Alertas SC; tarjetas/alertas/resumen en Discord; botones Revisar/Limpio/Anular con registro; ajuste de ELO al cierre y pago de
+  temporada retenido hasta el visto bueno). Claves: el mod solo apunta y aplica, el bot analiza y publica (sin webhook);
+  anular no toca ELO en caliente, se aplica al cerrar la temporada.
+- **Comprobado para el plan:** código 2.3.35, BD viva (70-150 partidas/día, Season 5 hasta 2027-01-20), bot (mysql2, botones), `sclogin.conexion`.
+- **Codex:** revisión del plan lanzada 24-11 (carpeta de tarea `E:/tmp/ranked-wt2/`, con `aceptados.md`); resultado sin leer aún.
+- **Pendiente:** leer el resultado, corregir el plan (máx. 1 revisión más) y pedir a Felix: OK del plan, plazo de aprobación
+  automática del podio, quién puede Anular, veredicto del ticket #0072. Nada construido ni desplegado.
+Cierre: queda abierta — relevo «Ranked: cerrar plan anti-wintrade v2 con Codex y OK de Felix» (encargo `E:/tmp/relevos/2026-11-24-ranked-antiwintrade-plan-2.md`)
+
 ## 2026-11-24 05:30 UTC · 2.3.26-2.3.35 · cierres 23-34 de Codex → «Sin hallazgos»; ARMADO para el reinicio
 - **Arreglado (cierres 23-33):** la relectura del premio de rango solo en `requeue` (fallo = rojo, nunca «0» verde) y
   aviso de premio solo si se encoló; candado de red GET_LOCK quitado; canje de /ranked reintenta una vez dentro de la
