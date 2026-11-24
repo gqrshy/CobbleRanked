@@ -245,7 +245,7 @@ class EndHandler(
             // 2.4.0 · telemetry (best effort): the ELO both writes above actually stored.
             // The value updateStats saved is newRating rounded (withWin/withLoss/withFlee), floor included;
             // the delta is measured against the stored value before the match, not the displayed change.
-            try {
+            if (com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.capturingGen() != null) try {
                 val wAfter = adjustedWinnerChange.newRating.rating.roundToInt()
                 val lAfter = loserChange.newRating.rating.roundToInt()
                 com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.noteElo(

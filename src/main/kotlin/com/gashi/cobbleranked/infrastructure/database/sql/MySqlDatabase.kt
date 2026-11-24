@@ -54,7 +54,7 @@ class MySqlDatabase(private val config: MysqlConfig) : SqlDatabase() {
      * never take a connection the match close, ELO or rewards need. The caller closes it.
      */
     override fun separatePool(name: String): DataSource? = HikariDataSource(HikariConfig().apply {
-        jdbcUrl = "jdbc:mysql://${config.host}:${config.port}/${config.database}?useSSL=false&allowPublicKeyRetrieval=true&socketTimeout=10000&connectTimeout=1000"
+        jdbcUrl = separatePoolUrl(config.host, config.port, config.database)
         username = config.username
         password = config.password
         poolName = name
@@ -64,6 +64,17 @@ class MySqlDatabase(private val config: MysqlConfig) : SqlDatabase() {
         validationTimeout = 1000
         initializationFailTimeout = -1
     })
+
+    internal companion object {
+        /**
+         * 2.4.17 · queryTimeoutKillsConnection: when a statement timeout fires, Connector/J closes THIS connection
+         * instead of opening a second one to send KILL QUERY (that second connection would bypass the telemetry
+         * gate and the one-connection cap). Checked in Connector/J 9.1 CancelQueryTaskImpl.
+         */
+        fun separatePoolUrl(host: String, port: Int, database: String): String =
+            "jdbc:mysql://$host:$port/$database?useSSL=false&allowPublicKeyRetrieval=true&socketTimeout=10000&connectTimeout=1000" +
+                "&queryTimeoutKillsConnection=true"
+    }
 
     override fun discard(conn: java.sql.Connection) {
         val pool = hikariDataSource

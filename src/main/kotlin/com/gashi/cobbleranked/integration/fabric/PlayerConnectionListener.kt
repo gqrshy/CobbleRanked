@@ -45,6 +45,9 @@ object PlayerConnectionListener {
     private fun handleDisconnect(player: ServerPlayerEntity) {
         val uuid = player.uuid
 
+        // 2.4.17 · First of all: the selector may notice the player is gone at any moment from here on.
+        runCatching { ServiceLocator.battleCoordinator.noteDisconnect(uuid) }
+
         MusicService.stopAll(player)
 
         // Drop the cosmetic cache for this player.
@@ -54,9 +57,6 @@ object PlayerConnectionListener {
         RestrictionService.clear(uuid)
 
         cleanupRedisMatchReady(uuid)
-
-        // 2.4.15 · Before the selection GUIs are cleared (the selector may then cancel the match first).
-        runCatching { ServiceLocator.battleCoordinator.noteDisconnect(uuid) }
 
         // Clean up GUI states (prevents memory leak and stale CompletableDeferreds)
         MatchReadyGui.cleanupResult(uuid)

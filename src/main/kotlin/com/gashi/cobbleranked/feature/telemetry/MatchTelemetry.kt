@@ -98,7 +98,13 @@ object MatchTelemetry {
     /** Test-only server executor (never set in production code). */
     @Volatile internal var testExecutor: ServerExec? = null
 
-    private fun executor(): ServerExec? = testExecutor ?: ServiceLocator.server?.let { s ->
+    /**
+     * 2.4.17 · The server telemetry started under, kept after ServiceLocator drops it at shutdown: a capture that
+     * runs late on a timer thread still learns it is NOT on the server thread (and reads no battle).
+     */
+    @Volatile private var ownerServer: net.minecraft.server.MinecraftServer? = null
+
+    private fun executor(): ServerExec? = testExecutor ?: (ServiceLocator.server ?: ownerServer)?.let { s ->
         object : ServerExec {
             override val isOnThread get() = s.isOnThread
             override fun execute(task: Runnable) = s.execute(task)
@@ -166,6 +172,7 @@ object MatchTelemetry {
             CobbleRankedMod.logger.info("[Telemetria] la base de datos no es SQL: desactivada")
             return
         }
+        ServiceLocator.server?.let { ownerServer = it }
         val ds = runCatching { db.separatePool("CobbleRanked-telemetria") }.getOrNull()
         if (ds == null) {
             CobbleRankedMod.logger.info("[Telemetria] sin pool aparte (no es MariaDB): desactivada")
@@ -210,6 +217,9 @@ object MatchTelemetry {
 
     /** Generation of the running, capturing start (MatchCapture stamps it on the snapshot before reading anything). */
     fun capturingGen(): Long? = capturing()?.gen
+
+    /** 2.4.17 · serverId of the start [gen] (fixed when it started); "unknown" once it is gone (admit refuses it). */
+    internal fun serverIdOf(gen: Long): String = rt?.takeIf { it.gen == gen }?.serverId ?: "unknown"
 
     /**
      * 2.4.4 · Bind a snapshot captured at the close to its start: accepted only while the start it was stamped
@@ -343,7 +353,8 @@ object MatchTelemetry {
 
     private fun loop(r: Runtime) {
         var lastBeat = 0L
-        while (rt === r && (r.admitting || r.queue.isNotEmpty())) {
+        // 2.4.17 · Draining stops at the deadline: the rest stays queued for stop() to count and drop.
+        while (rt === r && (r.admitting || (r.queue.isNotEmpty() && mayWrite(r)))) {
             val j = try { r.queue.poll(200L, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) { if (!r.admitting) break else null }
             if (rt !== r) break
             val now = System.currentTimeMillis()
@@ -390,6 +401,8 @@ object MatchTelemetry {
     }
 
     private fun write(r: Runtime, j: Job) {
+        // 2.4.17 · Checked before any parsing or compression (withConn checks again before each statement).
+        if (!mayWrite(r)) throw IllegalStateException("plazo de vaciado agotado")
         val s = j.snap
         val x = r.extras.remove(s.matchId) ?: TelemetryStore.Extras()
         r.extrasAt.remove(s.matchId)
@@ -590,6 +603,7 @@ object MatchTelemetry {
     internal fun resetForTest() {
         stop(0)
         lastRt = null
+        ownerServer = null
         testWriteDelayMs = 0; testWriteFails = false; testExecutor = null; testBeatEveryMs = 0; testPurgeHook = null; testWriteHook = null
         testAfterMatchHook = null; testBeatHook = null
         MatchCapture.testBattleReader = null

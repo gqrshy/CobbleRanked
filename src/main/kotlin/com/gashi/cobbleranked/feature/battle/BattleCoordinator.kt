@@ -57,8 +57,9 @@ class BattleCoordinator(
      * close before the server-thread DISCONNECT close runs. Telemetry only; the game result does not change.
      */
     fun noteDisconnect(playerUuid: UUID) {
+        if (com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.capturingGen() == null) return
         runCatching {
-            stateManager.getAllMatches().firstOrNull { m -> m.players.any { it.uuid == playerUuid } }?.let { m ->
+            stateManager.getMatchByPlayer(playerUuid)?.let { m ->
                 // Re-read under the admission lock: no mark once a close was admitted or the match is gone.
                 closes.noteLeft(m.id) {
                     val s = stateManager.getMatch(m.id)?.state
@@ -248,7 +249,7 @@ class BattleCoordinator(
         stateManager.updateState(match.id, MatchState.TeamSelection)
         val teams = teamSelectionHandler.handle(match)
         if (teams == null) {
-            cancelMatch(match, "Team selection failed")
+            cancelMatch(match, "Team selection failed", disconnected = teamSelectionHandler.takeAbsent(match.id))
             return
         }
 
@@ -257,7 +258,7 @@ class BattleCoordinator(
         stateManager.updateState(match.id, MatchState.LeadSelection)
         val leadOrderedTeams = leadSelectionHandler.handle(match, teams)
         if (leadOrderedTeams == null) {
-            cancelMatch(match, "Lead selection failed")
+            cancelMatch(match, "Lead selection failed", disconnected = leadSelectionHandler.takeAbsent(match.id))
             return
         }
 
@@ -304,7 +305,7 @@ class BattleCoordinator(
         stateManager.updateState(match.id, MatchState.TeamSelection)
         val teams = teamSelectionHandler.handle(match)
         if (teams == null) {
-            cancelMatch(match, "Team selection failed")
+            cancelMatch(match, "Team selection failed", disconnected = teamSelectionHandler.takeAbsent(match.id))
             return
         }
 
@@ -313,7 +314,7 @@ class BattleCoordinator(
         stateManager.updateState(match.id, MatchState.LeadSelection)
         val leadOrderedTeams = leadSelectionHandler.handle(match, teams)
         if (leadOrderedTeams == null) {
-            cancelMatch(match, "Lead selection failed")
+            cancelMatch(match, "Lead selection failed", disconnected = leadSelectionHandler.takeAbsent(match.id))
             return
         }
 
@@ -428,7 +429,7 @@ class BattleCoordinator(
                     CobbleRankedMod.logger.error("[BattleCoordinator] win-trade evaluation failed for match ${match.id}: ${e.message}; paid")
                     com.gashi.cobbleranked.feature.battle.WinTradeGuard.Verdict.ALLOW
                 }
-                try {
+                if (com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.capturingGen() != null) try {
                     // 2.4.3 · The season v1 was actually asked to book: from the same decision evaluateWinTrade
                     // takes (null when it allowed without a booking, e.g. a draw, or booked seasonless).
                     val seasonV1 = endHandler.winTradeSeason(
@@ -632,7 +633,9 @@ class BattleCoordinator(
             false
         } else {
             // 2.4.5 · Time first, then the id: a close that sees the id (ConcurrentHashMap happens-before) sees the time.
-            battleStartTimes[match.id] = System.currentTimeMillis()
+            if (com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.capturingGen() != null) {
+                battleStartTimes[match.id] = System.currentTimeMillis()
+            }
             matchBattles[match.id] = battleId
             // 2.4.9 · Telemetry keeps the battle object itself: Cobblemon may remove it from its registry
             // (disconnect handler, battle gone) before a close reads it.
@@ -642,7 +645,8 @@ class BattleCoordinator(
         }
     }
 
-    private fun cancelMatch(match: Match, reason: String) {
+    /** [disconnected] = the selector stopped because a player was gone (telemetry DISCONNECT, as the mark). */
+    private fun cancelMatch(match: Match, reason: String, disconnected: Boolean = false) {
         // Already closed by endMatch (disconnect, forceend, reaper): its own cleanup ran, and a
         // second pass would restore positions twice and message the winner "match cancelled".
         if (stateManager.getMatch(match.id) == null) {
@@ -669,7 +673,7 @@ class BattleCoordinator(
             }
             val snap = com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.admit(
                 com.gashi.cobbleranked.feature.telemetry.MatchCapture.captureCancel(match, createdBattle, battleStartTimes[match.id],
-                    reason = if (leftWhileChoosing) "DISCONNECT" else "CANCEL")
+                    reason = if (leftWhileChoosing || disconnected) "DISCONNECT" else "CANCEL")
             )
             com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.prefetch(snap)
             com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.submit(snap)

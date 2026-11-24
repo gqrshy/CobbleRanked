@@ -42,7 +42,38 @@ object MatchCapture {
      * 2.4.10 · Only while telemetry is capturing (nothing reads it otherwise).
      */
     fun hold(battleId: UUID) {
-        runCatching { holdIfCapturing(held, battleId) { BattleRegistry.getBattle(it) } }
+        runCatching {
+            if (holdIfCapturing(held, battleId) { BattleRegistry.getBattle(it) }) {
+                held.get(battleId)?.let { b -> startTeams.hold(battleId, teamsOf(b)) }
+            }
+        }
+    }
+
+    /**
+     * 2.4.17 · Each player's team as brought into the battle, read on the server thread the tick it is created. The
+     * row's team is this one: at a close the battle may already be torn down (Cobblemon ends it before
+     * BATTLE_VICTORY and GenesisForms reverts megas on BATTLE_ENDED), so an in-battle form is never recorded.
+     * Same bookkeeping as [held] (expiry, remove, clear).
+     */
+    internal var startTeams = HeldBattles<Map<UUID, List<String>>>()
+
+    private fun teamsOf(battle: PokemonBattle): Map<UUID, List<String>> {
+        val out = HashMap<UUID, List<String>>()
+        runCatching {
+            for (a in battle.actors) runCatching {
+                val team = a.pokemonList.map { m -> monId(m.effectedPokemon.species.name, m.effectedPokemon.form.name) }
+                a.getPlayerUUIDs().forEach { u -> out[u] = team }
+            }
+        }
+        return out
+    }
+
+    /** [view] with the team read at battle creation when there is one. */
+    internal fun withStartTeam(view: MatchSnapshot.ActorView?, start: List<String>?): MatchSnapshot.ActorView? =
+        if (view == null || start == null) view else view.copy(team = start)
+
+    private fun dropHeld(id: UUID?) {
+        held.remove(id); startTeams.remove(id)
     }
 
     /** The gate of [hold], generic so it is testable without Cobblemon. */
@@ -66,16 +97,19 @@ object MatchCapture {
     /** 2.4.10 · Drop expired references (telemetry worker, once a minute). Never throws. */
     fun sweepHeld() {
         runCatching { held.sweep() }
+        runCatching { startTeams.sweep() }
     }
 
     /** 2.4.10 · Telemetry stopped: drop every reference. Never throws. */
     fun clearHeld() {
         runCatching { held.clear() }
+        runCatching { startTeams.clear() }
     }
 
     /** 2.4.9 · The match closed (any path): the held battle expires shortly. Never throws. */
     fun retire(battleId: UUID?) {
         runCatching { held.retire(battleId) }
+        runCatching { startTeams.retire(battleId) }
     }
 
     /** The battle from the registry, or the held one when Cobblemon already removed it. Server thread only. */
@@ -128,10 +162,11 @@ object MatchCapture {
     fun factsOf(battle: PokemonBattle, owned: List<String>? = null): BattleFacts? = runCatching {
         val turns = runCatching { battle.turn }.getOrNull()
         val actors = HashMap<UUID, MatchSnapshot.ActorView?>()
+        val start = runCatching { startTeams.get(battle.battleId) }.getOrNull()
         runCatching {
             for (a in battle.actors) {
                 val view = actorView(a)
-                runCatching { a.getPlayerUUIDs() }.getOrNull()?.forEach { u -> actors[u] = view }
+                runCatching { a.getPlayerUUIDs() }.getOrNull()?.forEach { u -> actors[u] = withStartTeam(view, start?.get(u)) }
             }
         }
         val (log, cut) = if (!owned.isNullOrEmpty()) boundedOwned(owned) else boundedLog(runCatching { battle.battleLog }.getOrNull())
@@ -189,10 +224,11 @@ object MatchCapture {
             battleOf(id)?.let { factsOf(it) }
         })
         // 2.4.10 · Read on the server thread (or nothing left to read): the held reference is no longer needed.
-        if (onThread) held.remove(battleId)
+        if (onThread) dropHeld(battleId)
         // 2.4.11 · [reason] = telemetry's own end_reason when it differs from the game's (native forfeit, AFK).
         build(match, result.winnerUuids.firstOrNull(), result.loserUuids.firstOrNull(), endReasonOf(result, reason), battleId, facts,
-            needsFacts = battleId != null && facts == null && !onThread, draw = draw, battleStartedAt = battleStartedAt)?.copy(gen = gen)
+            needsFacts = battleId != null && facts == null && !onThread, draw = draw, battleStartedAt = battleStartedAt,
+            region = MatchTelemetry.serverIdOf(gen))?.copy(gen = gen)
     }.getOrNull()
 
     /**
@@ -205,9 +241,9 @@ object MatchCapture {
         val onThread = MatchTelemetry.onServerThread()
         val facts = if (battleId == null || !onThread) null
             else battleOf(battleId)?.let { factsOf(it) }
-        if (onThread) held.remove(battleId)
+        if (onThread) dropHeld(battleId)
         build(match, null, null, reason, battleId, facts, needsFacts = battleId != null && facts == null && !onThread,
-            battleStartedAt = battleStartedAt)?.copy(gen = gen)
+            battleStartedAt = battleStartedAt, region = MatchTelemetry.serverIdOf(gen))?.copy(gen = gen)
     }.getOrNull()
 
     /** Runs on the server thread: fill a needsFacts snapshot from the battle if it still exists. */
@@ -216,7 +252,7 @@ object MatchCapture {
         val test = testBattleReader
         val id = s.battleId?.let { runCatching { UUID.fromString(it) }.getOrNull() }
         val f = if (test != null) test(s) else id?.let { battleOf(it) }?.let { factsOf(it) }
-        runCatching { held.remove(id) }
+        runCatching { dropHeld(id) }
         withFactsOrBlank(s, f)
     }.getOrDefault(s.copy(needsFacts = false))
 
@@ -226,7 +262,7 @@ object MatchCapture {
 
     private fun build(
         match: Match, winner: UUID?, loser: UUID?, reason: String, battleId: UUID?, facts: BattleFacts?, needsFacts: Boolean,
-        draw: Boolean = false, battleStartedAt: Long? = null
+        draw: Boolean = false, battleStartedAt: Long? = null, region: String
     ): MatchSnapshot? {
         val top = runCatching { LeaderboardCache.peek(match.format) }.getOrNull()
         return MatchSnapshot.build(
@@ -240,7 +276,7 @@ object MatchCapture {
             seasonStarted = { match.seasonName },
             format = { match.format.name },
             type = { match.type.name },
-            region = { MatchTelemetry.serverName() },
+            region = { region },
             startedAt = { battleStartedAt },
             matchedAt = { match.startedAt.toEpochMilli() },
             // The scheduled end of the season the match STARTED in, from the season schedule (its own date,
