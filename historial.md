@@ -1,5 +1,13 @@
 # historial · CobbleRanked
 
+## 2026-11-24 20:00 UTC · Regulación nueva de dobles (Season 5, solo config) · PAUSADA (Felix cambia de cuenta)
+- **Pedido:** dobles con la lista de Felix (1 restringido máx., míticos/movimientos/objetos/habilidades fuera, solo mega y tera); individuales sin tocar.
+- **Hallazgo:** el preset viejo tenía `restrictedCount: 2` sin `restrictedPokemon` → el límite de restringidos nunca se aplicaba.
+- **Hecho:** `E:/tmp/ranked-regulacion/default-nuevo.yml` (singles/triples idénticos a producción); `comprueba-nombres.mjs` = TODO OK contra Cobblemon 1.8.4 + GenesisForms sc40 (objetos también en sc39). En Pruebas: copia `default.yml.bak-regulacion-20261124`, fichero nuevo puesto, `rankedadmin reload` → «Loaded preset: default» sin errores.
+- **Kanto y Kalos sin tocar** (siguen con el preset viejo, idénticos entre sí).
+- **Falta:** prueba con cliente en Pruebas (2 restringidos no / 1 sí, prohibidos no, Xerneas y Last Respects sí); subir a Kanto y Kalos con copia, sin recarga, para el reinicio 07:30/07:40 UTC; novedad solo con OK de Felix. Detalle: `E:/tmp/ranked-regulacion/ESTADO.md`.
+Cierre: queda abierta — conversación «Ranked: regulación nueva de dobles», en pausa hasta que Felix diga «sigue»
+
 ## 2026-11-24 19:50 UTC · 2.4.8 telemetría: cierre 6 de Codex · PAUSADA (Felix cambia de cuenta)
 - **Cierre 6** (3): H94/H95 (regresión H50) arreglados en dd1563d: la telemetría solo reutiliza la copia del protocolo que hace su propio cierre; una lista pasada al `endMatch` público no se guarda (se copia el log vivo); `MATCH_ENDED` recibe un `ArrayList` propio hecho fuera del hilo del servidor (como 2.3.35). H48 aceptado (batalla creada tras vencer la espera de 60 s: se cierra en el mismo tick, sin turnos).
 - **Verificado:** 170 JUnit; Pruebas arranca 2.4.8 (19:39 UTC, writers `pruebasmods 2.4.8`).
