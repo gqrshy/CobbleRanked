@@ -1,5 +1,14 @@
 # historial · CobbleRanked
 
+## 2026-11-24 17:35 UTC · 2.4.3 telemetría: arreglos del cierre 1 de Codex · EN CURSO
+- **Codex cierre 1** (xhigh, `E:/tmp/ranked-wt-fase1/codex-cierre1/`): 17 abiertos (H6, H31, H33-H47; bloqueante H33: la purga con `INSERT … SELECT FROM seasons` podía bloquear la rotación y el v1).
+- **Arreglos (8a40778, 2.4.3):** purga en hilo y pool propios, temporadas cerradas leídas con SELECT simple y hora tomada después; copia propia e inmutable del protocolo; la batalla se lee solo tras admitir el cierre (fuera stashFacts); avisos de cola desde el escritor; season_v1 desde la reserva real (EndHandler.bookingOf); contador Showdown: Roar/Ally Switch con efecto, Safeguard/terrenos/boost 0 sin efecto, Eject Button/Emergency Exit forzados, autogolpe de confusión = acción perdida, Damp culpa al [of], Future Sight y Dancer al bando que golpea; grants del bot solo SELECT en fase 1.
+- **BD:** quitado el INSERT de scpd_bot en `wt_pruebas_score/_review` (SHOW GRANTS: solo SELECT).
+- **H6 aceptado** (`E:/tmp/ranked-wt-fase1/aceptados.md`): el cierre completo no se prueba en JUnit (necesita servidor); guardia de código + primeras filas reales.
+- **Verificado:** build + 157 JUnit (TelemetryRound3Test). Pruebas 2.4.2 OK (arranque, writers, migración). Pruebas 2.4.3 (md5 68f8829f…) reiniciada 17:32 UTC.
+- **Codex cierre 2** (xhigh) lanzado en `E:/tmp/ranked-wt-fase1/codex-cierre2/`.
+Cierre: queda abierta — esta conversación (cierre 2 de Codex, armado de Kanto/Kalos)
+
 ## 2026-11-24 17:05 UTC · 2.4.2 telemetría: arreglos de la ronda 2 de Codex · EN CURSO (relevo)
 - **Codex r2** (low, `E:/tmp/ranked-wt-fase1/codex-r2/`): 9 abiertos (H5, H6, H8, H19 + regresiones H28-H32). Todos arreglados en f223082 (2.4.2) y marcados en el ledger.
 - **Arreglos:** lectura de la batalla en el cierre (`MatchTelemetry.prefetch` justo tras parar relojes; `submit` en finally se une, una sola fila), copia del protocolo del evento por referencia, sha256 NULL si se recortó a 20 000, `outcome` WIN/DRAW/NONE (empate real por reloj = `MatchResult.draw`), retención desde el cierre persistido (`wt_<ámbito>_season_closed`), purga de 500 en 500 solo con la cola vacía, historial admite antes de resolver nombres (caché en el hilo del servidor). Migración en tablas 2.4.1: ADD COLUMN outcome, MODIFY sha256 NULL.
