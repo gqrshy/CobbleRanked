@@ -1,5 +1,12 @@
 # historial · CobbleRanked
 
+## 2026-11-24 17:05 UTC · 2.4.2 telemetría: arreglos de la ronda 2 de Codex · EN CURSO (relevo)
+- **Codex r2** (low, `E:/tmp/ranked-wt-fase1/codex-r2/`): 9 abiertos (H5, H6, H8, H19 + regresiones H28-H32). Todos arreglados en f223082 (2.4.2) y marcados en el ledger.
+- **Arreglos:** lectura de la batalla en el cierre (`MatchTelemetry.prefetch` justo tras parar relojes; `submit` en finally se une, una sola fila), copia del protocolo del evento por referencia, sha256 NULL si se recortó a 20 000, `outcome` WIN/DRAW/NONE (empate real por reloj = `MatchResult.draw`), retención desde el cierre persistido (`wt_<ámbito>_season_closed`), purga de 500 en 500 solo con la cola vacía, historial admite antes de resolver nombres (caché en el hilo del servidor). Migración en tablas 2.4.1: ADD COLUMN outcome, MODIFY sha256 NULL.
+- **Verificado:** build + 144 JUnit (TelemetryRound2Test nuevo). Pruebas 2.4.1: `[Telemetria] lista` + writers `pruebasmods 2.4.1`. Pruebas 2.4.2 (md5 00cdf70d…) reiniciada 16:59 UTC, arranque sin leer aún.
+- **Codex cierre 1** (`xhigh --cierre`, b41c418...HEAD) lanzado en `E:/tmp/ranked-wt-fase1/codex-cierre1/`.
+Cierre: queda abierta — relevo «Ranked: fase 1 telemetría 2.4.2 (cierre Codex, armado)» (encargo `E:/tmp/relevos/2026-11-24-ranked-fase1-d.md`)
+
 ## 2026-11-24 16:45 UTC · 2.4.1 telemetría: arreglos de la ronda 1 de Codex · EN CURSO (relevo)
 - **Codex r1** (3 lentes, `E:/tmp/ranked-wt-fase1/`): 27 hallazgos en 12 familias (3 bloqueantes: la victoria normal salía como cierre sin batalla porque Cobblemon ya quitó la batalla del registro; cierre de Hikari síncrono al apagar; historial en el pool del juego). Todos arreglados en ca3439a (2.4.1) y marcados en `hallazgos.jsonl`.
 - **Arreglos:** datos de combate leídos juntos en el hilo del servidor (el evento de victoria/huida los entrega; temporizadores = lectura diferida), estado por arranque, pools cerrados en hilo aparte, latido de `writers` independiente de captura y esquema, `telemetry.serverId` (si no, id de la cola ACTIVA: kanto/kalos/pruebasmods), purga por fin de cada temporada cada 6 h, historial con pool lector propio y semáforo, comodín `*`, «sin resultado» ≠ empate, filas de cancelación (had_battle=0), ELO guardado (con suelo), fin de temporada del calendario, contadores de protocolo por fase/posición.
