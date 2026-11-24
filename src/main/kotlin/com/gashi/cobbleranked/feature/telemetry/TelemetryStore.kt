@@ -12,7 +12,7 @@ import java.util.zip.GZIPOutputStream
  * from a validated scope (`[a-z0-9_]{1,16}`). Works on MariaDB and on SQLite (tests).
  *
  * The mod writes `match`, `match_log` and `writers`; `score` and `review` are created here so the bot
- * (insert-only user) finds them, and stay untouched by the mod in phase 1.
+ * (read-only in phase 1, insert-only from phase 2) finds them, and stay untouched by the mod in phase 1.
  */
 object TelemetryStore {
 
@@ -129,16 +129,29 @@ object TelemetryStore {
 
     /**
      * Retention (plan §3.1), step 1: record the close of every season the shared `seasons` table shows as
-     * inactive and that is not recorded yet, at [now] (the first time it is seen closed: never before the real
-     * close). INSERT IGNORE, safe to re-run.
+     * inactive and that is not recorded yet. 2.4.3 · Two statements, never `INSERT … SELECT FROM seasons`:
+     * under REPEATABLE READ that form takes shared locks on the `seasons` rows it reads, and the season
+     * rotation and the v1 verdict lock those same rows. A plain autocommit SELECT is a consistent read (no
+     * locks); the close time comes from [clock] AFTER that read, so it is never earlier than the real close.
+     * INSERT IGNORE into the telemetry table only, safe to re-run. Returns the seasons recorded now.
      */
-    fun markClosedSeasons(conn: Connection, scope: String, mysql: Boolean, now: Long) {
-        val verb = if (mysql) "INSERT IGNORE INTO" else "INSERT OR IGNORE INTO"
-        conn.prepareStatement("$verb ${seasonClosedT(scope)} (season_name, closed_at) SELECT name, ? FROM seasons WHERE is_active = 0").use { st ->
+    fun markClosedSeasons(conn: Connection, scope: String, mysql: Boolean, clock: () -> Long = System::currentTimeMillis): Int {
+        val closed = conn.prepareStatement("SELECT name FROM seasons WHERE is_active = 0").use { st ->
             st.queryTimeout = 30
-            st.setLong(1, now)
-            st.executeUpdate()
+            st.executeQuery().use { rs -> val l = ArrayList<String>(); while (rs.next()) rs.getString(1)?.let { l += it }; l }
         }
+        if (closed.isEmpty()) return 0
+        val seen = clock()
+        val verb = if (mysql) "INSERT IGNORE INTO" else "INSERT OR IGNORE INTO"
+        var n = 0
+        conn.prepareStatement("$verb ${seasonClosedT(scope)} (season_name, closed_at) VALUES (?, ?)").use { st ->
+            st.queryTimeout = 30
+            for (name in closed) {
+                st.setString(1, name.take(64)); st.setLong(2, seen)
+                n += st.executeUpdate()
+            }
+        }
+        return n
     }
 
     /** Step 2: seasons recorded as closed before [before] (their logs are past retention). */

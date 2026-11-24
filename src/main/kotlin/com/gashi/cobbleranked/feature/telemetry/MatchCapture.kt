@@ -17,13 +17,15 @@ import java.util.UUID
  * Battle facts (turns, the actors' alive/HP/team and the protocol copy) are read together, on the SERVER
  * thread only, in one pass:
  * - victory / flee: the Cobblemon event already has the battle (it is no longer in BattleRegistry by
- *   then) and stashes its facts with [MatchTelemetry.stashFacts] before calling endMatch;
+ *   then) and hands endMatch a reader of it; 2.4.3 · endMatch runs that reader only AFTER its idempotency
+ *   guard admitted the close, so a duplicate close (a clock already closing it) never reads the battle;
  * - any other close on the server thread: read now from BattleRegistry;
  * - a close from a timer thread: the snapshot is marked needsFacts and BattleCoordinator asks for the read
  *   at once ([MatchTelemetry.prefetch], right where the close is decided, before the verdict and EndHandler):
  *   [completeOnServerThread] runs on the next server task (NULL if the battle is gone by then).
- * The protocol is never copied twice: the end events pass the copy they already made for MatchResult (kept
- * as is up to [MatchTelemetry.MAX_LOG_ENTRIES] entries); only a live battle log is copied here.
+ * 2.4.3 · The protocol telemetry keeps is ONE immutable copy of its own, made here on the server thread
+ * (at most [MatchTelemetry.MAX_LOG_ENTRIES] entries): never the MatchResult list that MATCH_ENDED hands to
+ * other mods, so nothing they do to it can change what is analysed, packed and hashed.
  * `had_battle` means "a battle was created" (a battle id is known), independent of what could be read.
  */
 object MatchCapture {
@@ -40,10 +42,10 @@ object MatchCapture {
     )
 
     /**
-     * Read [battle] on the server thread. [ownedCopy] = an immutable protocol copy the caller already made and
-     * hands over (MatchResult.battleLog): kept by reference when it fits, never copied again.
+     * Read [battle] on the server thread. [source] = a protocol list the caller already has (MatchResult.battleLog);
+     * it is copied (bounded), never kept by reference. Null = copy the battle's live log.
      */
-    fun factsOf(battle: PokemonBattle, ownedCopy: List<String>? = null): BattleFacts? = runCatching {
+    fun factsOf(battle: PokemonBattle, source: List<String>? = null): BattleFacts? = runCatching {
         val turns = runCatching { battle.turn }.getOrNull()
         val actors = HashMap<UUID, MatchSnapshot.ActorView?>()
         runCatching {
@@ -52,27 +54,22 @@ object MatchCapture {
                 runCatching { a.getPlayerUUIDs() }.getOrNull()?.forEach { u -> actors[u] = view }
             }
         }
-        val owned = ownedCopy?.takeIf { it.isNotEmpty() }
-        val (log, cut) = boundedLog(owned, if (owned == null) runCatching { battle.battleLog }.getOrNull() else null)
+        val src = source?.takeIf { it.isNotEmpty() } ?: runCatching { battle.battleLog }.getOrNull()
+        val (log, cut) = boundedLog(src)
         BattleFacts(turns, actors, log, cut)
     }.getOrNull()
 
     /**
-     * The protocol to keep: [owned] (immutable, ours) by reference when it fits; else a copy of the newest
-     * MAX_LOG_ENTRIES entries of [owned] or of the [live] list. Cut = the start was dropped (its sha256 is then
-     * unknown, see TelemetryStore.pack).
+     * The protocol to keep: an unmodifiable copy of the newest MAX_LOG_ENTRIES entries of [src], ours alone.
+     * Cut = the start was dropped (its sha256 is then unknown, see TelemetryStore.pack).
      */
-    internal fun boundedLog(owned: List<String>?, live: List<String>?): Pair<List<String>?, Boolean> {
+    internal fun boundedLog(src: List<String>?): Pair<List<String>?, Boolean> {
+        if (src == null) return null to false
         val max = MatchTelemetry.MAX_LOG_ENTRIES
-        if (owned != null) {
-            return if (owned.size <= max) owned to false
-            else runCatching { ArrayList(owned.subList(owned.size - max, owned.size)) as List<String> }.getOrNull() to true
-        }
-        if (live == null) return null to false
         return runCatching {
-            val n = live.size
+            val n = src.size
             val cut = n > max
-            ArrayList(if (cut) live.subList(n - max, n) else live) as List<String> to cut
+            java.util.Collections.unmodifiableList(ArrayList(if (cut) src.subList(n - max, n) else src)) as List<String> to cut
         }.getOrDefault(null to false)
     }
 
@@ -90,13 +87,16 @@ object MatchCapture {
         )
     }.getOrNull()
 
-    fun capture(match: Match, result: MatchResult, battleId: UUID?): MatchSnapshot? = runCatching {
+    /**
+     * [facts] = reader of the battle the caller still holds (Cobblemon victory/flee events, server thread), run
+     * here, i.e. only once endMatch admitted the close. On the server thread without it: BattleRegistry.
+     */
+    fun capture(match: Match, result: MatchResult, battleId: UUID?, facts: (() -> BattleFacts?)? = null): MatchSnapshot? = runCatching {
         if (!MatchTelemetry.isCapturing()) return null
-        val stashed = MatchTelemetry.takeFacts(match.id.toString())
         val onThread = MatchTelemetry.onServerThread()
-        val facts = stashed ?: if (battleId != null && onThread) {
-            runCatching { BattleRegistry.getBattle(battleId) }.getOrNull()?.let { factsOf(it, result.battleLog) }
-        } else null
+        val facts = if (!onThread) null else (facts?.let { f -> runCatching(f).getOrNull() } ?: battleId?.let { id ->
+            runCatching { BattleRegistry.getBattle(id) }.getOrNull()?.let { factsOf(it, result.battleLog) }
+        })
         build(match, result.winnerUuids.firstOrNull(), result.loserUuids.firstOrNull(), result.reason.name, battleId, facts,
             needsFacts = battleId != null && facts == null && !onThread, draw = result.draw)
     }.getOrNull()

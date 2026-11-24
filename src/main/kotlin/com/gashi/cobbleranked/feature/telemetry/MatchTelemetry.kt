@@ -15,7 +15,7 @@ import javax.sql.DataSource
 /**
  * 2.4.0 · Match telemetry runtime (anti win-trade plan v2, §3.1).
  *
- * The match close only ever calls [submit] / [noteV1] / [noteElo] / [stashFacts]: O(1), never throws, never
+ * The match close only ever calls [prefetch] / [submit] / [noteV1] / [noteElo]: O(1), never throws, never
  * waits. Everything else (protocol analysis, gzip, SQL) runs on ONE daemon thread of its own, with ONE
  * database connection of its own (separate pool of size 1, 1 s to get it). No connection, a slow database
  * or a full queue only lose telemetry rows; the game pool, ELO, rewards and the transfer never see it.
@@ -27,6 +27,9 @@ import javax.sql.DataSource
  *
  * /rankedadmin historial reads through a THIRD pool of size 1 (never the game pool), one query at a time
  * per server ([readHistory] answers «busy» otherwise).
+ *
+ * 2.4.3 · Retention runs on a FOURTH pool of size 1 and a thread of its own ([purgeLoop]): a slow or stuck
+ * purge statement never delays a row, the writers heartbeat or the schema check.
  */
 object MatchTelemetry {
 
@@ -35,6 +38,7 @@ object MatchTelemetry {
     private class Runtime(
         val pool: DataSource,
         val reader: DataSource?,
+        val purgePool: DataSource?,
         val scope: String,
         val mysql: Boolean,
         val serverId: String,
@@ -47,13 +51,12 @@ object MatchTelemetry {
         @Volatile var schemaReady = false
         val extras = ConcurrentHashMap<String, TelemetryStore.Extras>()
         val extrasAt = ConcurrentHashMap<String, Long>()
-        /** Battle facts read on the server thread by the Cobblemon end events, picked up by MatchCapture. */
-        val facts = ConcurrentHashMap<String, Pair<MatchCapture.BattleFacts, Long>>()
         val pendingCopies = AtomicInteger()
         /** Deferred battle reads asked for at the close (prefetch), joined by submit in endMatch's finally. */
         val pending = ConcurrentHashMap<String, Pending>()
         val readers = Semaphore(1)
         @Volatile var thread: Thread? = null
+        @Volatile var purgeThread: Thread? = null
     }
 
     /** One deferred read: [done] = the snapshot with its facts (server task ran), [submitted] = endMatch reached finally. */
@@ -89,6 +92,9 @@ object MatchTelemetry {
     private val failed = AtomicLong()
     private val written = AtomicLong()
     @Volatile private var lastWarn = 0L
+    /** Drops already reported in the log (the writer thread reports them, never the producer). */
+    @Volatile private var reportedDrops = 0L
+    @Volatile private var lastDropLog = 0L
 
     /** Most protocol entries copied per match (newest kept); over it log_stats is marked partial. */
     internal const val MAX_LOG_ENTRIES = 20_000
@@ -96,12 +102,18 @@ object MatchTelemetry {
     private const val PURGE_EVERY_MS = 6 * 3_600_000L
     private const val PURGE_RETRY_MS = 10 * 60_000L
     private const val PURGE_BATCH = 500
+    /** Pause between two purge batches (the purge thread yields the database to everything else). */
+    private const val PURGE_PAUSE_MS = 200L
 
     // ---- test-only fault injection (never set in production code) ----
     /** Each write sleeps this long before running (simulates a slow database). */
     @Volatile internal var testWriteDelayMs = 0L
     /** Each write throws (simulates a dead database). */
     @Volatile internal var testWriteFails = false
+    /** Writers heartbeat period (tests shorten it). */
+    @Volatile internal var testBeatEveryMs = 0L
+    /** Runs before each purge statement on the purge thread (tests stall it). */
+    @Volatile internal var testPurgeHook: (() -> Unit)? = null
 
     /**
      * Name of this server in rows and in `writers`: telemetry.serverId when set, else the id of the queue
@@ -135,18 +147,24 @@ object MatchTelemetry {
             return
         }
         val reader = runCatching { db.separatePool("CobbleRanked-historial") }.getOrNull()
-        startWith(ds, s, db.isMySql, serverName(), modVersion, c.queueSize.coerceIn(10, 10_000), capture = c.enabled, reader = reader)
+        val purge = runCatching { db.separatePool("CobbleRanked-purga") }.getOrNull()
+        startWith(ds, s, db.isMySql, serverName(), modVersion, c.queueSize.coerceIn(10, 10_000), capture = c.enabled, reader = reader, purge = purge)
     }
 
     /** Also used by tests with a SQLite data source. */
     internal fun startWith(
         ds: DataSource, scope: String, mysql: Boolean, serverId: String, version: String, queueSize: Int,
-        capture: Boolean = true, reader: DataSource? = null
+        capture: Boolean = true, reader: DataSource? = null, purge: DataSource? = null
     ) {
         if (rt != null) return
-        val r = Runtime(ds, reader, scope, mysql, serverId, version, capture, queueSize)
+        val r = Runtime(ds, reader, purge, scope, mysql, serverId, version, capture, queueSize)
         rt = r
         r.thread = Thread({ loop(r) }, "CobbleRanked-Telemetria").apply { isDaemon = true; start() }
+        if (purge != null) {
+            r.purgeThread = Thread({ purgeLoop(r) }, "CobbleRanked-Telemetria-purga").apply { isDaemon = true; priority = Thread.MIN_PRIORITY; start() }
+        } else {
+            CobbleRankedMod.logger.warn("[Telemetria] sin pool de purga: los registros de protocolo no se purgarán en este arranque")
+        }
         CobbleRankedMod.logger.info(
             if (capture) "[Telemetria] arrancando: ámbito=$scope servidor=$serverId versión=$version cola=$queueSize"
             else "[Telemetria] captura desactivada en battle.yaml: solo esquema y latido (ámbito=$scope servidor=$serverId versión=$version)"
@@ -160,15 +178,6 @@ object MatchTelemetry {
 
     /** True once every table of the scope exists; /rankedadmin historial answers «pendiente» until then. */
     fun isReady(): Boolean = rt?.let { it.admitting && it.schemaReady } == true
-
-    /** Battle facts read by the Cobblemon end event on the server thread (victory, flee). */
-    fun stashFacts(matchId: String, facts: MatchCapture.BattleFacts?) = safe {
-        val r = capturing() ?: return@safe
-        if (facts == null) return@safe
-        r.facts[matchId] = facts to System.currentTimeMillis()
-    }
-
-    internal fun takeFacts(matchId: String): MatchCapture.BattleFacts? = rt?.facts?.remove(matchId)?.first
 
     /** v1 verdict of the match (called by BattleCoordinator once WinTradeGuard answered). */
     fun noteV1(matchId: String, season: String?, voided: Boolean, reason: String?) = safe {
@@ -254,33 +263,31 @@ object MatchTelemetry {
         }
     }
 
-    private fun countDrop() {
-        val n = dropped.incrementAndGet()
-        if (n == 1L || n % 50 == 0L) CobbleRankedMod.logger.warn("[Telemetria] cola llena: descartadas $n filas (las más viejas)")
+    /** Producer side: count only. The writer thread logs it ([reportDrops]): a blocked log never reaches the close. */
+    private fun countDrop() { dropped.incrementAndGet() }
+
+    private fun reportDrops(now: Long) {
+        val n = dropped.get()
+        if (n == reportedDrops) return
+        if (reportedDrops != 0L && now - lastDropLog < 60_000L) return
+        reportedDrops = n; lastDropLog = now
+        CobbleRankedMod.logger.warn("[Telemetria] cola llena: descartadas $n filas (las más viejas)")
     }
 
     private inline fun safe(block: () -> Unit) {
         try { block() } catch (_: Throwable) {}
     }
 
-    /** A retention pass in progress: one batch per idle turn of the writer (see [loop]). */
-    private class Purge(val seasons: ArrayDeque<String>, val endedBefore: Long) {
-        var orphansDone = false
-        var deleted = 0
-    }
-
     private fun loop(r: Runtime) {
         var lastBeat = 0L
-        var nextPurge = 0L
-        var purge: Purge? = null
         while (rt === r && (r.admitting || r.queue.isNotEmpty())) {
-            val wait = if (purge != null) 50L else 1_000L
-            val j = try { r.queue.poll(wait, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) { if (!r.admitting) break else null }
+            val j = try { r.queue.poll(200L, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) { if (!r.admitting) break else null }
             if (rt !== r) break
             val now = System.currentTimeMillis()
             if (r.admitting) {
                 // Writers heartbeat first and on its own: it must not depend on the match tables nor on capture.
-                if (now - lastBeat >= 60_000L) {
+                val every = testBeatEveryMs.takeIf { it > 0 } ?: 60_000L
+                if (now - lastBeat >= every) {
                     try {
                         withConn(r) { c ->
                             TelemetryStore.createWritersTable(c, r.scope, r.mysql)
@@ -288,7 +295,7 @@ object MatchTelemetry {
                         }
                         lastBeat = now
                     } catch (e: Throwable) {
-                        lastBeat = now - 50_000L   // retry in ~10 s
+                        lastBeat = now - (every - minOf(every, 10_000L))   // retry in ~10 s
                         warn("latido: ${e.javaClass.simpleName}: ${e.message}")
                     }
                 }
@@ -301,15 +308,6 @@ object MatchTelemetry {
                         warn("esquema pendiente: ${e.javaClass.simpleName}: ${e.message}")
                     }
                 }
-                if (r.schemaReady && purge == null && now >= nextPurge) {
-                    try {
-                        purge = startPurge(r, now)
-                        if (purge == null) nextPurge = now + PURGE_EVERY_MS
-                    } catch (e: Throwable) {
-                        warn("purga de registros falló: ${e.message}")
-                        nextPurge = now + PURGE_RETRY_MS
-                    }
-                }
             }
             if (j != null) {
                 try {
@@ -319,24 +317,8 @@ object MatchTelemetry {
                     failed.incrementAndGet()
                     warn("fila ${j.snap.matchId} perdida: ${e.javaClass.simpleName}: ${e.message}")
                 }
-            } else if (purge != null && r.admitting) {
-                // Retention only when no row is waiting (the poll came back empty) and after the heartbeat
-                // check above: ONE batch, then back to the queue. A long backlog never delays rows or writers.
-                val p = purge
-                try {
-                    if (!purgeStep(r, p)) {
-                        if (p.deleted > 0) CobbleRankedMod.logger.info(
-                            "[Telemetria] purgados ${p.deleted} registros de protocolo (temporadas cerradas hace más de ${keepDays()} días)"
-                        )
-                        purge = null
-                        nextPurge = now + PURGE_EVERY_MS
-                    }
-                } catch (e: Throwable) {
-                    warn("purga de registros falló: ${e.message}")
-                    purge = null
-                    nextPurge = now + PURGE_RETRY_MS
-                }
             }
+            reportDrops(now)
             pruneExtras(r, now)
         }
     }
@@ -367,47 +349,74 @@ object MatchTelemetry {
 
     private fun keepDays(): Int = runCatching { cfg.logKeepDaysAfterSeason }.getOrDefault(30).coerceAtLeast(1)
 
+    private fun purgeAlive(r: Runtime) = rt === r && r.admitting
+
     /**
-     * Retention (plan §3.1): the protocol logs of a season are kept while it runs and for
-     * logKeepDaysAfterSeason days after it CLOSES. The close is a persisted fact: the first time this thread
-     * sees the season inactive in `seasons` it records that moment in wt_<scope>_season_closed (never before
-     * the real close, at most PURGE_EVERY_MS after it, so retention only ever runs long). Seasons not recorded
-     * as closed (the running one, one whose state is unknown) are never purged; rows without a season and
-     * orphans go by age. Each pass runs one batch per idle turn of the writer. Null = nothing to do.
+     * 2.4.3 · Retention thread (plan §3.1): one pass at start (once the schema exists) and every
+     * PURGE_EVERY_MS, 10 min after a failure. Everything on the purge pool, never the writer's connection:
+     * a stuck purge statement only stops the purge.
      */
-    private fun startPurge(r: Runtime, now: Long): Purge? {
+    private fun purgeLoop(r: Runtime) {
+        var next = 0L
+        while (purgeAlive(r)) {
+            val now = System.currentTimeMillis()
+            if (r.schemaReady && now >= next) {
+                next = try {
+                    val n = purgePass(r)
+                    if (n > 0) CobbleRankedMod.logger.info(
+                        "[Telemetria] purgados $n registros de protocolo (temporadas cerradas hace más de ${keepDays()} días)"
+                    )
+                    System.currentTimeMillis() + PURGE_EVERY_MS
+                } catch (_: InterruptedException) {
+                    break
+                } catch (e: Throwable) {
+                    if (purgeAlive(r)) warn("purga de registros falló: ${e.javaClass.simpleName}: ${e.message}")
+                    System.currentTimeMillis() + PURGE_RETRY_MS
+                }
+            }
+            try { Thread.sleep(1_000L) } catch (_: InterruptedException) { break }
+        }
+    }
+
+    /**
+     * One retention pass: the protocol logs of a season are kept while it runs and for
+     * logKeepDaysAfterSeason days after it CLOSES. The close is a persisted fact: the first time this thread
+     * sees the season inactive in `seasons` it records that moment in wt_<scope>_season_closed (read first,
+     * time taken after the read: never before the real close, at most PURGE_EVERY_MS after it, so retention
+     * only ever runs long). Seasons not recorded as closed are never purged; rows without a season and
+     * orphans go by age. Batches of PURGE_BATCH with a pause between them. Returns the rows deleted.
+     */
+    private fun purgePass(r: Runtime): Int {
         val auth = ServiceLocator.seasonManager?.isSeasonAuthority == true
-        if (!auth && r.scope == "red") return null
-        val before = now - keepDays() * 86_400_000L
-        val seasons = withConn(r) { c ->
-            TelemetryStore.markClosedSeasons(c, r.scope, r.mysql, now)
+        if (!auth && r.scope == "red") return 0
+        val ds = r.purgePool ?: return 0
+        testPurgeHook?.invoke()
+        val before = System.currentTimeMillis() - keepDays() * 86_400_000L
+        val seasons = ds.connection.use { c ->
+            TelemetryStore.markClosedSeasons(c, r.scope, r.mysql)
             TelemetryStore.seasonsClosedBefore(c, r.scope, before)
         }
-        return Purge(ArrayDeque(seasons), before)
-    }
-
-    /** One batch of [p]; false when the pass is complete. */
-    private fun purgeStep(r: Runtime, p: Purge): Boolean {
-        val batch = PURGE_BATCH
-        val season = p.seasons.firstOrNull()
-        if (season != null) {
-            val n = withConn(r) { c -> TelemetryStore.purgeBatch(c, r.scope, season, p.endedBefore, batch) }
-            p.deleted += n
-            if (n < batch) p.seasons.removeFirst()
-        } else if (!p.orphansDone) {
-            val n = withConn(r) { c -> TelemetryStore.purgeBatch(c, r.scope, null, p.endedBefore, batch) }
-            p.deleted += n
-            if (n < batch) p.orphansDone = true
+        var deleted = 0
+        for (season in seasons + listOf<String?>(null)) {
+            while (purgeAlive(r)) {
+                testPurgeHook?.invoke()
+                val n = ds.connection.use { c -> TelemetryStore.purgeBatch(c, r.scope, season, before, PURGE_BATCH) }
+                deleted += n
+                if (n < PURGE_BATCH) break
+                Thread.sleep(PURGE_PAUSE_MS)
+            }
         }
-        return p.seasons.isNotEmpty() || !p.orphansDone
+        return deleted
     }
 
+    @Volatile private var lastPrune = 0L
+
+    /** 2.4.3 · Expiry once a minute whatever the volume (a few leftovers expire too). */
     private fun pruneExtras(r: Runtime, now: Long) {
-        if (r.extrasAt.size >= 64) {
-            r.extrasAt.entries.removeIf { e -> (now - e.value > 30 * 60_000L).also { old -> if (old) r.extras.remove(e.key) } }
-        }
-        if (r.facts.size >= 16) r.facts.entries.removeIf { e -> now - e.value.second > 10 * 60_000L }
-        if (r.pending.size >= 16) r.pending.entries.removeIf { e -> now - e.value.at > 10 * 60_000L }
+        if (now - lastPrune < 60_000L) return
+        lastPrune = now
+        r.extrasAt.entries.removeIf { e -> (now - e.value > 30 * 60_000L).also { old -> if (old) r.extras.remove(e.key) } }
+        r.pending.entries.removeIf { e -> now - e.value.at > 10 * 60_000L }
     }
 
     private fun warn(msg: String) {
@@ -454,14 +463,15 @@ object MatchTelemetry {
         val r = rt ?: return
         r.admitting = false
         val t = r.thread
+        r.purgeThread?.interrupt()
         try { t?.join(drainMs) } catch (_: InterruptedException) {}
         rt = null
         if (t?.isAlive == true) t.interrupt()
         val left = r.queue.size
         r.queue.clear()
-        r.extras.clear(); r.extrasAt.clear(); r.facts.clear(); r.pending.clear()
+        r.extras.clear(); r.extrasAt.clear(); r.pending.clear()
         // Closing Hikari can wait on a stuck JDBC call: never on the calling (server) thread.
-        val pools = listOfNotNull(r.pool, r.reader).filterIsInstance<AutoCloseable>()
+        val pools = listOfNotNull(r.pool, r.reader, r.purgePool).distinct().filterIsInstance<AutoCloseable>()
         if (pools.isNotEmpty()) {
             Thread({ pools.forEach { p -> runCatching { p.close() } } }, "CobbleRanked-Telemetria-cierre")
                 .apply { isDaemon = true; start() }
@@ -474,7 +484,8 @@ object MatchTelemetry {
     internal fun resetForTest() {
         stop(0)
         dropped.set(0); failed.set(0); written.set(0)
-        testWriteDelayMs = 0; testWriteFails = false; testExecutor = null
+        testWriteDelayMs = 0; testWriteFails = false; testExecutor = null; testBeatEveryMs = 0; testPurgeHook = null
+        reportedDrops = 0; lastDropLog = 0; lastPrune = 0
         MatchCapture.testBattleReader = null
         lastWarn = 0
     }

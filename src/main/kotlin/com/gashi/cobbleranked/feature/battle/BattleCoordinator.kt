@@ -311,7 +311,15 @@ class BattleCoordinator(
         }
     }
 
-    fun endMatch(matchId: UUID, result: MatchResult) {
+    /**
+     * [battleFacts] = telemetry reader of a battle the caller still holds (Cobblemon end events, server thread):
+     * run only after the idempotency guard below admitted this close.
+     */
+    fun endMatch(
+        matchId: UUID,
+        result: MatchResult,
+        battleFacts: (() -> com.gashi.cobbleranked.feature.telemetry.MatchCapture.BattleFacts?)? = null
+    ) {
         // Idempotency guard: prevent duplicate endMatch processing (race condition)
         if (!endingMatches.add(matchId)) {
             CobbleRankedMod.logger.debug("endMatch already in progress for match $matchId, skipping duplicate call")
@@ -357,7 +365,7 @@ class BattleCoordinator(
         // the verdict and EndHandler. The row is queued in `finally`, once the v1 verdict and ELO are noted.
         val telemetry = try {
             com.gashi.cobbleranked.feature.telemetry.MatchCapture.capture(
-                match, result, (currentState as? MatchState.InProgress)?.battleId ?: matchBattles[matchId]
+                match, result, (currentState as? MatchState.InProgress)?.battleId ?: matchBattles[matchId], battleFacts
             )?.also { com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.prefetch(it) }
         } catch (_: Throwable) { null }
 
@@ -380,12 +388,11 @@ class BattleCoordinator(
                     com.gashi.cobbleranked.feature.battle.WinTradeGuard.Verdict.ALLOW
                 }
                 try {
-                    val battleCreated = currentState is MatchState.InProgress
-                    val seasonV1 = when {
-                        !battleCreated -> null
-                        match.type != MatchType.RANKED -> seasonAtClose
-                        else -> match.seasonName
-                    }
+                    // 2.4.3 · The season v1 was actually asked to book: from the same decision evaluateWinTrade
+                    // takes (null when it allowed without a booking, e.g. a draw, or booked seasonless).
+                    val seasonV1 = endHandler.winTradeSeason(
+                        match, result, battleCreated = currentState is MatchState.InProgress, seasonAtClose = seasonAtClose
+                    )
                     com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.noteV1(
                         match.id.toString(), seasonV1, winTrade.voided, winTrade.reason.name
                     )

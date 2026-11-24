@@ -121,18 +121,19 @@ class TelemetryRound2Test {
         assertEquals(true, one("SELECT turns FROM wt_zz2_match") { it.getInt(1); it.wasNull() }, "turns unknown (NULL), never read late")
     }
 
-    // ---- H5 · the protocol copy the end event made is kept, never copied again ----
+    // ---- H5 (2.4.3, regresión) · telemetry keeps ONE unmodifiable copy of its own, never the MATCH_ENDED list ----
     @Test
-    fun ownedProtocolCopyIsKeptByReference() {
-        val small = List(10) { "|turn|$it" }
-        val (kept, cut) = MatchCapture.boundedLog(small, null)
-        assertSame(small, kept); assertEquals(false, cut)
+    fun protocolCopyIsOwnedAndImmutable() {
+        val shared = ArrayList(List(10) { "|turn|$it" })
+        val (kept, cut) = MatchCapture.boundedLog(shared)
+        assertNotSame(shared, kept); assertEquals(shared, kept); assertEquals(false, cut)
+        shared.removeIf { it.endsWith("3") }                       // a MATCH_ENDED subscriber filters in place
+        assertEquals(10, kept!!.size, "our copy is unchanged")
+        assertTrue(runCatching { (kept as MutableList<String>).add("x") }.isFailure, "and cannot be changed")
         val big = List(MatchTelemetry.MAX_LOG_ENTRIES + 5) { "|l|$it" }
-        val (tail, cut2) = MatchCapture.boundedLog(big, null)
+        val (tail, cut2) = MatchCapture.boundedLog(big)
         assertEquals(true, cut2); assertEquals(MatchTelemetry.MAX_LOG_ENTRIES, tail!!.size); assertEquals("|l|5", tail.first())
-        val live = ArrayList(small)
-        val (copy, cut3) = MatchCapture.boundedLog(null, live)
-        assertNotSame(live, copy); assertEquals(small, copy); assertEquals(false, cut3)
+        assertEquals(null to false, MatchCapture.boundedLog(null))
     }
 
     // ---- H30 (regresión de H5) · a protocol cut at capture has an unknown sha256, never the tail's ----
@@ -197,11 +198,11 @@ class TelemetryRound2Test {
             add("nul-old", null, 200); add("nul-new", null, 90_000)
             TelemetryStore.insertLog(c, "zzp", false, "orphan-old", "COBBLEMON", p, 300)
             seasons(c, "S4" to 1, "S5" to 1)
-            TelemetryStore.markClosedSeasons(c, "zzp", false, now = 1_000)
+            TelemetryStore.markClosedSeasons(c, "zzp", false) { 1_000 }
             assertEquals(emptyList(), TelemetryStore.seasonsClosedBefore(c, "zzp", Long.MAX_VALUE), "nothing closed yet")
             seasons(c, "S4" to 0)                                   // S4 closes; first seen closed at t=50 000
-            TelemetryStore.markClosedSeasons(c, "zzp", false, now = 50_000)
-            TelemetryStore.markClosedSeasons(c, "zzp", false, now = 80_000)   // re-run keeps the first sighting
+            TelemetryStore.markClosedSeasons(c, "zzp", false) { 50_000 }
+            TelemetryStore.markClosedSeasons(c, "zzp", false) { 80_000 }   // re-run keeps the first sighting
             // Cut 40 000: S4 closed at 50 000 is still within retention although its rows are from t≈100.
             assertEquals(emptyList(), TelemetryStore.seasonsClosedBefore(c, "zzp", 40_000))
             assertEquals(listOf("S4"), TelemetryStore.seasonsClosedBefore(c, "zzp", 60_000))
@@ -230,7 +231,7 @@ class TelemetryRound2Test {
             }
             c.commit(); c.autoCommit = true
         }
-        MatchTelemetry.startWith(ds, "zzq", false, "pruebas", "2.4.2", 50)
+        MatchTelemetry.startWith(ds, "zzq", false, "pruebas", "2.4.2", 50, purge = ds)
         assertTrue(waitFor(3_000) { MatchTelemetry.isReady() })
         // Rows submitted while the purge is draining are written promptly.
         repeat(5) { MatchTelemetry.submitNow(deferred().copy(matchId = "new-$it", seasonStarted = "S5", needsFacts = false), null) }

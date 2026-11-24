@@ -25,20 +25,6 @@ class MatchTelemetryTest {
     private lateinit var dbFile: File
     private lateinit var ds: SQLiteDataSource
 
-    /** Stands for the game pool with every connection taken: any borrow blocks, which the test detects. */
-    private class ExhaustedPool : DataSource {
-        @Volatile var borrows = 0
-        override fun getConnection(): Connection { borrows++; Thread.sleep(30_000); error("pool timeout") }
-        override fun getConnection(u: String?, p: String?): Connection = getConnection()
-        override fun getLogWriter(): PrintWriter? = null
-        override fun setLogWriter(out: PrintWriter?) {}
-        override fun setLoginTimeout(seconds: Int) {}
-        override fun getLoginTimeout() = 0
-        override fun getParentLogger(): Logger = Logger.getGlobal()
-        override fun <T : Any?> unwrap(iface: Class<T>?): T = throw UnsupportedOperationException()
-        override fun isWrapperFor(iface: Class<*>?) = false
-    }
-
     @BeforeTest
     fun setUp() {
         MatchTelemetry.resetForTest()
@@ -105,8 +91,7 @@ class MatchTelemetryTest {
     }
 
     @Test
-    fun slowDatabaseWithTheGamePoolTakenKeepsTheCloseInstant() {
-        val gamePool = ExhaustedPool()
+    fun slowDatabaseKeepsTheTelemetryHandOffInstant() {
         MatchTelemetry.startWith(ds, "zzt", false, "pruebas", "2.4.0", 5)
         assertTrue(waitFor(3_000) { MatchTelemetry.isReady() })
         MatchTelemetry.testWriteDelayMs = 10_000
@@ -118,7 +103,7 @@ class MatchTelemetryTest {
             override val isOnThread = false
             override fun execute(task: Runnable) { tasks += task }
         }
-        MatchCapture.testBattleReader = { MatchCapture.BattleFacts(4, emptyMap(), List(30_000) { "|turn|$it" }.let { MatchCapture.boundedLog(it, null).first }, true) }
+        MatchCapture.testBattleReader = { MatchCapture.BattleFacts(4, emptyMap(), List(30_000) { "|turn|$it" }.let { MatchCapture.boundedLog(it).first }, true) }
         // What BattleCoordinator / EndHandler call on every close, 100 times, against a 10 s database.
         val t0 = System.nanoTime()
         repeat(100) { i ->
@@ -138,7 +123,6 @@ class MatchTelemetryTest {
         assertTrue(tasks.size <= 32, "deferred reads waiting: ${tasks.size}")
         while (true) tasks.poll()?.run() ?: break
         assertTrue(ms < 500, "100 closes took $ms ms with a 10 s database")
-        assertEquals(0, gamePool.borrows, "telemetry never borrows from the game pool")
         // The bounded queue (5) dropped the oldest instead of growing or blocking.
         assertTrue(MatchTelemetry.stats().third >= 90, "dropped ${MatchTelemetry.stats().third}")
         // Shutdown gives the worker its drain budget and returns.
