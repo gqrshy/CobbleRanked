@@ -106,11 +106,7 @@ class PendingRewardsGui(
     }
 
     private fun cleanupStaleRestrictions() {
-        if (!com.gashi.cobbleranked.feature.restriction.RestrictionService.isRestricted(player.uuid)) return
-        val inQueue = ServiceLocator.queueManager.isInQueue(player.uuid)
-        val inMatch = ServiceLocator.battleCoordinator.isInMatch(player.uuid)
-        if (!inQueue && !inMatch) {
-            com.gashi.cobbleranked.feature.restriction.RestrictionService.clear(player.uuid)
+        if (com.gashi.cobbleranked.feature.restriction.StaleRestriction.clearIfStale(player.uuid)) {
             CobbleRankedMod.logger.info("[PendingRewardsGui] Cleared stale restriction for ${player.uuid}")
         }
     }

@@ -189,14 +189,8 @@ object PlayerConnectionListener {
      * This handles edge cases where restrictions might persist due to crashes or bugs.
      */
     private fun cleanupStaleRestrictions(uuid: UUID) {
-        if (!RestrictionService.isRestricted(uuid)) return
-
-        val isInQueue = ServiceLocator.queueManager.isInQueue(uuid)
-        val isInMatch = ServiceLocator.battleCoordinator.isInMatch(uuid)
-
-        if (!isInQueue && !isInMatch) {
+        if (com.gashi.cobbleranked.feature.restriction.StaleRestriction.clearIfStale(uuid)) {
             CobbleRankedMod.logger.info("[Cleanup] Cleared stale restriction for player $uuid (not in queue/match)")
-            RestrictionService.clear(uuid)
         }
     }
 

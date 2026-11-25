@@ -36,4 +36,25 @@ class PvpGuardTest {
     fun noAttackerEntityIsNoPlayer() {
         assertTrue(PvpGuard.playerOf(null) == null)
     }
+
+    /** 2.4.20 · own arrows and potions still hurt; author-less damage a player may cause never hurts a ranked player. */
+    @Test
+    fun selfDamageIsAllowedAndUnattributedDamageIsBlockedOnlyInRanked() {
+        RestrictionService.setLevel(ranked, RestrictionLevel.QUEUE)
+        assertFalse(PvpGuard.blocks(ranked, ranked), "own arrow / own potion")
+        assertFalse(PvpGuard.cancels(ranked, ranked, unattributed = false))
+        assertTrue(PvpGuard.cancels(ranked, null, unattributed = true), "poison tick / bed explosion / lightning")
+        assertFalse(PvpGuard.cancels(ranked, null, unattributed = false), "fall, lava, mobs: untouched")
+        assertFalse(PvpGuard.cancels(other, null, unattributed = true), "outside ranked: untouched")
+        assertTrue(PvpGuard.cancels(ranked, other, unattributed = false))
+    }
+
+    /** 2.4.20 · a host waiting for its cross-region rival keeps READY_CHECK (and the PvP block) when it opens a menu. */
+    @Test
+    fun aPendingCrossRegionMatchIsNotAStaleRestriction() {
+        val no: (UUID) -> Boolean = { false }
+        assertFalse(StaleRestriction.isStale(ranked, inQueue = no, inMatch = no, crossRegionPending = { it == ranked }))
+        assertTrue(StaleRestriction.isStale(ranked, inQueue = no, inMatch = no, crossRegionPending = no))
+        assertFalse(StaleRestriction.isStale(ranked, inQueue = { true }, inMatch = no, crossRegionPending = no))
+    }
 }

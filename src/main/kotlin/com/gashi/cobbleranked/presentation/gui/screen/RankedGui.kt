@@ -69,14 +69,7 @@ class RankedGui(private val player: ServerPlayerEntity) : SimpleGui(LangService.
      * This prevents the bug where restrictions persist after failed queue attempts.
      */
     private fun cleanupStaleRestrictions() {
-        if (!RestrictionService.isRestricted(player.uuid)) return
-
-        val isInQueue = ServiceLocator.queueManager.isInQueue(player.uuid)
-        val isInMatch = ServiceLocator.battleCoordinator.isInMatch(player.uuid)
-
-        if (!isInQueue && !isInMatch) {
-            RestrictionService.clear(player.uuid)
-        }
+        com.gashi.cobbleranked.feature.restriction.StaleRestriction.clearIfStale(player.uuid)
     }
 
     fun loadItems() {

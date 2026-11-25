@@ -36,14 +36,7 @@ class CasualGui(private val player: ServerPlayerEntity) : SimpleGui(LangService.
      * Clear restrictions if player is not actually in queue or match.
      */
     private fun cleanupStaleRestrictions() {
-        if (!RestrictionService.isRestricted(player.uuid)) return
-
-        val isInQueue = ServiceLocator.queueManager.isInQueue(player.uuid)
-        val isInMatch = ServiceLocator.battleCoordinator.isInMatch(player.uuid)
-
-        if (!isInQueue && !isInMatch) {
-            RestrictionService.clear(player.uuid)
-        }
+        com.gashi.cobbleranked.feature.restriction.StaleRestriction.clearIfStale(player.uuid)
     }
 
     fun loadItems() {
