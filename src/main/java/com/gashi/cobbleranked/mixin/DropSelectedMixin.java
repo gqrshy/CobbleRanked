@@ -1,6 +1,7 @@
 package com.gashi.cobbleranked.mixin;
 
 import com.gashi.cobbleranked.feature.restriction.RestrictionService;
+import com.gashi.cobbleranked.integration.fabric.InventarioSync;
 import net.minecraft.server.network.ServerPlayerEntity;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -19,9 +20,10 @@ public class DropSelectedMixin {
         ServerPlayerEntity player = (ServerPlayerEntity) (Object) this;
         if (RestrictionService.INSTANCE.shouldBlockItemDrop(player.getUuid())) {
             cir.setReturnValue(false);
-            player.playerScreenHandler.syncState();
+            // 2.4.43 · never the creative cursor (InventarioSync)
+            InventarioSync.reenviar(player, player.playerScreenHandler);
             if (player.currentScreenHandler != player.playerScreenHandler) {
-                player.currentScreenHandler.syncState();
+                InventarioSync.reenviar(player, player.currentScreenHandler);
             }
         }
     }

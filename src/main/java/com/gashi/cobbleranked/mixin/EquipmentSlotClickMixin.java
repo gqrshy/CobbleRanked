@@ -2,6 +2,7 @@ package com.gashi.cobbleranked.mixin;
 
 import com.gashi.cobbleranked.feature.restriction.RestrictionService;
 import com.gashi.cobbleranked.infrastructure.lang.LangService;
+import com.gashi.cobbleranked.integration.fabric.InventarioSync;
 import net.minecraft.network.packet.c2s.play.ClickSlotC2SPacket;
 import net.minecraft.screen.slot.Slot;
 import net.minecraft.server.network.ServerPlayNetworkHandler;
@@ -88,7 +89,8 @@ public class EquipmentSlotClickMixin {
     @Unique
     private void blockAndSync(CallbackInfo ci) {
         player.sendMessage(LangService.INSTANCE.getText("restriction_equipment_change_blocked"), false);
-        player.currentScreenHandler.syncState();
+        // 2.4.43 · never the creative cursor (InventarioSync)
+        InventarioSync.reenviar(player, player.currentScreenHandler);
         ci.cancel();
     }
 
