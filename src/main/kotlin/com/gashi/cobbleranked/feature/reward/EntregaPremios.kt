@@ -283,21 +283,32 @@ object EntregaPremios {
      */
     class Reserva internal constructor(internal val fila: PendingReward, internal val nota: DiarioEntregas.Entrada, val nombre: String)
 
+    /** One player's prize to reserve: owner, name for the logs, configured commands. */
+    data class Pedido(val dueno: UUID, val nombre: String, val cmds: List<String>)
+
     /**
-     * Any thread. null = nothing reserved (not a payout server, no commands, or a prize too big for one row): the
-     * caller pays live as before 2.4.33.
+     * Any thread. Reserves the prizes of one match together: every note goes to the diary in ONE call (one write), so
+     * a stop never keeps one player's prize and drops the other's. A stop under way does not refuse it: the notes are
+     * written all the same and the next start inserts them. Players missing from the result get nothing reserved (not
+     * a payout server, no commands, or a prize too big for one row): the caller pays them live as before 2.4.33.
      */
-    fun reservarPremio(dueno: UUID, nombre: String, cmds: List<String>): Reserva? {
-        val validos = cmds.filter { it.isNotBlank() }
-        if (validos.isEmpty() || apagando || !WinTradeGuard.esServidorDePago()) return null
-        if (partir(validos).size != 1) return null
-        val f = fila(dueno, validos, System.currentTimeMillis(), TIPO_APLAZADO)
-        val n = nota(f, nombre)
-        tomar(f.id) // before the note exists: the pass over the notes never sees it free while the match pays it
-        if (!diario.anotarSiempre(listOf(n))) {
-            CobbleRankedMod.logger.error("[Entrega] match prize ${f.id} of $nombre noted in memory only, the disk refused it")
+    fun reservarPremios(pedidos: List<Pedido>): Map<UUID, Reserva> {
+        if (!WinTradeGuard.esServidorDePago()) return emptyMap()
+        val ahora = System.currentTimeMillis()
+        val reservas = LinkedHashMap<UUID, Reserva>()
+        for (p in pedidos) {
+            val validos = p.cmds.filter { it.isNotBlank() }
+            if (validos.isEmpty() || partir(validos).size != 1 || reservas.containsKey(p.dueno)) continue
+            val f = fila(p.dueno, validos, ahora, TIPO_APLAZADO)
+            reservas[p.dueno] = Reserva(f, nota(f, p.nombre), p.nombre)
         }
-        return Reserva(f, n, nombre)
+        if (reservas.isEmpty()) return reservas
+        // held before the notes exist: the pass over the notes never sees them free while the match pays them
+        reservas.values.forEach { tomar(it.fila.id) }
+        if (!diario.anotarSiempre(reservas.values.map { it.nota })) {
+            CobbleRankedMod.logger.error("[Entrega] match prizes ${reservas.values.joinToString { it.fila.id }} noted in memory only, the disk refused them")
+        }
+        return reservas
     }
 
     /**

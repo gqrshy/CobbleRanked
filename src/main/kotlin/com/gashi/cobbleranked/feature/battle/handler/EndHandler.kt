@@ -182,16 +182,17 @@ class EndHandler(
 
         // 2.4.33 · Both prizes are noted on disk BEFORE the rating is written: a stop during the pauses below keeps the
         // rating change and, with it, the prizes (the next start puts them in the mailbox). Paid once at the end.
-        val reservas = HashMap<java.util.UUID, com.gashi.cobbleranked.feature.reward.EntregaPremios.Reserva>()
+        // Both in one call (one write of the notes): a stop never keeps one prize and drops the other.
+        var reservas: Map<java.util.UUID, com.gashi.cobbleranked.feature.reward.EntregaPremios.Reserva> = emptyMap()
         var reservasEntregadas = false
         if (!winTrade.voided && !isCrossServerBattle) {
-            for ((uuid, cmds) in listOf(winnerUuid to config.rewards.victoryCommands, loserUuid to config.rewards.defeatCommands)) {
-                val nombre = getPlayer(uuid)?.name?.string ?: uuid.toString()
-                try {
-                    com.gashi.cobbleranked.feature.reward.EntregaPremios.reservarPremio(uuid, nombre, cmds)?.let { reservas[uuid] = it }
-                } catch (e: Exception) {
-                    CobbleRankedMod.logger.error("[EndHandler] could not reserve the prize of $nombre ($uuid) for match ${match.id}", e)
-                }
+            val pedidos = listOf(winnerUuid to config.rewards.victoryCommands, loserUuid to config.rewards.defeatCommands).map { (uuid, cmds) ->
+                com.gashi.cobbleranked.feature.reward.EntregaPremios.Pedido(uuid, getPlayer(uuid)?.name?.string ?: uuid.toString(), cmds)
+            }
+            try {
+                reservas = com.gashi.cobbleranked.feature.reward.EntregaPremios.reservarPremios(pedidos)
+            } catch (e: Exception) {
+                CobbleRankedMod.logger.error("[EndHandler] could not reserve the prizes of match ${match.id}", e)
             }
         }
         try {

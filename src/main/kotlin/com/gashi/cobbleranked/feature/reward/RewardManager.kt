@@ -79,7 +79,10 @@ class RewardManager(
         }
         // Atomic claim: returns commands only if we successfully claimed (prevents double claims).
         // 2.3.0 · The owner is part of the same atomic update on every path (mailbox and Buzón ticket alike).
-        val commands = rewardRepo.tryClaimForOwnerAndGetCommands(rewardId, player.uuid, emision, huella)
+        // 2.4.33 · not cancellable: a menu closed while the database writes the claim must not skip the delivery below
+        val commands = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            rewardRepo.tryClaimForOwnerAndGetCommands(rewardId, player.uuid, emision, huella)
+        }
         if (commands == null) {
             CobbleRankedMod.logger.info("[Rewards] tryClaimAndGetCommands returned null for $rewardId — already claimed or row missing")
             if (avisar && !player.isRemoved) {
@@ -386,7 +389,9 @@ class RewardManager(
         }
 
         // Try to claim (atomic operation prevents double claims)
-        if (!ServiceLocator.missionRepository.claimMilestone(player.uuid, milestoneId)) {
+        // 2.4.33 · not cancellable: a menu closed while the database writes the mark must not skip the delivery below
+        // (everything after this call runs without suspending)
+        if (!kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { ServiceLocator.missionRepository.claimMilestone(player.uuid, milestoneId) }) {
             CobbleRankedMod.logger.info("[Rewards] Milestone $milestoneId already claimed by ${player.uuid}")
             if (avisar && !player.isRemoved) {
                 player.sendMessage(LangService.getText("reward_claim_fail_already"))

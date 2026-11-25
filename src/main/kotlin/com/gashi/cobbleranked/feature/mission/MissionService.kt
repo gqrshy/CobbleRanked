@@ -202,7 +202,9 @@ class MissionService(
 
         val definition = findMissionDefinition(missionId)
 
-        if (!repository.tryClaimMission(player.uuid, missionId)) return false
+        // 2.4.33 · not cancellable: a menu closed while the database writes the claim must not skip the delivery below
+        // (everything after this call runs without suspending)
+        if (!kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { repository.tryClaimMission(player.uuid, missionId) }) return false
 
         // 2.4.33 · claimed: the commands are run (or queued in the mailbox) whatever happens to the player now
         if (definition == null) {
