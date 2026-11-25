@@ -81,6 +81,51 @@ class DiarioEntregasTest {
     }
 
     @Test
+    fun `a notes file that cannot be read is never written over, and is merged once it can be read`() {
+        val archivo = Files.createTempDirectory("diario").resolve("notas.jsonl")
+        Files.createDirectory(archivo) // a folder where the file should be: it exists but cannot be read
+        val d = DiarioEntregas(archivo)
+        val nueva = entrada("nueva", listOf("rksobra 1 minecraft:stone b64:AAAA"))
+        assertEquals(false, d.anotarSiempre(listOf(nueva)))
+        assertTrue(d.hay("nueva"))
+        assertTrue(d.sucio())
+        assertEquals(false, d.anotar(entrada("estricta"))) // a claim note is refused while the file is unread
+        assertEquals(false, d.hay("estricta"))
+        // the disk comes back holding the notes it had
+        Files.delete(archivo)
+        val vieja = DiarioEntregas.Entrada(DiarioEntregas.INSERTAR, "vieja", null, "12345678-1234-1234-1234-123456789abc", "x", listOf("give x"), 7, "combate")
+        assertTrue(DiarioEntregas(archivo).anotar(vieja))
+        assertTrue(d.reescribirSiSucio())
+        assertEquals(false, d.sucio())
+        assertEquals(listOf(vieja, nueva), DiarioEntregas(archivo).todas())
+        assertEquals("combate", DiarioEntregas(archivo).todas().first().fila)
+    }
+
+    @Test
+    fun `a failed write is redone later even when the list became empty`() {
+        val archivo = Files.createTempDirectory("diario").resolve("notas.jsonl")
+        val d = DiarioEntregas(archivo)
+        val a = entrada("a")
+        assertTrue(d.anotar(a))
+        val tmp = archivo.resolveSibling("notas.jsonl.tmp")
+        Files.createDirectory(tmp) // the temporary file cannot be written: every write fails
+        assertEquals(false, d.quitar(a))
+        assertTrue(d.sucio())
+        assertEquals(listOf(a), DiarioEntregas(archivo).todas()) // the disk still holds the note
+        Files.delete(tmp)
+        assertTrue(d.reescribirSiSucio())
+        assertEquals(false, d.sucio())
+        assertEquals(emptyList(), DiarioEntregas(archivo).todas())
+    }
+
+    @Test
+    fun `notes written before 2_4_32 have no row type`() {
+        val archivo = Files.createTempDirectory("diario").resolve("notas.jsonl")
+        Files.write(archivo, listOf("{\"tipo\":\"insertar\",\"id\":\"sobra_red~1\",\"cmds\":[\"rksobra 1 minecraft:stone b64:AAAA\"],\"ts\":5}"))
+        assertEquals(null, DiarioEntregas(archivo).todas().single().fila)
+    }
+
+    @Test
     fun `claim marks are unique and fit the reward_type column`() {
         val a = EntregaPremios.marcaNueva(5, 1_764_000_000_000)
         assertNotEquals(a, EntregaPremios.marcaNueva(6, 1_764_000_000_000))

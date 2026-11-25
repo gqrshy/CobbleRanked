@@ -470,9 +470,11 @@ object ServiceLocator {
         if (!initialized) return
         // 2.3.33 · recovery queue first, while modScope (ticket re-reads) and the database are still alive (Codex cierre 31)
         try { com.gashi.cobbleranked.presentation.command.AdminCommand.pararRecuperacion() } catch (_: Throwable) {}
-        // 2.4.29 · stored stacks claimed but not handed over yet, and their background writes, before the scope dies
+        // 2.4.32 · no stored-stack claim starts from now on (a flag, no I/O: game tasks are cancelled right after)
         try { com.gashi.cobbleranked.feature.reward.EntregaPremios.alApagar() } catch (_: Throwable) {}
         modScope.cancel()
+        // 2.4.32 · the notes file is written only once the game tasks are cancelled (Codex cierre 12, H197)
+        try { com.gashi.cobbleranked.feature.reward.EntregaPremios.alApagarFinal() } catch (_: Throwable) {}
         TurnTimerService.shutdown()
         BattleTimerService.shutdown()
         PlayerTimerService.shutdown()

@@ -84,6 +84,10 @@ class SqlRewardRepository(private val db: SqlDatabase) : RewardRepository {
     internal fun splitCommands(raw: String?): List<String> = partirComandos(raw)
 
     companion object {
+        /** Parameters: uuid, length and value of the stored-stack prefix, length and value of the match-prize prefix. */
+        internal const val SQL_BORRAR_JUGADOR =
+            "DELETE FROM pending_rewards WHERE uuid = ? AND SUBSTR(id, 1, ?) <> ? AND SUBSTR(id, 1, ?) <> ?"
+
         /** Pure (tested): SOH-separated rows as written; legacy `;` rows with any «scdk unavez» tail kept whole. */
         internal fun partirComandos(raw: String?): List<String> {
             if (raw.isNullOrEmpty()) return emptyList()
@@ -110,8 +114,15 @@ class SqlRewardRepository(private val db: SqlDatabase) : RewardRepository {
             rewardId, uuid.toString()
         ) { true } ?: false
 
+    // 2.4.32 · rows that hold the player's own items (stored stacks) or a match prize he left before receiving are
+    // not rank/season prizes: a staff reset must never delete them, nothing rebuilds them (Codex cierre 12)
     override suspend fun deleteAllForPlayer(uuid: UUID): Int =
-        db.execute("DELETE FROM pending_rewards WHERE uuid = ?", uuid.toString())
+        db.execute(
+            SQL_BORRAR_JUGADOR,
+            uuid.toString(),
+            com.gashi.cobbleranked.feature.reward.EntregaPremios.PREFIJO.length, com.gashi.cobbleranked.feature.reward.EntregaPremios.PREFIJO,
+            com.gashi.cobbleranked.feature.reward.EntregaPremios.PREFIJO_COMBATE.length, com.gashi.cobbleranked.feature.reward.EntregaPremios.PREFIJO_COMBATE
+        )
 
     override suspend fun deleteExpired(maxAgeMillis: Long): Int {
         val cutoff = System.currentTimeMillis() - maxAgeMillis

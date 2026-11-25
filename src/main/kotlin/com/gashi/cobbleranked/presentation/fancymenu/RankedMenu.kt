@@ -1349,6 +1349,8 @@ object RankedMenu {
                 }
                 com.gashi.cobbleranked.feature.reward.EntregaPremios.esSobrante(r.id) ->
                     Desc("Objetos guardados", "No cabían en tu inventario", resumenComandos(r.commands), "minecraft:chest")
+                r.id.startsWith(com.gashi.cobbleranked.feature.reward.EntregaPremios.PREFIJO_COMBATE) ->
+                    Desc("Premio de combate", "Saliste antes de recibirlo", resumenComandos(r.commands), "minecraft:chest")
                 else -> Desc("Premio ${r.rewardType}", temporada(r.seasonName), resumenComandos(r.commands), "minecraft:chest")
             }
         }

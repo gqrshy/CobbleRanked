@@ -408,9 +408,10 @@ class EndHandler(
         sendWinTradeNotices(winTrade, winner, loser)
 
         // Execute reward commands (never for a voided win-trade match)
+        // 2.4.32 · by UUID, online or not: a player gone by now gets the prize in the mailbox (Codex cierre 12)
         if (!winTrade.voided) {
-            winner?.let { executeRewardCommands(it, config.rewards.victoryCommands) }
-            loser?.let { executeRewardCommands(it, config.rewards.defeatCommands) }
+            executeRewardCommands(winnerUuid, winner, config.rewards.victoryCommands)
+            executeRewardCommands(loserUuid, loser, config.rewards.defeatCommands)
         }
     }
 
@@ -447,21 +448,33 @@ class EndHandler(
      * Execute reward commands for a player with placeholder replacement.
      * Placeholders: {player} -> player name, {uuid} -> player UUID
      */
-    private fun executeRewardCommands(player: ServerPlayerEntity, commands: List<String>) {
+    private fun executeRewardCommands(uuid: java.util.UUID, antes: ServerPlayerEntity?, commands: List<String>) {
         if (commands.isEmpty()) return
         val server = ServiceLocator.server ?: return
-        val safeName = player.name.string.replace(Regex("[;|&$()<>`\\\\]"), "")
-
-        val processed = commands.map { cmd ->
-            cmd.replace("{player}", safeName).replace("{uuid}", player.uuidAsString)
-        }
         // Called from the BattleCoordinator coroutine: commands must run on the server thread (Bukkit rejects
         // async dispatch and plugins mutate state). Season, rank and milestone rewards already do this.
         // 2.4.27 · a traveller is sent home seconds later: what does not fit goes to the mailbox, never the host's floor
         server.execute {
             // 2.4.31 · the entity of NOW (a traveller may have reconnected during the result pauses): give finds
             // the player by name, the capture must watch the same entity
-            val actual = server.playerManager.getPlayer(player.uuid) ?: player
+            // 2.4.32 · nobody with that UUID here now: `give` would find no receiver. The commands go to the
+            // mailbox as they are configured; the claim fills {player}/{uuid} in for whoever claims it.
+            val actual = server.playerManager.getPlayer(uuid)
+            if (actual == null) {
+                val nombre = antes?.name?.string ?: uuid.toString()
+                val ok = try {
+                    com.gashi.cobbleranked.feature.reward.EntregaPremios.aplazarPremio(uuid, nombre, "combate", commands)
+                } catch (e: Exception) {
+                    com.gashi.cobbleranked.CobbleRankedMod.logger.error("[Rewards] end-of-battle prize of $nombre ($uuid) could not be queued: $commands", e)
+                    false
+                }
+                if (ok) com.gashi.cobbleranked.CobbleRankedMod.logger.info("[Rewards] $nombre ($uuid) left before the end-of-battle prize: queued in the mailbox")
+                return@execute
+            }
+            val safeName = actual.name.string.replace(Regex("[;|&$()<>`\\\\]"), "")
+            val processed = commands.map { cmd ->
+                cmd.replace("{player}", safeName).replace("{uuid}", actual.uuidAsString)
+            }
             com.gashi.cobbleranked.feature.reward.EntregaPremios.entregando(actual, "combate") {
                 processed.forEach {
                     try {

@@ -53,6 +53,9 @@ import java.util.UUID
 object EntregaPremios {
     const val PREFIJO = "sobra_"
     const val TIPO = "sobrante"
+    /** 2.4.32 · A match prize whose player was gone when it was paid: an ordinary mailbox row (payout servers claim it). */
+    const val PREFIJO_COMBATE = "combate_"
+    const val TIPO_COMBATE = "combate"
 
     /** Internal command word of a stored stack: `rksobra <count> <item id> <stack data>`. Never dispatched. */
     const val MARCA = "rksobra"
@@ -217,23 +220,45 @@ object EntregaPremios {
 
     // ------------------------------------------------------------------ storing rows
 
-    private fun fila(dueno: UUID, cmds: List<String>, ahora: Long) = PendingReward(
-        id = idNuevo(ambito(), dueno, ahora, java.util.concurrent.ThreadLocalRandom.current().nextLong()),
+    fun idCombate(dueno: UUID, ahora: Long, azar: Long): String =
+        "$PREFIJO_COMBATE${dueno.toString().take(8)}_${ahora.toString(36)}_${(azar and Long.MAX_VALUE).toString(36)}"
+
+    private fun fila(dueno: UUID, cmds: List<String>, ahora: Long, tipo: String) = PendingReward(
+        id = java.util.concurrent.ThreadLocalRandom.current().nextLong().let {
+            if (tipo == TIPO_COMBATE) idCombate(dueno, ahora, it) else idNuevo(ambito(), dueno, ahora, it)
+        },
         uuid = dueno,
         seasonName = "",
-        rewardType = TIPO,
+        rewardType = tipo,
         commands = cmds,
         createdAt = ahora
     )
 
     private fun nota(f: PendingReward, nombre: String) =
-        DiarioEntregas.Entrada(DiarioEntregas.INSERTAR, f.id, null, f.uuid.toString(), nombre, f.commands, f.createdAt)
+        DiarioEntregas.Entrada(DiarioEntregas.INSERTAR, f.id, null, f.uuid.toString(), nombre, f.commands, f.createdAt, f.rewardType)
 
     private fun deNota(e: DiarioEntregas.Entrada): PendingReward? {
         val id = e.id ?: return null
         val dueno = try { UUID.fromString(e.uuid) } catch (t: Throwable) { return null }
         val cmds = e.cmds?.takeIf { it.isNotEmpty() } ?: return null
-        return PendingReward(id = id, uuid = dueno, seasonName = "", rewardType = TIPO, commands = cmds, createdAt = if (e.ts > 0) e.ts else System.currentTimeMillis())
+        val tipo = e.fila ?: TIPO
+        return PendingReward(id = id, uuid = dueno, seasonName = "", rewardType = tipo, commands = cmds, createdAt = if (e.ts > 0) e.ts else System.currentTimeMillis())
+    }
+
+    /**
+     * 2.4.32 · The prize of a match whose player is not on this server when it is paid: its commands (placeholders
+     * untouched, the claim fills them in) become an ordinary mailbox row, through the same notes as stored stacks.
+     * Server thread. Only a payout server queues it (Pruebas shares the database and must never queue real prizes).
+     */
+    fun aplazarPremio(dueno: UUID, nombre: String, origen: String, cmds: List<String>): Boolean {
+        val validos = cmds.filter { it.isNotBlank() }
+        if (validos.isEmpty()) return false
+        if (!WinTradeGuard.esServidorDePago()) {
+            CobbleRankedMod.logger.warn("[Entrega] $origen: $nombre ($dueno) left before the prize, not queued: not a payout server")
+            return false
+        }
+        guardar(dueno, nombre, origen, validos, avisar = false, tipo = TIPO_COMBATE)
+        return true
     }
 
     /**
@@ -241,9 +266,9 @@ object EntregaPremios {
      * write, which also drops [fuera] when given), then the inserts in the background. Every insert leaves an existing
      * row untouched, so whoever repeats it (this job, the pass over the notes, the next start) never doubles a stack.
      */
-    private fun guardar(dueno: UUID, nombre: String, origen: String, cmds: List<String>, avisar: Boolean, fuera: DiarioEntregas.Entrada? = null) {
+    private fun guardar(dueno: UUID, nombre: String, origen: String, cmds: List<String>, avisar: Boolean, fuera: DiarioEntregas.Entrada? = null, tipo: String = TIPO) {
         val ahora = System.currentTimeMillis()
-        val filas = partir(cmds).map { fila(dueno, it, ahora) }
+        val filas = partir(cmds).map { fila(dueno, it, ahora, tipo) }
         val notas = filas.map { nota(it, nombre) }
         if (!diario.anotarSiempre(notas, fuera)) {
             CobbleRankedMod.logger.error("[Entrega] $origen: the notes of ${filas.joinToString { it.id }} ($nombre) are in memory only, the disk refused them")
@@ -302,6 +327,8 @@ object EntregaPremios {
 
     private suspend fun procesarDiario() {
         val repo = ServiceLocator.rewardRepository
+        // A write that failed earlier (an empty list included) gets another chance before anything else.
+        if (!diario.reescribirSiSucio()) CobbleRankedMod.logger.warn("[Entrega] notes: the notes file is still behind memory")
         for (e in diario.todas()) {
             if (apagando) return
             val id = e.id ?: continue
@@ -521,18 +548,21 @@ object EntregaPremios {
 
     // ------------------------------------------------------------------ server stop
 
-    /**
-     * SERVER_STOPPING, on the server thread. No claim starts any more; nothing is awaited: every pending row lives in
-     * a note (disk), and a note the disk refused earlier gets one more write.
-     */
+    /** SERVER_STOPPING, on the server thread, before the game tasks are cancelled: no claim starts any more. No I/O. */
     fun alApagar() {
         apagando = true
+    }
+
+    /**
+     * 2.4.32 · SERVER_STOPPING, AFTER the game tasks were cancelled (the disk is never waited on before that): every
+     * pending row lives in a note, and a disk that is behind memory (a failed write, an empty list included) gets one
+     * more write.
+     */
+    fun alApagarFinal() {
         try {
-            val n = diario.todas().size
-            if (n > 0) {
-                if (diario.reescribir()) CobbleRankedMod.logger.info("[Entrega] stop: $n note(s) left for the next start")
-                else CobbleRankedMod.logger.error("[Entrega] stop: COULD NOT WRITE $n note(s) to disk: ${diario.todas()}")
-            }
+            val notas = diario.todas()
+            if (!diario.reescribirSiSucio()) CobbleRankedMod.logger.error("[Entrega] stop: COULD NOT WRITE ${notas.size} note(s) to disk: $notas")
+            else if (notas.isNotEmpty()) CobbleRankedMod.logger.info("[Entrega] stop: ${notas.size} note(s) left for the next start")
         } catch (t: Throwable) {
             CobbleRankedMod.logger.error("[Entrega] stop: notes", t)
         }
