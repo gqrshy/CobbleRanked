@@ -83,18 +83,34 @@ object EntregaPremios {
      * floor next to [player] into the mailbox. Returns how many stacks went to the mailbox.
      */
     fun entregando(player: ServerPlayerEntity?, origen: String, bloque: () -> Unit): Int {
-        val server = ServiceLocator.server
-        if (player == null || player.isRemoved || server == null || !server.isOnThread || activa != null) {
-            bloque()
-            return 0
-        }
-        val c = Captura(player)
-        activa = c
+        val c = empezar(player)
         try {
             bloque()
         } finally {
-            activa = null
+            if (c != null) activa = null
         }
+        return if (c == null) 0 else recoger(c as Captura, origen)
+    }
+
+    /**
+     * Two-step form for a mixin (HEAD / RETURN of one method): starts taking note of the stacks that land next to
+     * [player]; null = nothing started (off the server thread, player gone, or a capture already running).
+     */
+    fun empezar(player: ServerPlayerEntity?): Any? {
+        val server = ServiceLocator.server
+        if (player == null || player.isRemoved || server == null || !server.isOnThread || activa != null) return null
+        return Captura(player).also { activa = it }
+    }
+
+    /** Ends a capture started with [empezar] and stores what it saw. */
+    fun terminar(token: Any?, origen: String): Int {
+        val c = token as? Captura ?: return 0
+        if (activa === c) activa = null
+        return recoger(c, origen)
+    }
+
+    private fun recoger(c: Captura, origen: String): Int {
+        val player = c.jugador
         val cmds = ArrayList<String>()
         for (e in c.vistos) {
             try {

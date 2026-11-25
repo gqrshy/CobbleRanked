@@ -2,12 +2,14 @@ package com.gashi.cobbleranked.mixin;
 
 import com.gashi.cobbleranked.CobbleRankedMod;
 import com.gashi.cobbleranked.feature.restriction.RestrictionService;
+import com.gashi.cobbleranked.feature.reward.EntregaPremios;
 import com.gashi.cobbleranked.presentation.gui.CobbleRankedManagedScreen;
 import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.screen.ScreenHandler;
 import net.minecraft.screen.slot.SlotActionType;
 import net.minecraft.server.network.ServerPlayerEntity;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
@@ -24,6 +26,31 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  */
 @Mixin(ScreenHandler.class)
 public class InventoryClickMixin {
+
+    @Unique
+    private Object cobbleranked$cierre;
+
+    /**
+     * 2.4.28 · Closing a screen with a stack on the cursor and no room for it spills the stack on the floor. A player
+     * who cannot pick up (READY_CHECK / ARENA) would lose it, so that spill goes to the ranked mailbox instead.
+     */
+    @Inject(method = "onClosed", at = @At("HEAD"))
+    private void cobbleranked$onClosedHead(PlayerEntity player, CallbackInfo ci) {
+        if (player instanceof ServerPlayerEntity serverPlayer
+            && !((ScreenHandler) (Object) this).getCursorStack().isEmpty()
+            && RestrictionService.INSTANCE.shouldBlockItemPickup(serverPlayer.getUuid())) {
+            this.cobbleranked$cierre = EntregaPremios.INSTANCE.empezar(serverPlayer);
+        }
+    }
+
+    @Inject(method = "onClosed", at = @At("RETURN"))
+    private void cobbleranked$onClosedReturn(PlayerEntity player, CallbackInfo ci) {
+        Object token = this.cobbleranked$cierre;
+        if (token != null) {
+            this.cobbleranked$cierre = null;
+            EntregaPremios.INSTANCE.terminar(token, "cursor");
+        }
+    }
 
     @Inject(
         method = "onSlotClick",
