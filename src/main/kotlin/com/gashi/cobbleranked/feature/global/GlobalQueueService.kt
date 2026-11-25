@@ -427,8 +427,8 @@ class GlobalQueueService(
                 ServiceLocator.modScope.launch {
                     delay(2000)
                     // Cancelled during the pause (cleanupLocal dropped the departure): stay home.
-                    if (departingFor(traveller.uuid) != matchId) return@launch
-                    io { sendToServer(traveller.uuid, host, matchId, goingHome = false) }
+                    // Checked again on [io], ordered with the cancel's record cleanup below.
+                    io { if (departingFor(traveller.uuid) == matchId) sendToServer(traveller.uuid, host, matchId, goingHome = false) }
                 }
             }
         }
@@ -472,6 +472,9 @@ class GlobalQueueService(
             .forEach { (uuid, _) ->
                 server.playerManager.getPlayer(uuid)?.sendMessage(Text.literal("§e[Ranked] §fEl combate se ha cancelado ($reason). Sin penalización."))
                 cleanupLocal(uuid)
+                // No trip happened: drop the travel record, unless the transfer was requested meanwhile (then the
+                // host needs it to send them back).
+                io { if (outgoing.values.none { o -> o.player == uuid }) redis.del(keyTravel(uuid)) }
             }
         // Traveller side, still here: free them. The travel record stays: if the transfer still completes,
         // the host uses it to send them straight back.

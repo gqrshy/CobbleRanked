@@ -30,9 +30,9 @@ object DeathListener {
 
         MusicService.stopAll(player)
 
-        // Clear restrictions, except while a cross-region match waits for its rival or this player leaves for it
-        // (2.4.21: dying there must not lift the ranked PvP block, see PvpGuard)
-        if (ServiceLocator.globalQueue?.isBusy(uuid) != true) RestrictionService.clear(uuid)
+        // Clear restrictions (so the death drops are not cancelled). The ranked PvP block of a player whose
+        // cross-region match is still being set up stays on through GlobalQueueService.isBusy (PvpGuard.inRanked).
+        RestrictionService.clear(uuid)
 
         // Remove from queue (no cooldown for death)
         ServiceLocator.queueManager.removeFromQueue(uuid, applyQueueJoinCooldown = false)
