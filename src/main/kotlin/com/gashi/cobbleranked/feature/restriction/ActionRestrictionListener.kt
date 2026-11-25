@@ -2,6 +2,7 @@ package com.gashi.cobbleranked.feature.restriction
 
 import com.cobblemon.mod.common.block.PCBlock
 import com.gashi.cobbleranked.infrastructure.lang.LangService
+import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents
 import net.fabricmc.fabric.api.event.player.AttackEntityCallback
 import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents
@@ -188,10 +189,10 @@ object ActionRestrictionListener {
                 return@register ActionResult.FAIL
             }
 
-            // PvP check
+            // PvP check (2.4.19: attacker or target in any ranked phase, see PvpGuard)
             if (entity is PlayerEntity) {
-                if (RestrictionService.shouldBlockPvp(uuid)) {
-                    player.sendMessage(LangService.getText("listener_cannot_pvp"), false)
+                if (RestrictionService.shouldBlockPvp(uuid) || PvpGuard.blocks(entity.uuid, uuid)) {
+                    PvpGuard.tell(player)
                     return@register ActionResult.FAIL
                 }
             } else {
@@ -202,6 +203,15 @@ object ActionRestrictionListener {
             }
 
             ActionResult.PASS
+        }
+
+        // 2.4.19 · Every damage path, not only melee: arrows, tridents, thrown potions, pets.
+        ServerLivingEntityEvents.ALLOW_DAMAGE.register { entity, source, _ ->
+            if (entity !is ServerPlayerEntity) return@register true
+            val attacker = PvpGuard.playerBehind(source) ?: return@register true
+            if (!PvpGuard.blocks(entity.uuid, attacker.uuid)) return@register true
+            if (attacker !== entity) PvpGuard.tell(attacker)
+            false
         }
     }
 
