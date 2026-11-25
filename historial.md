@@ -6,8 +6,9 @@
 - **Codex:** cierres 15-27 (`E:/tmp/ranked-wt-fase1/codex-pvp24NN`), H178 y H218-H227 arreglados; **cierre 27 CERRADO «Sin hallazgos»** (2.4.45, 33281c3, diff completo leído). Riesgos aceptados en `E:/tmp/ranked-wt-fase1/aceptados.md` (solo creativo).
 - **Verificado:** build + 33 ficheros de tests verdes (los de telemetría Round1/4/16 fallan a veces con el PC cargado y pasan solos; código sin tocar); Pruebas con 2.4.45 (md5 c8c6d0fd…, Done 17:15 UTC, 0 errores de CobbleRanked). Sin prueba en juego del creativo (la guardia de RAM no dejó abrir el cliente).
 - **Armado** 17:23 UTC: `plan-ranked2445-{Kanto,KalosFabric}.txt` (2.4.18 → 2.4.45, «ARMADO … 1 jars»). Entra en el reinicio diario: Kanto 03:30 y Kalos 03:40 hora RD (07:30/07:40 UTC) del 26-11.
-- **Pendiente:** tras el reinicio, `mc-logs.sh kanto grep cobbleranked` (y kalos) sin errores; nota para jugadores del PvP solo con el OK de Felix. Tarjetas de #ranked-control + motor de señales: conversación «Ranked: tarjetas #ranked-control + motor de señales» (encargo `E:/tmp/relevos/2026-11-25-ranked-control.md`).
-Cierre: queda abierta — comprobación de logs tras el reinicio del 26-11 y la novedad (lo decide Felix); #ranked-control en la conversación «Ranked: tarjetas #ranked-control + motor de señales»
+- **Novedad:** «En ranked nadie puede atacarte ni pierdes objetos» (servidor/cambio, 3 puntos) en vista previa en «diseño-pruebas» (msg 1575201597913309329). **OK de Felix 25-11 17:35 UTC: publicar tras el reinicio.** Tarea programada de esta conversación (8657d2dd, 26-11 04:23 hora RD = 08:23 UTC; solo vive mientras la app siga abierta): comprueba `aplica-ranked2445-*.out` y los logs, y solo entonces publica con los mismos argumentos sin `--muestra`.
+- **Pendiente:** tras el reinicio, `mc-logs.sh kanto grep cobbleranked` (y kalos) sin errores, y publicar la novedad. Tarjetas de #ranked-control + motor de señales: conversación «Ranked: tarjetas #ranked-control + motor de señales» (encargo `E:/tmp/relevos/2026-11-25-ranked-control.md`).
+Cierre: queda abierta — esta conversación («relevo ranked objetos»): comprobar logs tras el reinicio del 26-11 y publicar la novedad (tarea programada 8657d2dd; si no saltó, hacerlo a mano); #ranked-control en la conversación «Ranked: tarjetas #ranked-control + motor de señales»
 
 ## 2026-11-25 05:30 UTC · 2.4.19-2.4.26 PvP nunca activo en ranked · CERRADA en la entrada de 17:30 UTC
 - **Felix:** «podemos hacer algo para que el pvp no esté nunca activo a los jugadores que están en ranked?». Decidido por Claude: CobbleRanked lo bloquea él mismo, sin config (PvpGuard): en cola, ready check, arena, partida registrada o partida entre regiones preparándose (isBusy) nadie le hace daño a un jugador ni él a otro (golpe, flecha, poción, mascota). Trampas sin autor (lava, TNT, dispensadores) fuera de alcance (aceptados.md).
@@ -340,6 +341,9 @@ Cierre: queda abierta — relevo (encargo E:/tmp/relevos/2026-11-24-ranked-buzon
 
 
 ## Estado actual
+- **25-11 17:35 UTC:** **2.4.45** (sin PvP en ranked + sin pérdida de objetos/premios) en Pruebas; **armada en Kanto y
+  Kalos** para el reinicio del 26-11 07:30/07:40 UTC (`plan-ranked2445-*`). Después: logs sin errores y publicar la
+  novedad «En ranked nadie puede atacarte ni pierdes objetos» (OK de Felix dado). Ver entrada «2026-11-25 17:30 UTC».
 - **11-11 01:12 UTC:** **2.1.18** (el vigilante ya no juega el turno de los jugadores) en Pruebas y local; **armada en
   Kanto y Kalos** con SCShowdownNode 1.0.17 para el reinicio del 11-11 07:30/07:40 UTC (`plan-cambio1011-*`).
 - **09-11 00:08 UTC:** **2.1.16** (lista de prohibidos con forma) corre en Pruebas Hetzner (md5 `a2a6456d…`) y en el
