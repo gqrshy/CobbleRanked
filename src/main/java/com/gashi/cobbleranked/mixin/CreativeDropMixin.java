@@ -12,8 +12,10 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
  * 2.4.27 · Throwing a stack out of the creative inventory (slot &lt; 0) while drops are restricted: the action is
- * ignored at the packet, before any stack is created. That stack never came from a server slot, so nothing is given
- * back and nothing is destroyed.
+ * ignored at the packet, before any stack is created.
+ * 2.4.29 · The creative client sends a throw as two packets (the drop, and the slot it emptied): refusing only the
+ * drop left the slot emptied. While drops are restricted EVERY creative inventory action is ignored and the client is
+ * put back in sync with the server inventory, so nothing is created, moved or destroyed.
  */
 @Mixin(ServerPlayNetworkHandler.class)
 public class CreativeDropMixin {
@@ -26,8 +28,9 @@ public class CreativeDropMixin {
         if (this.player == null || !this.player.server.isOnThread()) {
             return;
         }
-        if (packet.slot() < 0 && RestrictionService.INSTANCE.shouldBlockItemDrop(this.player.getUuid())) {
+        if (RestrictionService.INSTANCE.shouldBlockItemDrop(this.player.getUuid())) {
             ci.cancel();
+            this.player.playerScreenHandler.syncState();
         }
     }
 }

@@ -67,6 +67,13 @@ class RewardManager(
             if (avisar) ServiceLocator.server?.execute { if (!player.isRemoved) player.sendMessage(net.minecraft.text.Text.literal("§cLos premios de ranked se cobran en Kanto o Kalos.")) }
             return false
         }
+        // 2.4.29 · Stored stacks are never dispatched as commands: same atomic claim, then straight into the inventory
+        // of the live player, the rest back to the mailbox; a server stop in between writes them back (EntregaPremios).
+        if (sobrante) {
+            return EntregaPremios.cobrar(player, rewardId, avisar, alEntregar) {
+                rewardRepo.tryClaimForOwnerAndGetCommands(rewardId, player.uuid, emision, huella)
+            }
+        }
         // Atomic claim: returns commands only if we successfully claimed (prevents double claims).
         // 2.3.0 · The owner is part of the same atomic update on every path (mailbox and Buzón ticket alike).
         val commands = rewardRepo.tryClaimForOwnerAndGetCommands(rewardId, player.uuid, emision, huella)
@@ -92,12 +99,6 @@ class RewardManager(
         // (Arclight/Bukkit plugins routinely handle offline targets via UUID/name).
         val safeName = player.name.string.replace(Regex("[;|&$()<>`\\\\]"), "")
         val uuid = player.uuid.toString()
-
-        if (sobrante) {
-            // Stored stacks are never dispatched as commands: they go straight into the inventory, the rest back to the mailbox.
-            ServiceLocator.server?.execute { EntregaPremios.devolver(player, rewardId, commands, avisar, alEntregar) }
-            return true
-        }
 
         ServiceLocator.server?.execute {
             val toRun = commands.filter { it.trim().removePrefix("/").isNotBlank() } // same filter as the claim check

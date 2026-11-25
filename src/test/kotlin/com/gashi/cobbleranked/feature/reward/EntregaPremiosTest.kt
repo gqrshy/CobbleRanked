@@ -53,4 +53,25 @@ class EntregaPremiosTest {
         assertNull(EntregaPremios.leer("rksobra 3 cobblemon:rare_candy"))
         assertNull(EntregaPremios.leer(""))
     }
+
+    @Test
+    fun `rows are cut by bytes, not characters, and keep every stack in order`() {
+        val ancho = EntregaPremios.comando(1, "minecraft:writable_book", "ñ".repeat(20_000)) // 2 bytes per char
+        assertTrue(ancho.length < EntregaPremios.MAX_FILA && EntregaPremios.bytes(ancho) > 40_000)
+        val cmds = listOf(ancho, ancho, EntregaPremios.comando(2, "minecraft:stone", "b64:AAAA"), ancho)
+        val filas = EntregaPremios.partir(cmds)
+        assertEquals(cmds, filas.flatten())
+        assertEquals(3, filas.size)
+        assertTrue(filas.all { f -> f.sumOf { EntregaPremios.bytes(it) + 1 } <= EntregaPremios.MAX_FILA })
+        assertEquals(listOf(listOf("a"), listOf("b")), EntregaPremios.partir(listOf("a", "b"), 2))
+        assertTrue(EntregaPremios.partir(emptyList()).isEmpty())
+    }
+
+    @Test
+    fun `a base64 stack is one line with no separator of the commands column`() {
+        val crudo = "line1" + 10.toChar() + "line2" + 1.toChar()
+        val cmd = EntregaPremios.comando(1, "minecraft:writable_book", EntregaPremios.B64 + java.util.Base64.getEncoder().encodeToString(crudo.toByteArray()))
+        assertFalse(10.toChar() in cmd || 1.toChar() in cmd)
+        assertEquals(1, EntregaPremios.leer(cmd)!!.cantidad)
+    }
 }
