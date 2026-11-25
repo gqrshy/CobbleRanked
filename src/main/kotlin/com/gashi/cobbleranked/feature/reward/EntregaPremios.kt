@@ -278,7 +278,8 @@ object EntregaPremios {
             return
         }
         CobbleRankedMod.logger.warn("[Entrega] $origen: a stack of ${player.name.string} does not fit in a mailbox row, dropped at his feet")
-        player.dropItem(pila.copy(), false, true)
+        // 2.4.44 · as the delivery's emergency drop: only he may pick it up, and it never despawns while he is blocked
+        player.dropItem(pila.copy(), false, true)?.let { it.resetPickupDelay(); it.setOwner(player.uuid); it.setNeverDespawn() }
     }
 
     /**
