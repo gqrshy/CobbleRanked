@@ -19,6 +19,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  * those are our own GUIs (RankedGui, PendingRewardsGui, ...) and their click handlers
  * never actually drop items — they only route to mod logic. Without this exemption a
  * stale arena/queue restriction would silently swallow every reward-claim click.
+ * A cancelled click needs no resync here: the click packet handler compares what the client predicted with the
+ * unchanged server state and sends the difference back.
  */
 @Mixin(ScreenHandler.class)
 public class InventoryClickMixin {
@@ -37,6 +39,14 @@ public class InventoryClickMixin {
         // The cast is safe via instanceof; the mixin runs on the actual handler object.
         boolean isOurs = (Object) this instanceof CobbleRankedManagedScreen;
         if (isOurs) {
+            // 2.4.27 · Our GUIs handle their own buttons before this method runs; what reaches it is a click on the
+            // player's own slots or outside the window. Throwing from there (THROW, or any click outside the window,
+            // which drops the cursor) is refused here, before the stack leaves its slot or the cursor.
+            if ((actionType == SlotActionType.THROW || slotIndex < 0)
+                && RestrictionService.INSTANCE.shouldBlockItemDrop(serverPlayer.getUuid())) {
+                ci.cancel();
+                return;
+            }
             CobbleRankedMod.INSTANCE.getLogger().debug(
                 "[InventoryClickMixin] PASS through (managed GUI) slot={} action={}", slotIndex, actionType
             );

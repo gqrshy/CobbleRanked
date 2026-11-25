@@ -81,6 +81,10 @@ internal data class PremioRk(
                     else -> PremioRk("minecraft:paper", "", "Premio «herreria ${t.getOrNull(2) ?: ""}»", 1, conocido = false)
                 }
                 cmd == "give" && t.size >= 3 -> give(limpio.split(Regex("\\s+"), limit = 3).getOrNull(2) ?: "")
+                // 2.4.27 · a stored overflow stack (EntregaPremios): shown like the give that produced it
+                cmd == com.gashi.cobbleranked.feature.reward.EntregaPremios.MARCA ->
+                    com.gashi.cobbleranked.feature.reward.EntregaPremios.leer(limpio)?.let { give("${it.item} ${it.cantidad}") }
+                        ?: PremioRk("minecraft:chest", "", "Objeto guardado", 1)
                 cmd == "pokegive" || cmd == "pokegiveother" -> pokemon(t.drop(2))
                 // 2.1.12 · `cosmetics admin grant|grantOffline <player> <id>`: the cosmetic's real item and name, read
                 // from SCCosmetics' config on this server. (The sc.titulo branch is gone: no system shows titles.)

@@ -400,6 +400,13 @@ class PendingRewardsGui(
         return when {
             reward.id.startsWith("rank_") -> describeRankReward(reward)
             reward.id.startsWith("season_") -> describeSeasonReward(reward)
+            reward.rewardType == com.gashi.cobbleranked.feature.reward.EntregaPremios.TIPO -> RewardMeta(
+                icon = Items.CHEST,
+                displayName = "§eObjetos guardados",
+                subtitle = "§7No cabían en tu inventario",
+                lore = reward.commands.mapNotNull { com.gashi.cobbleranked.feature.reward.EntregaPremios.leer(it) }
+                    .map { "§f${it.cantidad}× §7${it.item.substringAfter(':').replace('_', ' ')}" }
+            )
             else -> describeGenericReward(reward)
         }
     }

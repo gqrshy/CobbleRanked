@@ -1347,6 +1347,8 @@ object RankedMenu {
                         resumenComandos(r.commands),
                         Fm.id(cfg?.displayItem, "minecraft:nether_star"))
                 }
+                r.rewardType == com.gashi.cobbleranked.feature.reward.EntregaPremios.TIPO ->
+                    Desc("Objetos guardados", "No cabían en tu inventario", resumenComandos(r.commands), "minecraft:chest")
                 else -> Desc("Premio ${r.rewardType}", temporada(r.seasonName), resumenComandos(r.commands), "minecraft:chest")
             }
         }
@@ -1366,8 +1368,13 @@ object RankedMenu {
 
     /** A real prize row on a server that may not pay it (Pruebas): still pending, only refused here. */
     // 2.3.19: milestones too (claimed_milestones is shared with production)
-    private fun bloqueadaAqui(p: Pendiente) = !com.gashi.cobbleranked.feature.battle.WinTradeGuard.esServidorDePago() &&
-        (p is Pendiente.Hito || (p is Pendiente.Fila && !p.reward.id.startsWith(com.gashi.cobbleranked.feature.reward.BilletePremio.PREFIJO_PRUEBA)))
+    private fun bloqueadaAqui(p: Pendiente): Boolean {
+        // 2.4.27 · a stored overflow row is paid on the scope that stored it, payout server or not
+        if (p is Pendiente.Fila && com.gashi.cobbleranked.feature.reward.EntregaPremios.esSobrante(p.reward.id))
+            return !com.gashi.cobbleranked.feature.reward.EntregaPremios.cobrableAqui(p.reward.id)
+        return !com.gashi.cobbleranked.feature.battle.WinTradeGuard.esServidorDePago() &&
+            (p is Pendiente.Hito || (p is Pendiente.Fila && !p.reward.id.startsWith(com.gashi.cobbleranked.feature.reward.BilletePremio.PREFIJO_PRUEBA)))
+    }
 
     /** One reward: the voucher names it, the server re-reads the player's own pending list and claims atomically. */
     private fun reclamar(player: ServerPlayerEntity, vale: String?) {

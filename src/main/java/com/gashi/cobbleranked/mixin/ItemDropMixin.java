@@ -1,5 +1,6 @@
 package com.gashi.cobbleranked.mixin;
 
+import com.gashi.cobbleranked.CobbleRankedMod;
 import com.gashi.cobbleranked.feature.restriction.RestrictionService;
 import net.minecraft.entity.ItemEntity;
 import net.minecraft.entity.player.PlayerEntity;
@@ -11,38 +12,30 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /**
- * Blocks voluntary item drops (Q key, throwing from a screen: retainOwnership = true) while the restriction says so.
- * 2.4.25 · Drops made for the player are never blocked: /give and inventory overflow (reward delivery from the
- * mailbox, milestones, FancyMenu, the ticket, casual missions), a closed screen's cursor and death drops all call
- * dropItem with retainOwnership = false. Cancelling them destroyed the items.
- * 2.4.26 · A blocked drop gives the stack back: by the time dropItem runs, Q / Ctrl+Q (dropSelectedItem) and the
- * screen throw have already taken it out of the inventory, so cancelling alone destroyed it. A full inventory
- * spills the rest through dropItem(stack, false), which is not blocked. Both handlers are resynced because the
- * client already removed the stack on its side.
+ * 2.4.27 · No longer blocks anything. By the time dropItem runs the stack has already left the inventory, so
+ * cancelling here destroyed it (until 2.4.25) and giving it back moved it to another slot, re-dropped it without an
+ * owner or added a creative copy (2.4.26). Voluntary drops are now refused where they start, before the inventory
+ * changes: Q / Ctrl+Q in {@link DropSelectedMixin}, slot and cursor throws in {@link InventoryClickMixin}, the creative
+ * throw in {@link CreativeDropMixin}. This is only a tripwire: a voluntary drop that still gets here while drops are
+ * restricted comes from an origin nobody covers; the item lands (never destroyed) and the log names it.
  */
 @Mixin(PlayerEntity.class)
 public class ItemDropMixin {
 
     @Inject(
         method = "dropItem(Lnet/minecraft/item/ItemStack;ZZ)Lnet/minecraft/entity/ItemEntity;",
-        at = @At("HEAD"),
-        cancellable = true
+        at = @At("HEAD")
     )
     private void cobbleranked$onDropItem(ItemStack stack, boolean throwRandomly, boolean retainOwnership, CallbackInfoReturnable<ItemEntity> cir) {
         PlayerEntity player = (PlayerEntity) (Object) this;
-
-        if (!(player instanceof ServerPlayerEntity serverPlayer)) {
+        if (!(player instanceof ServerPlayerEntity serverPlayer) || !retainOwnership || stack.isEmpty()) {
             return;
         }
-
-        // Only voluntary drops are blocked; overflow and death drops always land.
-        if (retainOwnership && RestrictionService.INSTANCE.shouldBlockItemDrop(serverPlayer.getUuid())) {
-            cir.setReturnValue(null);
-            if (!stack.isEmpty()) serverPlayer.getInventory().offerOrDrop(stack);
-            serverPlayer.playerScreenHandler.syncState();
-            if (serverPlayer.currentScreenHandler != serverPlayer.playerScreenHandler) {
-                serverPlayer.currentScreenHandler.syncState();
-            }
+        if (RestrictionService.INSTANCE.shouldBlockItemDrop(serverPlayer.getUuid())) {
+            CobbleRankedMod.INSTANCE.getLogger().warn(
+                "[ItemDropMixin] voluntary drop of {} x{} by {} reached dropItem while drops are restricted (uncovered origin)",
+                stack.getItem(), stack.getCount(), serverPlayer.getName().getString(), new Throwable("origin")
+            );
         }
     }
 }

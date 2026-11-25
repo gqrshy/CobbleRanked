@@ -207,12 +207,15 @@ class MissionService(
         val uuid = player.uuid.toString()
 
         com.gashi.cobbleranked.ServiceLocator.server?.execute {
-            commands.filter { it.isNotBlank() }.forEach { cmd ->
-                val processed = cmd.replace("{player}", safeName).replace("{uuid}", uuid)
-                try {
-                    com.gashi.cobbleranked.integration.arclight.CommandExecutor.execute(player.server, processed)
-                } catch (e: Exception) {
-                    logger.error("Failed to execute reward command: $processed", e)
+            // 2.4.27 · what the commands leave on the floor goes to the mailbox (EntregaPremios)
+            com.gashi.cobbleranked.feature.reward.EntregaPremios.entregando(player, "mision") {
+                commands.filter { it.isNotBlank() }.forEach { cmd ->
+                    val processed = cmd.replace("{player}", safeName).replace("{uuid}", uuid)
+                    try {
+                        com.gashi.cobbleranked.integration.arclight.CommandExecutor.execute(player.server, processed)
+                    } catch (e: Exception) {
+                        logger.error("Failed to execute reward command: $processed", e)
+                    }
                 }
             }
         }

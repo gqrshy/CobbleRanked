@@ -278,11 +278,14 @@ object PlayerConnectionListener {
         val server = ServiceLocator.server ?: return
         val safeName = player.name.string.replace(Regex("[;|&$()<>`\\\\]"), "")
 
-        commands.forEach { cmd ->
-            val processedCommand = cmd
-                .replace("{player}", safeName)
-                .replace("{uuid}", player.uuidAsString)
-            com.gashi.cobbleranked.integration.arclight.CommandExecutor.execute(server, processedCommand)
+        // 2.4.27 · what the commands leave on the floor goes to the mailbox (EntregaPremios; a no-op off the server thread)
+        com.gashi.cobbleranked.feature.reward.EntregaPremios.entregando(player, "resultado-pendiente") {
+            commands.forEach { cmd ->
+                val processedCommand = cmd
+                    .replace("{player}", safeName)
+                    .replace("{uuid}", player.uuidAsString)
+                com.gashi.cobbleranked.integration.arclight.CommandExecutor.execute(server, processedCommand)
+            }
         }
     }
 }

@@ -88,7 +88,9 @@ object BilletePremio {
     /** Players with a ticket claim in flight (a second click waits for the first). */
     private val cobrando = ConcurrentHashMap.newKeySet<UUID>()
 
-    private fun permitido(rewardId: String) = WinTradeGuard.esServidorDePago() || rewardId.startsWith(PREFIJO_PRUEBA)
+    private fun permitido(rewardId: String) =
+        if (EntregaPremios.esSobrante(rewardId)) EntregaPremios.cobrableAqui(rewardId)
+        else WinTradeGuard.esServidorDePago() || rewardId.startsWith(PREFIJO_PRUEBA)
 
     // ------------------------------------------------------------------ pure helpers (tested)
 

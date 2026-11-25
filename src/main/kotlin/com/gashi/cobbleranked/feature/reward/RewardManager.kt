@@ -54,7 +54,15 @@ class RewardManager(
     suspend fun claimReward(player: ServerPlayerEntity, rewardId: String, avisar: Boolean = true, alEntregar: ((Boolean) -> Unit)? = null, emision: Long? = null, huella: String? = null): Boolean {
         // 2.3.0 · Prizes run their commands in THIS server's economy: Pruebas shares the cobbleranked database with
         // production, so only the production payout servers may consume a real row (test rows `prueba_*` anywhere).
-        if (!rewardId.startsWith(BilletePremio.PREFIJO_PRUEBA) && !com.gashi.cobbleranked.feature.battle.WinTradeGuard.esServidorDePago()) {
+        // 2.4.27 · A stored overflow row (EntregaPremios) holds real items of the scope that stored it: it is paid on
+        // that scope's servers only, payout server or not (Pruebas stores and pays its own).
+        val sobrante = EntregaPremios.esSobrante(rewardId)
+        if (sobrante && !EntregaPremios.cobrableAqui(rewardId)) {
+            CobbleRankedMod.logger.info("[Rewards] claim of $rewardId by ${player.name.string} refused: stored on another scope")
+            if (avisar) ServiceLocator.server?.execute { if (!player.isRemoved) player.sendMessage(net.minecraft.text.Text.literal("§cEstos objetos se recogen en el servidor donde se guardaron.")) }
+            return false
+        }
+        if (!sobrante && !rewardId.startsWith(BilletePremio.PREFIJO_PRUEBA) && !com.gashi.cobbleranked.feature.battle.WinTradeGuard.esServidorDePago()) {
             CobbleRankedMod.logger.info("[Rewards] claim of $rewardId by ${player.name.string} refused: not a payout server")
             if (avisar) ServiceLocator.server?.execute { if (!player.isRemoved) player.sendMessage(net.minecraft.text.Text.literal("§cLos premios de ranked se cobran en Kanto o Kalos.")) }
             return false
@@ -85,9 +93,17 @@ class RewardManager(
         val safeName = player.name.string.replace(Regex("[;|&$()<>`\\\\]"), "")
         val uuid = player.uuid.toString()
 
+        if (sobrante) {
+            // Stored stacks are never dispatched as commands: they go straight into the inventory, the rest back to the mailbox.
+            ServiceLocator.server?.execute { EntregaPremios.devolver(player, rewardId, commands, avisar, alEntregar) }
+            return true
+        }
+
         ServiceLocator.server?.execute {
             val toRun = commands.filter { it.trim().removePrefix("/").isNotBlank() } // same filter as the claim check
             var failed = 0
+            // 2.4.27 · what the commands leave on the floor goes to the mailbox (EntregaPremios)
+            EntregaPremios.entregando(player, "buzon:$rewardId") {
             toRun.forEach { cmd ->
                 // FIX (audit B3): wrap the FULL command pipeline per-command. Previously a
                 // placeholder-expansion exception would bubble out of the forEach and silently
@@ -114,6 +130,7 @@ class RewardManager(
                     failed++
                     CobbleRankedMod.logger.error("[Rewards] Reward '$rewardId': failed to execute command `$cmd` for ${player.name.string}", e)
                 }
+            }
             }
 
             // Message the player based on ACTUAL delivery, not just that the row was claimed.
@@ -366,6 +383,7 @@ class RewardManager(
 
         ServiceLocator.server?.execute {
             var fallos = 0
+            EntregaPremios.entregando(player, "hito:$milestoneId") {
             milestone.commands.filter { it.isNotBlank() }.forEach { cmd ->
                 // FIX (audit B3): isolate each command from the others.
                 try {
@@ -379,6 +397,7 @@ class RewardManager(
                     fallos++
                     CobbleRankedMod.logger.error("[Rewards] Failed to execute milestone command: $cmd", e)
                 }
+            }
             }
             alEntregar?.invoke(fallos == 0)
         }

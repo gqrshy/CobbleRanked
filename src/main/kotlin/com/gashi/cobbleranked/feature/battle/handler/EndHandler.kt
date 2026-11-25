@@ -457,8 +457,17 @@ class EndHandler(
         }
         // Called from the BattleCoordinator coroutine: commands must run on the server thread (Bukkit rejects
         // async dispatch and plugins mutate state). Season, rank and milestone rewards already do this.
+        // 2.4.27 · a traveller is sent home seconds later: what does not fit goes to the mailbox, never the host's floor
         server.execute {
-            processed.forEach { com.gashi.cobbleranked.integration.arclight.CommandExecutor.execute(server, it) }
+            com.gashi.cobbleranked.feature.reward.EntregaPremios.entregando(player, "combate") {
+                processed.forEach {
+                    try {
+                        com.gashi.cobbleranked.integration.arclight.CommandExecutor.execute(server, it)
+                    } catch (e: Exception) {
+                        com.gashi.cobbleranked.CobbleRankedMod.logger.error("[Rewards] end-of-battle command failed: $it", e)
+                    }
+                }
+            }
         }
     }
 
