@@ -1,5 +1,13 @@
 # historial · CobbleRanked
 
+## 2026-11-25 05:30 UTC · 2.4.19-2.4.26 PvP nunca activo en ranked · EN CURSO (relevo Fable)
+- **Felix:** «podemos hacer algo para que el pvp no esté nunca activo a los jugadores que están en ranked?». Decidido por Claude: CobbleRanked lo bloquea él mismo, sin config (PvpGuard): en cola, ready check, arena, partida registrada o partida entre regiones preparándose (isBusy) nadie le hace daño a un jugador ni él a otro (golpe, flecha, poción, mascota). Trampas sin autor (lava, TNT, dispensadores) fuera de alcance (aceptados.md).
+- 2.4.19-2.4.24: PvpGuard + ALLOW_DAMAGE, salida entre regiones con matchId y `published` (el registro de vuelta solo se borra si el viaje no se pidió), muerte y menús limpian la restricción como en 2.4.18. 2.4.25-2.4.26: ItemDropMixin solo bloquea descartes voluntarios y devuelve la pila (antes destruía objetos: preexistente desde la versión inicial), cámara de espectador, purga de salidas vencidas.
+- Codex cierres 1-8 (codex-pvp2419..2426): el PvP en sí quedó limpio; siguen abiertos fallos PREEXISTENTES de soltar objetos y entrega de premios (H170, H174, H176 + 2 regresiones de H173 en 2.4.26). El registro pidió escalar a Fable (H147/H173 volvieron 3 veces).
+- Verificado: build + 30 ficheros de tests verdes en cada versión; Pruebas corre 2.4.26 sin errores de CobbleRanked (solo el aviso de latido del arranque). Prueba en juego del PvP no concluyente: ClaudeTester no recibe ningún daño en Pruebas (ni out_of_world).
+- Producción: Kanto y KalosFabric siguen con 2.4.18 armada (telemetría fase 1); el PvP NO va en este reinicio. Nota para jugadores pendiente del OK de Felix cuando salga.
+Cierre: queda abierta — la conversación «Ranked: objetos y premios sin pérdidas + cierre PvP (Fable)» (brief E:/tmp/relevos/2026-11-25-ranked-objetos-fable.md)
+
 ## 2026-11-24 23:50 UTC · Ticket #0076 (Iam_Crissssssss, «top 5 dobles Season 4 sin premio») · SOLO CONSULTA
 - **Hallazgo:** no es fallo de entrega. En dobles S4 quedó 5.º por ELO (1261) con **12 partidas**; el premio de temporada pide 20 (`seasonRewardMinMatches` por defecto, sin override). Entre los que llegan a 20 el top 5 es 05ecad57, 64ce8588, 09a402a5, 4c29e36c, 2e1213fd, y esos 5 tienen su fila (champion/elite/veteran). Sin fila S4 para él; su buzón vacío es correcto.
 - **Revisión general:** las 27 filas S4/S5 sin cobrar de `pending_rewards` están como 27 billetes en `sccoins.buzon_objetos` (24 jugadores, `ref` distintos, sin duplicados aunque Kanto 07:32 y Kalos 12:37 los guardaron los dos), estado 0 = esperan a que el jugador los recoja. Ninguno se ha cobrado aún.
