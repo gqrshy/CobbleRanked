@@ -1,7 +1,10 @@
 package com.gashi.cobbleranked.mixin;
 
 import com.gashi.cobbleranked.integration.fabric.CreativeSyncAccess;
+import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.network.packet.Packet;
+import net.minecraft.network.packet.s2c.play.ScreenHandlerSlotUpdateS2CPacket;
+import net.minecraft.screen.PlayerScreenHandler;
 import net.minecraft.network.packet.c2s.common.CommonPongC2SPacket;
 import net.minecraft.network.packet.s2c.common.CommonPingS2CPacket;
 import net.minecraft.server.MinecraftServer;
@@ -36,7 +39,18 @@ public abstract class CreativeSyncMixin implements CreativeSyncAccess {
 
     @Override
     public void cobbleranked$resincronizar(ServerPlayerEntity player) {
-        player.playerScreenHandler.syncState();
+        // 2.4.42 · Slots only, never the cursor: syncState() would also send the server's (empty) cursor and delete
+        // what the creative client holds there, which may be a real stack whose slot the server already emptied.
+        // -2 = the player's inventory itself (main, armor, offhand), whatever screen the client has open.
+        PlayerInventory inv = player.getInventory();
+        for (int i = 0; i < inv.size(); i++) {
+            this.sendPacket(new ScreenHandlerSlotUpdateS2CPacket(-2, 0, i, inv.getStack(i).copy()));
+        }
+        // the 2x2 crafting grid and its result exist only in the player screen handler
+        PlayerScreenHandler h = player.playerScreenHandler;
+        for (int i = 0; i <= 4; i++) {
+            this.sendPacket(new ScreenHandlerSlotUpdateS2CPacket(h.syncId, h.nextRevision(), i, h.getSlot(i).getStack().copy()));
+        }
         int id = ThreadLocalRandom.current().nextInt();
         this.cobbleranked$pingEsperado = id;
         this.cobbleranked$esperando = true;
