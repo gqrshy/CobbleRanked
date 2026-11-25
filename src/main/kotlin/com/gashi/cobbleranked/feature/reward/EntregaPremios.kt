@@ -265,10 +265,14 @@ object EntregaPremios {
         return true
     }
 
+    /** 2.4.45 · Where [guardarPila] keeps a stack too large for a mailbox row. */
+    internal var carpetaGrandes: java.nio.file.Path = java.nio.file.Path.of("config", "cobbleranked", "pilas-grandes")
+
     /**
      * 2.4.41 · A stack the drop restriction refused (creative cursor) that fits nowhere in [player]'s inventory: stored
-     * as an overflow mailbox row, through the same notes; a stack too large for a row is dropped at the player's feet
-     * (owned by him) instead of being lost. Server thread.
+     * as an overflow mailbox row, through the same notes. 2.4.45 · A stack too large for a row is written to its own
+     * file in [carpetaGrandes] (never left in the world, where a hopper or lava could take it) and given back by staff.
+     * Server thread.
      */
     fun guardarPila(player: ServerPlayerEntity, pila: ItemStack, origen: String) {
         if (pila.isEmpty) return
@@ -277,9 +281,37 @@ object EntregaPremios {
             guardar(player.uuid, player.name.string, origen, listOf(cmd), avisar = true)
             return
         }
-        CobbleRankedMod.logger.warn("[Entrega] $origen: a stack of ${player.name.string} does not fit in a mailbox row, dropped at his feet")
-        // 2.4.44 · as the delivery's emergency drop: only he may pick it up, and it never despawns while he is blocked
+        if (guardarEnDisco(player, pila, origen)) return
+        CobbleRankedMod.logger.error("[Entrega] $origen: a stack of ${player.name.string} fits neither a mailbox row nor a file, dropped at his feet")
+        // Last resort (disk write failed): only he may pick it up, and it never despawns.
         player.dropItem(pila.copy(), false, true)?.let { it.resetPickupDelay(); it.setOwner(player.uuid); it.setNeverDespawn() }
+    }
+
+    /** One gzip NBT file per stack: `pila` (the stack), `dueno`, `nombre`, `origen`, `ts`. Written whole or not at all. */
+    private fun guardarEnDisco(player: ServerPlayerEntity, pila: ItemStack, origen: String): Boolean = try {
+        val datos = pila.encode(player.registryManager) as? NbtCompound
+        if (datos == null) {
+            false
+        } else {
+            val ahora = System.currentTimeMillis()
+            val raiz = NbtCompound()
+            raiz.put("pila", datos)
+            raiz.putString("dueno", player.uuid.toString())
+            raiz.putString("nombre", player.name.string)
+            raiz.putString("origen", origen)
+            raiz.putLong("ts", ahora)
+            java.nio.file.Files.createDirectories(carpetaGrandes)
+            val nombre = "${player.uuid}_${ahora.toString(36)}_${(java.util.concurrent.ThreadLocalRandom.current().nextLong() and Long.MAX_VALUE).toString(36)}.nbt"
+            val tmp = carpetaGrandes.resolve("$nombre.tmp")
+            NbtIo.writeCompressed(raiz, tmp)
+            val fin = java.nio.file.Files.move(tmp, carpetaGrandes.resolve(nombre), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+            CobbleRankedMod.logger.error("[Entrega] $origen: a stack of ${player.name.string} (${player.uuid}) is too large for the mailbox; kept in $fin, give it back by hand")
+            player.sendMessage(Text.literal("§eUna pila demasiado grande para el Buzón se ha guardado aparte en el servidor. Pídesela a Chaktet."), false)
+            true
+        }
+    } catch (t: Throwable) {
+        CobbleRankedMod.logger.error("[Entrega] $origen: could not write a large stack of ${player.name.string} to disk", t)
+        false
     }
 
     /**
