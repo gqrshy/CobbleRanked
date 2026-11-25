@@ -51,6 +51,36 @@ class DiarioEntregasTest {
     }
 
     @Test
+    fun `a note the disk refuses is not kept, while a forced one stays in memory`() {
+        val tapon = Files.createTempFile("diario", ".bin") // a FILE where the folder should be: every write fails
+        val d = DiarioEntregas(tapon.resolve("notas.jsonl"))
+        val a = entrada("a")
+        assertEquals(false, d.anotar(a))
+        assertEquals(false, d.hay("a"))
+        val b = entrada("b", listOf("rksobra 1 minecraft:stone b64:AAAA"))
+        assertEquals(false, d.anotarSiempre(listOf(b)))
+        assertTrue(d.hay("b"))
+        assertTrue(d.quitar(b).not())
+        assertEquals(false, d.hay("b"))
+    }
+
+    @Test
+    fun `swapping a claim note for the notes of its remainder is one write`() {
+        val archivo = Files.createTempDirectory("diario").resolve("notas.jsonl")
+        val d = DiarioEntregas(archivo)
+        val restaurar = entrada("sobra_red~1")
+        val otra = entrada("sobra_red~9")
+        assertTrue(d.anotar(restaurar))
+        assertTrue(d.anotar(otra))
+        val n1 = entrada("sobra_red~2", listOf("rksobra 1 minecraft:stone b64:AAAA"))
+        val n2 = entrada("sobra_red~3", listOf("rksobra 2 minecraft:dirt b64:BBBB"))
+        assertTrue(d.anotarSiempre(listOf(n1, n2), restaurar))
+        assertEquals(listOf(otra, n1, n2), DiarioEntregas(archivo).todas())
+        assertTrue(d.contiene(n1))
+        assertEquals(false, d.contiene(restaurar))
+    }
+
+    @Test
     fun `claim marks are unique and fit the reward_type column`() {
         val a = EntregaPremios.marcaNueva(5, 1_764_000_000_000)
         assertNotEquals(a, EntregaPremios.marcaNueva(6, 1_764_000_000_000))

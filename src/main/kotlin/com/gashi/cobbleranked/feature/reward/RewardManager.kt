@@ -70,9 +70,7 @@ class RewardManager(
         // 2.4.29 · Stored stacks are never dispatched as commands: same atomic claim, then straight into the inventory
         // of the live player, the rest back to the mailbox; a server stop in between writes them back (EntregaPremios).
         if (sobrante) {
-            return EntregaPremios.cobrar(player, rewardId, avisar, alEntregar) { marca ->
-                rewardRepo.tryClaimForOwnerAndGetCommands(rewardId, player.uuid, emision, huella, marca)
-            }
+            return EntregaPremios.cobrar(player, rewardId, avisar, alEntregar)
         }
         // Atomic claim: returns commands only if we successfully claimed (prevents double claims).
         // 2.3.0 · The owner is part of the same atomic update on every path (mailbox and Buzón ticket alike).

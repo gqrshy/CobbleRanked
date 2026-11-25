@@ -169,18 +169,42 @@ class SqlRewardRepository(private val db: SqlDatabase) : RewardRepository {
         return n
     }
 
-    override suspend fun estadoDeCobro(rewardId: String): com.gashi.cobbleranked.core.repository.RewardRepository.EstadoCobro? =
-        db.queryOne("SELECT claimed, reward_type, commands FROM pending_rewards WHERE id = ?", rewardId) {
-            com.gashi.cobbleranked.core.repository.RewardRepository.EstadoCobro(it.getBoolean("claimed"), it.getString("reward_type"), splitCommands(it.getString("commands") ?: ""))
+    private val binario get() = if (db.dialect === com.gashi.cobbleranked.infrastructure.database.sql.MySqlDialect) "BINARY commands = BINARY ?" else "commands = ?"
+
+    override suspend fun leerSobrante(rewardId: String, owner: UUID): RewardRepository.Sobrante? =
+        db.queryOne(
+            "SELECT commands, created_at FROM pending_rewards WHERE id = ? AND uuid = ? AND claimed = FALSE",
+            rewardId, owner.toString()
+        ) { val raw = it.getString("commands") ?: ""; RewardRepository.Sobrante(raw, splitCommands(raw), it.getLong("created_at")) }
+
+    override suspend fun estadoFila(rewardId: String): RewardRepository.EstadoFila? =
+        db.queryOne("SELECT claimed, reward_type FROM pending_rewards WHERE id = ?", rewardId) {
+            RewardRepository.EstadoFila(it.getBoolean("claimed"), it.getString("reward_type"))
         }
 
-    override suspend fun deshacerCobro(rewardId: String, marca: String, tipo: String): Boolean =
+    override suspend fun canjearSobrante(rewardId: String, owner: UUID, leida: RewardRepository.Sobrante, marca: String): Int =
+        db.execute(
+            "UPDATE pending_rewards SET claimed = TRUE, reward_type = ? WHERE id = ? AND uuid = ? AND claimed = FALSE AND $binario AND created_at = ?",
+            marca, rewardId, owner.toString(), leida.raw, leida.creado
+        )
+
+    override suspend fun revertirSobrante(rewardId: String, marca: String, tipo: String): Int =
         db.execute(
             "UPDATE pending_rewards SET claimed = FALSE, reward_type = ? WHERE id = ? AND claimed = TRUE AND reward_type = ?",
             tipo, rewardId, marca
-        ) > 0
+        )
 
-    override suspend fun tryClaimForOwnerAndGetCommands(rewardId: String, owner: UUID, emision: Long?, huella: String?, marca: String?): List<String>? {
+    override suspend fun insertarSobrante(reward: PendingReward) {
+        val columnas = "(id, uuid, season_name, reward_type, commands, claimed, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+        val sql = if (db.dialect === com.gashi.cobbleranked.infrastructure.database.sql.MySqlDialect) {
+            "INSERT INTO pending_rewards $columnas ON DUPLICATE KEY UPDATE id = id"
+        } else {
+            "INSERT INTO pending_rewards $columnas ON CONFLICT(id) DO NOTHING"
+        }
+        db.execute(sql, reward.id, reward.uuid.toString(), reward.seasonName, reward.rewardType, joinCommands(reward.commands), false, reward.createdAt)
+    }
+
+    override suspend fun tryClaimForOwnerAndGetCommands(rewardId: String, owner: UUID, emision: Long?, huella: String?): List<String>? {
         // 2.3.26 · /ranked path (no ticket): a requeue that refreshed the row's commands between the read and the
         // compare-and-set made the claim say «already claimed» while the prize was still pending. One more attempt
         // reads the refreshed row (same id, owner and issue time) and claims that (Codex cierre 24). Tickets keep
@@ -188,12 +212,12 @@ class SqlRewardRepository(private val db: SqlDatabase) : RewardRepository {
         // 2.3.28 · the retry is bound to the SAME issue (created_at of the first read): a reset + requeue in between
         // re-issues the prize, and that new issue is never claimed by the click on the old one (Codex cierre 25).
         val leido = LongArray(1)
-        val primero = intentarCanje(rewardId, owner, emision, huella, leido, marca)
+        val primero = intentarCanje(rewardId, owner, emision, huella, leido)
         if (primero != null || huella != null || emision != null || leido[0] == 0L) return primero
-        return intentarCanje(rewardId, owner, leido[0], null, null, marca)
+        return intentarCanje(rewardId, owner, leido[0], null, null)
     }
 
-    private suspend fun intentarCanje(rewardId: String, owner: UUID, emision: Long?, huella: String?, leido: LongArray?, marca: String? = null): List<String>? {
+    private suspend fun intentarCanje(rewardId: String, owner: UUID, emision: Long?, huella: String?, leido: LongArray?): List<String>? {
         // [emision] (Buzón ticket) = the row's created_at when the ticket was issued: a ticket of a reset prize can
         // never claim the re-issued row.
         val porEmision = if (emision != null) " AND created_at = ?" else ""
@@ -212,16 +236,12 @@ class SqlRewardRepository(private val db: SqlDatabase) : RewardRepository {
         if (cmds.none { it.trim().removePrefix("/").isNotBlank() }) return emptyList()
         // [huella] (Buzón ticket): the prize shown on the ticket must be the one stored now
         if (huella != null && com.gashi.cobbleranked.feature.reward.BilletePremio.huella(cmds) != huella) return null
-        // 2.4.30 · [marca] (stored stacks): written with the claim, so this attempt can be recognised afterwards even
-        // when the answer of the UPDATE never arrived (EntregaPremios).
-        val pone = if (marca != null) ", reward_type = ?" else ""
-        val antes: Array<Any?> = if (marca != null) arrayOf(marca) else emptyArray()
         val rowsAffected = db.execute(
             // byte-for-byte compare on MariaDB (utf8mb4_general_ci would match a case/accent-only change); SQLite = is binary
-            "UPDATE pending_rewards SET claimed = TRUE$pone WHERE id = ? AND uuid = ? AND claimed = FALSE AND " +
+            "UPDATE pending_rewards SET claimed = TRUE WHERE id = ? AND uuid = ? AND claimed = FALSE AND " +
                 (if (db.dialect === com.gashi.cobbleranked.infrastructure.database.sql.MySqlDialect) "BINARY commands = BINARY ?" else "commands = ?") +
                 " AND created_at = ?", // the issue read above, on every path: a reset + requeue in between never matches
-            *antes, rewardId, owner.toString(), raw, creadoLeido
+            rewardId, owner.toString(), raw, creadoLeido
         )
         return if (rowsAffected == 0) null else cmds
     }

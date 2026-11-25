@@ -1347,7 +1347,7 @@ object RankedMenu {
                         resumenComandos(r.commands),
                         Fm.id(cfg?.displayItem, "minecraft:nether_star"))
                 }
-                r.rewardType == com.gashi.cobbleranked.feature.reward.EntregaPremios.TIPO ->
+                com.gashi.cobbleranked.feature.reward.EntregaPremios.esSobrante(r.id) ->
                     Desc("Objetos guardados", "No cabían en tu inventario", resumenComandos(r.commands), "minecraft:chest")
                 else -> Desc("Premio ${r.rewardType}", temporada(r.seasonName), resumenComandos(r.commands), "minecraft:chest")
             }

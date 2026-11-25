@@ -3,18 +3,16 @@ package com.gashi.cobbleranked.feature.reward
 import com.gashi.cobbleranked.CobbleRankedMod
 import com.gashi.cobbleranked.ServiceLocator
 import com.gashi.cobbleranked.core.model.reward.PendingReward
+import com.gashi.cobbleranked.core.repository.RewardRepository
 import com.gashi.cobbleranked.feature.battle.WinTradeGuard
 import com.gashi.cobbleranked.infrastructure.lang.LangService
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withTimeout
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents
 import net.minecraft.entity.ItemEntity
 import net.minecraft.entity.player.PlayerInventory
@@ -31,8 +29,6 @@ import java.io.ByteArrayOutputStream
 import java.util.Base64
 import java.util.Locale
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 2.4.27 · One delivery path for every prize that runs console commands (mailbox rows and their tickets, milestones,
@@ -44,9 +40,15 @@ import java.util.concurrent.atomic.AtomicInteger
  * the player are taken back and stored as new mailbox rows (`pending_rewards`, type [TIPO]) with ids unique to that
  * delivery; the player claims them from the mailbox like any other prize, on any server of the same scope.
  *
- * 2.4.29 · Stacks are stored as compressed NBT in Base64 (any item fits in one line, whatever its text), rows are cut
- * by their size in bytes before the entity is removed, a claimed row waits in [porEntregar] until the server thread
- * hands it to the live player, and [alApagar] writes back whatever a stop caught in between.
+ * 2.4.31 · Two rules make every stack live in exactly one place at any moment:
+ * - New rows are noted on this server's disk ([DiarioEntregas], `insertar`) BEFORE anything else; the insert is
+ *   idempotent by id (a row that exists is never touched), so the background insert, the periodic pass over the notes
+ *   and a restart can all repeat it. Nothing is ever dropped on the floor.
+ * - Claiming a stored row runs whole on the server thread: a `restaurar` note with a fresh mark goes to disk first,
+ *   then one compare-and-set claims the row writing that mark, then the stacks go into the inventory and the note is
+ *   swapped for the notes of what did not fit, in one write. Nothing else runs on the server thread meanwhile, so a
+ *   stop never lands in between; a claim whose answer got lost keeps its note, and the pass gives the row back only
+ *   while it still shows that mark. A stop waits for nothing.
  */
 object EntregaPremios {
     const val PREFIJO = "sobra_"
@@ -60,45 +62,29 @@ object EntregaPremios {
     /** Bytes of one row's commands; the column is TEXT (65 535 bytes). */
     const val MAX_FILA = 60_000
     private const val RADIO2 = 64.0
-    /** How long a stop waits for the database, per step (claims in flight, background writes). */
-    private const val ESPERA_APAGADO = 30_000L
     /** ItemEntity.setDespawnImmediately (the pickup-animation copy `give` spawns when everything fitted). */
     private const val EDAD_FALSA = 5999
+    /** Longest a database step may hold the server thread during a claim. */
+    private const val PLAZO_CANJE = 4_000L
+    private const val PLAZO_LECTURA = 2_000L
+    private const val CADA_DIARIO = 5 * 60_000L
+    /** A claim whose answer got lost may still be applied by the database a little later: its note is kept this long. */
+    private const val EDAD_DUDA = 10 * 60_000L
 
     private class Captura(val jugador: ServerPlayerEntity, val vistos: MutableList<ItemEntity> = ArrayList())
-    private class Pendiente(val dueno: UUID, val nombre: String, val cmds: List<String>, val marca: String)
-    /** One claim attempt. [estado]: 0 = database step running, 1 = settled by the claim, 2 = given up by the stop. */
-    private class Vuelo(val id: String, val marca: String, val dueno: UUID, val nombre: String) {
-        val fin = CompletableDeferred<Unit>()
-        val estado = AtomicInteger(0)
-    }
 
     /** Server thread only. */
     private var activa: Captura? = null
 
-    /** Set once at SERVER_STOPPING: no claim of a stored row starts, every write is done in line. */
+    /** Set once at SERVER_STOPPING: no claim of a stored row starts any more. */
     @Volatile private var apagando = false
-    /** Claims whose database step is running (their outcome is not known yet). */
-    private val enVuelo: MutableSet<Vuelo> = ConcurrentHashMap.newKeySet()
-    /** Rows already claimed in the database whose stacks the server thread has not handed over yet. */
-    private val porEntregar = ConcurrentHashMap<String, Pendiente>()
-    /** Background writes of new rows still running. */
-    private val escrituras: MutableSet<Job> = ConcurrentHashMap.newKeySet()
-    /** Rows a background write could not store: the server thread (or the stop) tries again, then the floor. */
-    private val sinGuardar = java.util.concurrent.ConcurrentLinkedQueue<Fallida>()
 
-    private class Fallida(val origen: String, val nombre: String, val fila: PendingReward)
+    /** Rows a claim (server thread) or the pass over the notes is working with right now; guarded by itself. */
+    private val ocupadas = HashSet<String>()
 
-    /**
-     * 2.4.30 · What the database could not be told, kept on this server's disk until it can: rows to insert and
-     * claims to give back. Read again at every start and every few minutes ([procesarDiario]).
-     */
     internal var diario = DiarioEntregas(java.nio.file.Path.of("config", "cobbleranked", "entregas-pendientes.jsonl")) { m, t ->
         CobbleRankedMod.logger.error("[Entrega] $m", t)
     }
-    private const val CADA_DIARIO = 5 * 60_000L
-    /** A claim whose answer got lost may still be applied by the database a little later: its note is kept this long. */
-    private const val EDAD_DUDA = 10 * 60_000L
 
     /** Unique per attempt, fits reward_type (VARCHAR 32). */
     fun marcaNueva(azar: Long, ahora: Long): String = "e:" + (azar and Long.MAX_VALUE).toString(36) + "." + (ahora and 0xFFFFFFFFFFL).toString(36)
@@ -231,122 +217,82 @@ object EntregaPremios {
 
     // ------------------------------------------------------------------ storing rows
 
-    private fun fila(dueno: UUID, cmds: List<String>) = PendingReward(
-        id = idNuevo(ambito(), dueno, System.currentTimeMillis(), java.util.concurrent.ThreadLocalRandom.current().nextLong()),
+    private fun fila(dueno: UUID, cmds: List<String>, ahora: Long) = PendingReward(
+        id = idNuevo(ambito(), dueno, ahora, java.util.concurrent.ThreadLocalRandom.current().nextLong()),
         uuid = dueno,
         seasonName = "",
         rewardType = TIPO,
-        commands = cmds
+        commands = cmds,
+        createdAt = ahora
     )
 
-    private suspend fun insertar(fila: PendingReward, origen: String, intentos: Int): Boolean {
-        for (intento in 1..intentos) {
-            try {
-                if (ServiceLocator.rewardRepository.addPendingReward(fila)) return true
-            } catch (t: Throwable) {
-                CobbleRankedMod.logger.warn("[Entrega] $origen: store attempt $intento of ${fila.id} failed: ${t.message}")
-            }
-            if (intento < intentos) delay(750L * intento)
-        }
-        return false
+    private fun nota(f: PendingReward, nombre: String) =
+        DiarioEntregas.Entrada(DiarioEntregas.INSERTAR, f.id, null, f.uuid.toString(), nombre, f.commands, f.createdAt)
+
+    private fun deNota(e: DiarioEntregas.Entrada): PendingReward? {
+        val id = e.id ?: return null
+        val dueno = try { UUID.fromString(e.uuid) } catch (t: Throwable) { return null }
+        val cmds = e.cmds?.takeIf { it.isNotEmpty() } ?: return null
+        return PendingReward(id = id, uuid = dueno, seasonName = "", rewardType = TIPO, commands = cmds, createdAt = if (e.ts > 0) e.ts else System.currentTimeMillis())
     }
 
     /**
-     * Stores [cmds] as new mailbox rows of [dueno] (cut by size). In the background, and never cancelled halfway; in
-     * line once the server is stopping. Last resort after the retries: at the feet of the player, owned.
+     * Stores [cmds] as new mailbox rows of [dueno] (cut by size): first a note per row on this server's disk (in one
+     * write, which also drops [fuera] when given), then the inserts in the background. Every insert leaves an existing
+     * row untouched, so whoever repeats it (this job, the pass over the notes, the next start) never doubles a stack.
      */
-    private fun guardar(dueno: UUID, nombre: String, origen: String, cmds: List<String>, avisar: Boolean) {
-        val filas = partir(cmds).map { fila(dueno, it) }
+    private fun guardar(dueno: UUID, nombre: String, origen: String, cmds: List<String>, avisar: Boolean, fuera: DiarioEntregas.Entrada? = null) {
+        val ahora = System.currentTimeMillis()
+        val filas = partir(cmds).map { fila(dueno, it, ahora) }
+        val notas = filas.map { nota(it, nombre) }
+        if (!diario.anotarSiempre(notas, fuera)) {
+            CobbleRankedMod.logger.error("[Entrega] $origen: the notes of ${filas.joinToString { it.id }} ($nombre) are in memory only, the disk refused them")
+        }
         if (apagando) {
-            // Server thread, stopping: nothing may be left for later. What the database does not take goes to the disk.
-            filas.forEach { f ->
-                if (runBlocking { withTimeoutOrNull(ESPERA_APAGADO) { insertar(f, origen, 2) } } != true) alDiario(origen, nombre, f)
-            }
-            drenar()
+            // The next start inserts them from the notes; a note the disk refused gets one more chance in alApagar.
+            CobbleRankedMod.logger.warn("[Entrega] $origen: stopping, ${filas.size} row(s) of $nombre left in the notes for the next start")
             return
         }
-        val job = ServiceLocator.modScope.launch {
-            withContext(NonCancellable) {
-                val fallidas = filas.filterNot { insertar(it, origen, 4) }
-                fallidas.forEach { alDiario(origen, nombre, it) }
-                val guardadas = filas.filterNot { it in fallidas }
-                if (guardadas.isNotEmpty()) CobbleRankedMod.logger.info("[Entrega] $origen: stacks of $nombre stored as ${guardadas.joinToString { it.id }}")
-                ServiceLocator.server?.execute {
-                    if (avisar && guardadas.isNotEmpty()) vivo(dueno)?.sendMessage(Text.literal("§eNo te cabía todo en el inventario: lo que sobra te espera en el buzón de /ranked."))
-                    if (fallidas.isNotEmpty()) vivo(dueno)?.sendMessage(Text.literal("§eParte de tus objetos no se ha podido guardar ahora mismo: te llegarán al buzón de /ranked en unos minutos."))
-                    drenar()
+        ServiceLocator.modScope.launch {
+            var guardadas = 0
+            for ((f, n) in filas.zip(notas)) {
+                if (insertarConReintentos(f, origen, 3)) {
+                    diario.quitar(n)
+                    guardadas++
                 }
             }
-        }
-        escrituras += job
-        job.invokeOnCompletion { escrituras -= job }
-    }
-
-    /** Any thread. A row the database did not take is noted on disk; only if the disk fails too, the floor ([drenar]). */
-    private fun alDiario(origen: String, nombre: String, f: PendingReward) {
-        val ok = diario.anotar(DiarioEntregas.Entrada(DiarioEntregas.INSERTAR, f.id, null, f.uuid.toString(), nombre, f.commands, System.currentTimeMillis()))
-        if (ok) CobbleRankedMod.logger.warn("[Entrega] $origen: ${f.id} of $nombre could not be stored now, noted on disk for later")
-        else sinGuardar += Fallida(origen, nombre, f)
-    }
-
-    /** Server thread. Rows neither the database nor the disk took: at the feet of the player. */
-    private fun drenar() {
-        while (true) {
-            val f = sinGuardar.poll() ?: return
-            alSuelo(f.origen, f.nombre, f.fila.uuid, f.fila.commands)
+            if (guardadas > 0) CobbleRankedMod.logger.info("[Entrega] $origen: stacks of $nombre stored as ${filas.joinToString { it.id }}")
+            val faltan = filas.size - guardadas
+            if (faltan > 0) CobbleRankedMod.logger.warn("[Entrega] $origen: $faltan row(s) of $nombre not stored yet, kept in the notes")
+            ServiceLocator.server?.execute {
+                if (avisar && guardadas > 0) vivo(dueno)?.sendMessage(Text.literal("§eNo te cabía todo en el inventario: lo que sobra te espera en el buzón de /ranked."))
+                if (avisar && faltan > 0) vivo(dueno)?.sendMessage(Text.literal("§eParte de tus objetos te llegará al buzón de /ranked en unos minutos."))
+            }
         }
     }
 
-    private fun anotarRestaurar(origen: String, id: String, marca: String, dueno: UUID, nombre: String): Boolean {
-        val ok = diario.anotar(DiarioEntregas.Entrada(DiarioEntregas.RESTAURAR, id, marca, dueno.toString(), nombre, null, System.currentTimeMillis()))
-        if (ok) CobbleRankedMod.logger.warn("[Entrega] $origen: claim $marca of $id ($nombre) noted on disk, the row is given back if that claim took it")
-        else CobbleRankedMod.logger.error("[Entrega] $origen: COULD NOT NOTE claim $marca of $id ($nombre, $dueno): if the row shows claimed with that mark in reward_type, unclaim it by hand")
-        return ok
-    }
-
-    /** true = the row claimed with [marca] is unclaimed again (now or already). */
-    private suspend fun deshacer(id: String, marca: String, intentos: Int): Boolean {
+    private suspend fun insertarConReintentos(f: PendingReward, origen: String, intentos: Int): Boolean {
         for (intento in 1..intentos) {
             try {
-                if (ServiceLocator.rewardRepository.deshacerCobro(id, marca, TIPO)) return true
-                val st = ServiceLocator.rewardRepository.estadoDeCobro(id)
-                if (st != null && !st.cobrada) return true // an earlier try was applied and only its answer got lost
+                ServiceLocator.rewardRepository.insertarSobrante(f)
+                return true
             } catch (t: Throwable) {
-                CobbleRankedMod.logger.warn("[Entrega] give-back attempt $intento of $id failed: ${t.message}")
+                CobbleRankedMod.logger.warn("[Entrega] $origen: store attempt $intento of ${f.id} failed: ${t.message}")
             }
             if (intento < intentos) delay(750L * intento)
         }
         return false
-    }
-
-    /**
-     * A claimed row nobody can receive now (player dead or gone, or the server is stopping) is unclaimed again with
-     * its commands untouched; if the database does not answer, noted on disk; if the disk fails too, new rows.
-     */
-    private fun alBuzon(id: String, p: Pendiente, origen: String) {
-        fun sinBd() {
-            if (!anotarRestaurar(origen, id, p.marca, p.dueno, p.nombre)) guardar(p.dueno, p.nombre, origen, p.cmds, avisar = false)
-        }
-        if (apagando) {
-            if (runBlocking { withTimeoutOrNull(ESPERA_APAGADO) { deshacer(id, p.marca, 2) } } == true) CobbleRankedMod.logger.info("[Entrega] $origen: $id of ${p.nombre} not handed over, back in the mailbox")
-            else sinBd()
-            return
-        }
-        val job = ServiceLocator.modScope.launch {
-            withContext(NonCancellable) {
-                if (deshacer(id, p.marca, 4)) CobbleRankedMod.logger.info("[Entrega] $origen: $id of ${p.nombre} not handed over, back in the mailbox")
-                else sinBd()
-            }
-        }
-        escrituras += job
-        job.invokeOnCompletion { escrituras -= job }
     }
 
     // ------------------------------------------------------------------ the disk notes
 
-    /** Once per start, after the database is up: works through the notes now and every few minutes. */
+    private fun tomar(id: String): Boolean = synchronized(ocupadas) { ocupadas.add(id) }
+    private fun soltar(id: String) { synchronized(ocupadas) { ocupadas.remove(id) } }
+
+    /** Once per start, after the database is up: works through the notes soon and every few minutes. */
     fun alArrancar() {
         ServiceLocator.modScope.launch {
+            delay(15_000)
             while (isActive && !apagando) {
                 try { procesarDiario() } catch (t: Throwable) { CobbleRankedMod.logger.warn("[Entrega] notes: ${t.message}") }
                 delay(CADA_DIARIO)
@@ -358,26 +304,29 @@ object EntregaPremios {
         val repo = ServiceLocator.rewardRepository
         for (e in diario.todas()) {
             if (apagando) return
+            val id = e.id ?: continue
+            if (!tomar(id)) continue // a claim on the server thread holds this row now: next pass
             try {
-                val id = e.id ?: ""
-                val st = repo.estadoDeCobro(id)
+                // Re-read under the hold: a claim may have finished (and dropped its note) since the copy was taken.
+                if (!diario.contiene(e)) continue
                 when (e.tipo) {
                     DiarioEntregas.INSERTAR -> {
-                        val dueno = UUID.fromString(e.uuid)
-                        val cmds = e.cmds.orEmpty()
-                        // the row is there already = the first insert was applied and only its answer got lost
-                        if (st != null || cmds.isEmpty() || repo.addPendingReward(PendingReward(id = id, uuid = dueno, seasonName = "", rewardType = TIPO, commands = cmds))) {
-                            diario.quitar(e)
+                        val f = deNota(e)
+                        if (f == null) {
+                            CobbleRankedMod.logger.error("[Entrega] notes: unreadable insert note dropped: $e")
+                        } else {
+                            repo.insertarSobrante(f)
                             CobbleRankedMod.logger.info("[Entrega] notes: ${e.id} of ${e.nombre} is in the mailbox now")
                         }
+                        diario.quitar(e)
                     }
                     DiarioEntregas.RESTAURAR -> {
                         val marca = e.marca
-                        if (marca != null && st != null && st.cobrada && st.tipo == marca) {
-                            if (deshacer(id, marca, 1)) {
-                                diario.quitar(e)
-                                CobbleRankedMod.logger.info("[Entrega] notes: ${e.id} of ${e.nombre} was claimed ($marca) and never handed over: back in the mailbox")
-                            }
+                        if (marca == null) {
+                            diario.quitar(e)
+                        } else if (repo.revertirSobrante(id, marca, TIPO) > 0) {
+                            diario.quitar(e)
+                            CobbleRankedMod.logger.info("[Entrega] notes: $id of ${e.nombre} was claimed ($marca) and never handed over: back in the mailbox")
                         } else if (System.currentTimeMillis() - e.ts > EDAD_DUDA) {
                             diario.quitar(e) // that claim never took the row (or it is back already)
                         }
@@ -386,150 +335,163 @@ object EntregaPremios {
                 }
             } catch (t: Throwable) {
                 CobbleRankedMod.logger.warn("[Entrega] notes: ${e.tipo} ${e.id} still waiting: ${t.message}")
+            } finally {
+                soltar(id)
             }
         }
     }
-
-    private fun perdida(origen: String, nombre: String, dueno: UUID, cmds: List<String>) =
-        CobbleRankedMod.logger.error("[Entrega] $origen: COULD NOT STORE stacks of $nombre ($dueno) and there is nobody to hand them to. Stacks: $cmds")
 
     /** The entity the player controls now, alive (never the body he left behind on death or the one of an old session). */
     private fun vivo(dueno: UUID): ServerPlayerEntity? =
         ServiceLocator.server?.playerManager?.getPlayer(dueno)?.takeIf { it.isAlive && !it.isRemoved && !it.isDisconnected }
 
-    private fun alSuelo(origen: String, nombre: String, dueno: UUID, cmds: List<String>) {
-        val player = vivo(dueno) ?: return perdida(origen, nombre, dueno, cmds)
-        CobbleRankedMod.logger.error("[Entrega] $origen: COULD NOT STORE stacks of $nombre ($dueno); dropping them at his feet. Stacks: $cmds")
-        for (cmd in cmds) {
-            val pila = leer(cmd)?.let { decodificar(it, player) } ?: continue
-            player.dropItem(pila, false)?.let { it.resetPickupDelay(); it.setOwner(player.uuid) }
-        }
-    }
-
     // ------------------------------------------------------------------ claiming a stored row
 
     /**
-     * Claims a stored row and hands its stacks over. [reclamar] is the atomic database claim (null = not ours or
-     * already claimed). Between that claim and the hand-over on the server thread the stacks live in [porEntregar],
-     * so a server stop in that gap writes them back ([alApagar]) instead of losing them.
+     * Claims a stored row and hands its stacks over. The row is read here (any thread); everything after that runs on
+     * the server thread in one go ([cobrarEnHilo]).
      */
-    suspend fun cobrar(player: ServerPlayerEntity, rewardId: String, avisar: Boolean, alEntregar: ((Boolean) -> Unit)?, reclamar: suspend (marca: String) -> List<String>?): Boolean {
-        val v = Vuelo(rewardId, marcaNueva(java.util.concurrent.ThreadLocalRandom.current().nextLong(), System.currentTimeMillis()), player.uuid, player.name.string)
-        enVuelo += v
-        var dudoso = false
-        var abandonado = false
-        val cmds: List<String>? = try {
-            if (apagando) return false
-            withContext(NonCancellable) {
-                val c = try {
-                    reclamar(v.marca)
-                } catch (t: Throwable) {
-                    // The UPDATE may or may not have been applied: the mark written with it tells.
-                    CobbleRankedMod.logger.warn("[Entrega] claim ${v.marca} of $rewardId: no answer from the database (${t.message}), checking the row")
-                    val mio = try { resolver(v) } catch (t2: Throwable) { null }
-                    if (mio == null) dudoso = true
-                    mio
-                }?.filter { it.isNotBlank() }
-                if (!v.estado.compareAndSet(0, 1)) {
-                    abandonado = true // the stop gave this claim up and noted it: the row is given back at the next start
-                    null
-                } else {
-                    // Not ours as far as the row shows now; noted anyway, in case the database applies it late.
-                    if (dudoso) anotarRestaurar("claim", rewardId, v.marca, v.dueno, v.nombre)
-                    if (!c.isNullOrEmpty()) porEntregar[rewardId] = Pendiente(v.dueno, v.nombre, c, v.marca)
-                    c
+    suspend fun cobrar(player: ServerPlayerEntity, rewardId: String, avisar: Boolean, alEntregar: ((Boolean) -> Unit)?): Boolean {
+        if (apagando) return false
+        val leida = try {
+            ServiceLocator.rewardRepository.leerSobrante(rewardId, player.uuid)
+        } catch (t: Throwable) {
+            CobbleRankedMod.logger.warn("[Entrega] claim of $rewardId: could not read the row (${t.message})")
+            if (avisar) avisarEnHilo(player, Text.literal("§cNo se ha podido cobrar ahora mismo. Tus objetos siguen guardados: vuelve a intentarlo en unos minutos."))
+            return false
+        }
+        if (leida == null) {
+            CobbleRankedMod.logger.info("[Rewards] stored row $rewardId: already claimed or missing")
+            if (avisar) avisarEnHilo(player, LangService.getText("reward_claim_fail_already"))
+            return false
+        }
+        val server = ServiceLocator.server ?: return false
+        if (server.isOnThread) return cobrarEnHilo(player, rewardId, leida, avisar, alEntregar)
+        val r = CompletableDeferred<Boolean>()
+        server.execute {
+            r.complete(try {
+                cobrarEnHilo(player, rewardId, leida, avisar, alEntregar)
+            } catch (t: Throwable) {
+                CobbleRankedMod.logger.error("[Entrega] claim of $rewardId failed", t)
+                false
+            })
+        }
+        return r.await()
+    }
+
+    private fun avisarEnHilo(player: ServerPlayerEntity, texto: Text) {
+        ServiceLocator.server?.execute { if (!player.isRemoved) player.sendMessage(texto) }
+    }
+
+    /** Server thread: a database call awaited at most [ms]; no answer in time is an exception (the call may still land). */
+    private fun <T> enLinea(ms: Long, bloque: suspend () -> T): T {
+        val d = ServiceLocator.modScope.async { bloque() }
+        return runBlocking { withTimeout(ms) { d.await() } }
+    }
+
+    private fun cobrarEnHilo(player: ServerPlayerEntity, rewardId: String, leida: RewardRepository.Sobrante, avisar: Boolean, alEntregar: ((Boolean) -> Unit)?): Boolean {
+        fun decir(t: Text) { if (avisar) vivo(player.uuid)?.sendMessage(t) }
+        val reintenta = Text.literal("§cNo se ha podido cobrar ahora mismo. Tus objetos siguen guardados: vuelve a intentarlo en unos minutos.")
+        if (apagando) return false
+        val p = vivo(player.uuid) ?: return false
+        if (!tomar(rewardId)) { decir(reintenta); return false }
+        try {
+            // A note about this row = an earlier claim here whose outcome is still being settled.
+            if (diario.hay(rewardId)) { decir(reintenta); return false }
+            val cmds = leida.cmds.filter { it.isNotBlank() }
+            if (cmds.isEmpty()) {
+                CobbleRankedMod.logger.warn("[Rewards] stored row $rewardId is empty")
+                decir(LangService.getText("reward_claim_fail_empty"))
+                return false
+            }
+            val pilas = cmds.map { cmd -> cmd to leer(cmd)?.let { decodificar(it, p) } }
+            if (pilas.none { (_, pila) -> pila != null && cabeAlgo(p.inventory, pila) }) {
+                // Nothing would enter: the row is not touched.
+                decir(Text.literal("§cTienes el inventario lleno: haz hueco y vuelve a cobrarlo."))
+                return false
+            }
+            val marca = marcaNueva(java.util.concurrent.ThreadLocalRandom.current().nextLong(), System.currentTimeMillis())
+            val nota = DiarioEntregas.Entrada(DiarioEntregas.RESTAURAR, rewardId, marca, p.uuid.toString(), p.name.string, null, System.currentTimeMillis())
+            if (!diario.anotar(nota)) { decir(reintenta); return false }
+            val cambiadas = try {
+                enLinea(PLAZO_CANJE) { ServiceLocator.rewardRepository.canjearSobrante(rewardId, p.uuid, leida, marca) }
+            } catch (t: Throwable) {
+                // The UPDATE may or may not have been applied: the mark written with it tells.
+                CobbleRankedMod.logger.warn("[Entrega] claim $marca of $rewardId: no answer from the database (${t.message}), checking the row")
+                val st = try { enLinea(PLAZO_LECTURA) { ServiceLocator.rewardRepository.estadoFila(rewardId) } } catch (t2: Throwable) { null }
+                if (st != null && st.cobrada && st.tipo == marca) 1
+                else {
+                    // Not ours as far as the row shows now; the note stays in case the database applies it late.
+                    CobbleRankedMod.logger.warn("[Entrega] claim $marca of $rewardId: outcome unknown, the note gives the row back if it took it")
+                    decir(reintenta)
+                    return false
                 }
             }
-        } finally {
-            v.fin.complete(Unit)
-            enVuelo -= v
-        }
-        if (abandonado) return false
-        if (dudoso) {
-            if (avisar && !player.isRemoved) player.sendMessage(Text.literal("§cNo se ha podido cobrar ahora mismo. Tus objetos siguen guardados: vuelve a intentarlo en unos minutos."))
-            return false
-        }
-        if (cmds == null) {
-            CobbleRankedMod.logger.info("[Rewards] stored row $rewardId: already claimed or missing")
-            if (avisar && !player.isRemoved) player.sendMessage(LangService.getText("reward_claim_fail_already"))
-            return false
-        }
-        if (cmds.isEmpty()) {
-            CobbleRankedMod.logger.warn("[Rewards] stored row $rewardId is empty")
-            if (avisar && !player.isRemoved) player.sendMessage(LangService.getText("reward_claim_fail_empty"))
-            return false
-        }
-        ServiceLocator.server?.execute { entregarPendiente(rewardId, avisar, alEntregar) }
-        return true
-    }
-
-    /** The commands of the row if the claim [v] took it, null if it did not; throws while the database cannot tell. */
-    private suspend fun resolver(v: Vuelo): List<String>? {
-        var ultimo: Throwable? = null
-        for (intento in 1..3) {
-            try {
-                val st = ServiceLocator.rewardRepository.estadoDeCobro(v.id)
-                return if (st != null && st.cobrada && st.tipo == v.marca) st.cmds else null
-            } catch (t: Throwable) {
-                ultimo = t
+            if (cambiadas == 0) {
+                diario.quitar(nota)
+                CobbleRankedMod.logger.info("[Rewards] stored row $rewardId: already claimed or changed")
+                decir(LangService.getText("reward_claim_fail_already"))
+                return false
             }
-            delay(500L * intento)
+            entregar(p, rewardId, pilas, nota, avisar)
+            alEntregar?.invoke(true)
+            return true
+        } finally {
+            soltar(rewardId)
         }
-        throw ultimo ?: IllegalStateException("unknown")
-    }
-
-    /** Server thread. Whoever removes the entry owns the stacks: this hand-over or [alApagar], never both. */
-    private fun entregarPendiente(rewardId: String, avisar: Boolean, alEntregar: ((Boolean) -> Unit)?) {
-        val p = porEntregar.remove(rewardId) ?: return
-        devolver(p, rewardId, avisar)
-        alEntregar?.invoke(true)
     }
 
     /**
-     * Each stack goes into the inventory of the live player; what does not fit, cannot be read here, or has nobody
-     * alive to receive it, goes back to the mailbox as new rows. Nothing touches the floor.
+     * The row is claimed with [nota]'s mark: each stack goes into the live player's 36 main slots; what does not fit
+     * or cannot be read here becomes new rows, noted in the same disk write that drops [nota].
      */
-    private fun devolver(p: Pendiente, rewardId: String, avisar: Boolean) {
-        val player = vivo(p.dueno)
-        if (player == null) {
-            alBuzon(rewardId, p, "claim:$rewardId")
-            return
-        }
+    private fun entregar(p: ServerPlayerEntity, rewardId: String, pilas: List<Pair<String, ItemStack?>>, nota: DiarioEntregas.Entrada, avisar: Boolean) {
         val resto = ArrayList<String>()
         var dentro = 0
-        for (cmd in p.cmds) {
-            val g = leer(cmd)
-            val pila = g?.let { decodificar(it, player) }
-            if (g == null || pila == null) {
+        for ((cmd, pila) in pilas) {
+            if (pila == null) {
                 CobbleRankedMod.logger.error("[Entrega] $rewardId: stored stack unreadable on this server, kept in the mailbox: ${cmd.take(200)}")
                 resto += cmd
                 continue
             }
             val antes = pila.count
             try {
-                meter(player.inventory, pila)
+                meter(p.inventory, pila)
             } catch (t: Throwable) {
-                CobbleRankedMod.logger.error("[Entrega] $rewardId: insert failed for ${p.nombre}", t)
+                CobbleRankedMod.logger.error("[Entrega] $rewardId: insert failed for ${p.name.string}", t)
             }
             if (pila.isEmpty) { dentro++; continue }
             if (pila.count == antes) { resto += cmd; continue } // untouched: the very command that was stored
             dentro++
-            val otra = try { codificar(pila, player, sinTope = true) } catch (t: Throwable) { null }
+            val otra = try { codificar(pila, p, sinTope = true) } catch (t: Throwable) { null }
             if (otra != null) resto += otra
-            else player.dropItem(pila, false)?.let { it.resetPickupDelay(); it.setOwner(player.uuid) }
+            else {
+                CobbleRankedMod.logger.error("[Entrega] $rewardId: remainder of a stack could not be encoded, dropped at the feet of ${p.name.string}")
+                p.dropItem(pila, false)?.let { it.resetPickupDelay(); it.setOwner(p.uuid) }
+            }
         }
         if (dentro > 0) {
-            player.inventory.markDirty()
-            player.playerScreenHandler.sendContentUpdates()
+            p.inventory.markDirty()
+            p.playerScreenHandler.sendContentUpdates()
         }
-        if (resto.isNotEmpty()) guardar(p.dueno, p.nombre, rewardId, resto, avisar = false)
+        if (resto.isNotEmpty()) {
+            guardar(p.uuid, p.name.string, "claim:$rewardId", resto, avisar = false, fuera = nota)
+        } else {
+            diario.quitar(nota)
+        }
+        CobbleRankedMod.logger.info("[Entrega] $rewardId handed to ${p.name.string}: $dentro stack(s) in, ${resto.size} back to the mailbox")
         if (avisar) {
-            player.sendMessage(Text.literal(
+            p.sendMessage(Text.literal(
                 if (resto.isEmpty()) "§a¡Objetos recogidos!"
-                else if (dentro > 0) "§eHas recogido una parte: haz hueco para el resto."
-                else "§cTienes el inventario lleno: haz hueco y vuelve a cobrarlo."
+                else "§eHas recogido una parte: haz hueco para el resto."
             ))
         }
+    }
+
+    /** Whether at least one item of [pila] would enter the 36 main slots ([meter]'s rules). */
+    private fun cabeAlgo(inv: PlayerInventory, pila: ItemStack): Boolean {
+        val tope = minOf(pila.maxCount, inv.maxCountPerStack)
+        return inv.main.any { it.isEmpty || (it.count < tope && ItemStack.areItemsAndComponentsEqual(it, pila)) }
     }
 
     /**
@@ -560,31 +522,19 @@ object EntregaPremios {
     // ------------------------------------------------------------------ server stop
 
     /**
-     * SERVER_STOPPING, on the server thread, while the database and modScope are still alive: no new claim starts,
-     * the claims in flight finish their database step, every claimed row not handed over yet is written back as new
-     * rows, and the background writes are awaited.
+     * SERVER_STOPPING, on the server thread. No claim starts any more; nothing is awaited: every pending row lives in
+     * a note (disk), and a note the disk refused earlier gets one more write.
      */
     fun alApagar() {
         apagando = true
-        // ArrayList(Collection) copies through toArray(): safe while other threads remove (toList() is not).
-        fun paso(nombre: String, bloque: () -> Unit) = try { bloque() } catch (t: Throwable) {
-            CobbleRankedMod.logger.error("[Entrega] stop: step '$nombre' failed", t)
-        }
-        paso("claims in flight") { runBlocking { withTimeoutOrNull(ESPERA_APAGADO) { while (true) { val v = ArrayList(enVuelo); if (v.isEmpty()) break; v.forEach { it.fin.await() } } } } }
-        paso("claims given up") {
-            // Still no answer: the claim is given up (it will never hand anything over) and noted; the next start
-            // looks at the row and gives it back if that claim took it.
-            for (v in ArrayList(enVuelo)) if (v.estado.compareAndSet(0, 2)) anotarRestaurar("stop", v.id, v.marca, v.dueno, v.nombre)
-        }
-        paso("claimed rows") {
-            for (id in ArrayList(porEntregar.keys)) {
-                val p = porEntregar.remove(id) ?: continue
-                alBuzon(id, p, "stop:$id")
+        try {
+            val n = diario.todas().size
+            if (n > 0) {
+                if (diario.reescribir()) CobbleRankedMod.logger.info("[Entrega] stop: $n note(s) left for the next start")
+                else CobbleRankedMod.logger.error("[Entrega] stop: COULD NOT WRITE $n note(s) to disk: ${diario.todas()}")
             }
+        } catch (t: Throwable) {
+            CobbleRankedMod.logger.error("[Entrega] stop: notes", t)
         }
-        paso("background writes") { runBlocking { withTimeoutOrNull(ESPERA_APAGADO) { while (true) { val v = ArrayList(escrituras); if (v.isEmpty()) break; v.joinAll() } } } }
-        // A write still running goes on until the database closes; what it cannot store it notes on disk by itself.
-        if (escrituras.isNotEmpty()) CobbleRankedMod.logger.warn("[Entrega] stop: ${escrituras.size} background write(s) still waiting for the database after ${ESPERA_APAGADO / 1000} s")
-        paso("failed writes") { drenar() }
     }
 }

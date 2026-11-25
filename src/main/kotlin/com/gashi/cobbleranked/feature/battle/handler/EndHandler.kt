@@ -459,7 +459,10 @@ class EndHandler(
         // async dispatch and plugins mutate state). Season, rank and milestone rewards already do this.
         // 2.4.27 · a traveller is sent home seconds later: what does not fit goes to the mailbox, never the host's floor
         server.execute {
-            com.gashi.cobbleranked.feature.reward.EntregaPremios.entregando(player, "combate") {
+            // 2.4.31 · the entity of NOW (a traveller may have reconnected during the result pauses): give finds
+            // the player by name, the capture must watch the same entity
+            val actual = server.playerManager.getPlayer(player.uuid) ?: player
+            com.gashi.cobbleranked.feature.reward.EntregaPremios.entregando(actual, "combate") {
                 processed.forEach {
                     try {
                         com.gashi.cobbleranked.integration.arclight.CommandExecutor.execute(server, it)
