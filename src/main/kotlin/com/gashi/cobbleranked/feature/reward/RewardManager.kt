@@ -72,6 +72,11 @@ class RewardManager(
         if (sobrante) {
             return EntregaPremios.cobrar(player, rewardId, avisar, alEntregar)
         }
+        // 2.4.33 · in creative mode `give` deletes what does not fit: nothing is claimed
+        if (player.abilities.creativeMode) {
+            if (avisar) ServiceLocator.server?.execute { if (!player.isRemoved) player.sendMessage(EntregaPremios.SIN_CREATIVO) }
+            return false
+        }
         // Atomic claim: returns commands only if we successfully claimed (prevents double claims).
         // 2.3.0 · The owner is part of the same atomic update on every path (mailbox and Buzón ticket alike).
         val commands = rewardRepo.tryClaimForOwnerAndGetCommands(rewardId, player.uuid, emision, huella)
@@ -100,6 +105,16 @@ class RewardManager(
 
         ServiceLocator.server?.execute {
             val toRun = commands.filter { it.trim().removePrefix("/").isNotBlank() } // same filter as the claim check
+            // 2.4.33 · the row is claimed: a player who cannot take the items now (gone, dead, creative) gets the same
+            // commands back as a new mailbox row instead of a `give` with no receiver
+            val player = EntregaPremios.receptor(player.uuid) ?: run {
+                val ok = try { EntregaPremios.aplazarPremio(player.uuid, player.name.string, "buzon:$rewardId", toRun) } catch (e: Exception) {
+                    CobbleRankedMod.logger.error("[Rewards] Reward '$rewardId' of ${player.name.string} ($uuid) could not be queued again: $toRun", e); false
+                }
+                if (!ok) CobbleRankedMod.logger.error("[Rewards] Reward '$rewardId' of ${player.name.string} ($uuid) claimed but NOT delivered: $toRun")
+                alEntregar?.invoke(ok)
+                return@execute
+            }
             var failed = 0
             // 2.4.27 · what the commands leave on the floor goes to the mailbox (EntregaPremios)
             EntregaPremios.entregando(player, "buzon:$rewardId") {
@@ -318,6 +333,11 @@ class RewardManager(
             if (avisar) ServiceLocator.server?.execute { if (!player.isRemoved) player.sendMessage(net.minecraft.text.Text.literal("§cLos premios de ranked se cobran en Kanto o Kalos.")) }
             return false
         }
+        // 2.4.33 · in creative mode `give` deletes what does not fit: nothing is claimed
+        if (player.abilities.creativeMode) {
+            if (avisar) ServiceLocator.server?.execute { if (!player.isRemoved) player.sendMessage(EntregaPremios.SIN_CREATIVO) }
+            return false
+        }
         val milestone = ServiceLocator.config.rewards.getMilestonesForFormat(format)
             .find { it.id == milestoneId }
         if (milestone == null) {
@@ -381,6 +401,17 @@ class RewardManager(
         val uuid = player.uuid.toString()
 
         ServiceLocator.server?.execute {
+            // 2.4.33 · the milestone is marked: a player who cannot take the items now (gone, dead, creative) gets its
+            // commands as a mailbox row instead of a `give` with no receiver
+            val player = EntregaPremios.receptor(player.uuid) ?: run {
+                val cmds = milestone.commands.filter { it.isNotBlank() }
+                val ok = try { EntregaPremios.aplazarPremio(player.uuid, player.name.string, "hito:$milestoneId", cmds) } catch (e: Exception) {
+                    CobbleRankedMod.logger.error("[Rewards] milestone $milestoneId of ${player.name.string} ($uuid) could not be queued: $cmds", e); false
+                }
+                if (!ok) CobbleRankedMod.logger.error("[Rewards] milestone $milestoneId of ${player.name.string} ($uuid) claimed but NOT delivered: $cmds")
+                alEntregar?.invoke(ok)
+                return@execute
+            }
             var fallos = 0
             EntregaPremios.entregando(player, "hito:$milestoneId") {
             milestone.commands.filter { it.isNotBlank() }.forEach { cmd ->

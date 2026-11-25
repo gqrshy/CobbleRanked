@@ -121,7 +121,7 @@ class SqlRewardRepository(private val db: SqlDatabase) : RewardRepository {
             SQL_BORRAR_JUGADOR,
             uuid.toString(),
             com.gashi.cobbleranked.feature.reward.EntregaPremios.PREFIJO.length, com.gashi.cobbleranked.feature.reward.EntregaPremios.PREFIJO,
-            com.gashi.cobbleranked.feature.reward.EntregaPremios.PREFIJO_COMBATE.length, com.gashi.cobbleranked.feature.reward.EntregaPremios.PREFIJO_COMBATE
+            com.gashi.cobbleranked.feature.reward.EntregaPremios.PREFIJO_APLAZADO.length, com.gashi.cobbleranked.feature.reward.EntregaPremios.PREFIJO_APLAZADO
         )
 
     override suspend fun deleteExpired(maxAgeMillis: Long): Int {

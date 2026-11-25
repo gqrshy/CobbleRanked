@@ -53,9 +53,13 @@ import java.util.UUID
 object EntregaPremios {
     const val PREFIJO = "sobra_"
     const val TIPO = "sobrante"
-    /** 2.4.32 · A match prize whose player was gone when it was paid: an ordinary mailbox row (payout servers claim it). */
-    const val PREFIJO_COMBATE = "combate_"
-    const val TIPO_COMBATE = "combate"
+    /**
+     * 2.4.33 · A command prize (match, mission, milestone, mailbox row) whose player could not receive it when it was
+     * paid (gone, dead, in creative mode) or whose match was cut by a stop: an ordinary mailbox row, claimed on the
+     * payout servers like any other.
+     */
+    const val PREFIJO_APLAZADO = "aplazado_"
+    const val TIPO_APLAZADO = "aplazado"
 
     /** Internal command word of a stored stack: `rksobra <count> <item id> <stack data>`. Never dispatched. */
     const val MARCA = "rksobra"
@@ -220,12 +224,12 @@ object EntregaPremios {
 
     // ------------------------------------------------------------------ storing rows
 
-    fun idCombate(dueno: UUID, ahora: Long, azar: Long): String =
-        "$PREFIJO_COMBATE${dueno.toString().take(8)}_${ahora.toString(36)}_${(azar and Long.MAX_VALUE).toString(36)}"
+    fun idAplazado(dueno: UUID, ahora: Long, azar: Long): String =
+        "$PREFIJO_APLAZADO${dueno.toString().take(8)}_${ahora.toString(36)}_${(azar and Long.MAX_VALUE).toString(36)}"
 
     private fun fila(dueno: UUID, cmds: List<String>, ahora: Long, tipo: String) = PendingReward(
         id = java.util.concurrent.ThreadLocalRandom.current().nextLong().let {
-            if (tipo == TIPO_COMBATE) idCombate(dueno, ahora, it) else idNuevo(ambito(), dueno, ahora, it)
+            if (tipo == TIPO_APLAZADO) idAplazado(dueno, ahora, it) else idNuevo(ambito(), dueno, ahora, it)
         },
         uuid = dueno,
         seasonName = "",
@@ -254,11 +258,79 @@ object EntregaPremios {
         val validos = cmds.filter { it.isNotBlank() }
         if (validos.isEmpty()) return false
         if (!WinTradeGuard.esServidorDePago()) {
-            CobbleRankedMod.logger.warn("[Entrega] $origen: $nombre ($dueno) left before the prize, not queued: not a payout server")
+            CobbleRankedMod.logger.warn("[Entrega] $origen: $nombre ($dueno) could not receive the prize, not queued: not a payout server")
             return false
         }
-        guardar(dueno, nombre, origen, validos, avisar = false, tipo = TIPO_COMBATE)
+        guardar(dueno, nombre, origen, validos, avisar = false, tipo = TIPO_APLAZADO)
         return true
+    }
+
+    /**
+     * 2.4.33 · Who may get the items of a command prize now: the live entity of [dueno] on this server, alive (never the
+     * body on the death screen), connected, and not in creative mode (there `give` deletes what does not fit, so the
+     * capture never sees it). null = the prize must go to the mailbox instead. Server thread.
+     */
+    fun receptor(dueno: UUID): ServerPlayerEntity? = vivo(dueno)?.takeIf { !it.abilities.creativeMode }
+
+    /** Told to a player in creative mode who tries to claim a command prize (nothing is claimed). */
+    val SIN_CREATIVO: Text get() = Text.literal("§cSal del modo creativo para cobrar premios: en creativo se pierde lo que no cabe en el inventario.")
+
+    /**
+     * 2.4.33 · The prize of one player in one match, noted on disk as a mailbox row BEFORE the result is written, so
+     * that a stop during the pauses of the result never keeps the rating change and loses the prize. While this
+     * server still pays it, the row is held ([ocupadas]): the pass over the notes leaves it alone. The next start
+     * inserts what a stop left in the notes.
+     */
+    class Reserva internal constructor(internal val fila: PendingReward, internal val nota: DiarioEntregas.Entrada, val nombre: String)
+
+    /**
+     * Any thread. null = nothing reserved (not a payout server, no commands, or a prize too big for one row): the
+     * caller pays live as before 2.4.33.
+     */
+    fun reservarPremio(dueno: UUID, nombre: String, cmds: List<String>): Reserva? {
+        val validos = cmds.filter { it.isNotBlank() }
+        if (validos.isEmpty() || apagando || !WinTradeGuard.esServidorDePago()) return null
+        if (partir(validos).size != 1) return null
+        val f = fila(dueno, validos, System.currentTimeMillis(), TIPO_APLAZADO)
+        val n = nota(f, nombre)
+        tomar(f.id) // before the note exists: the pass over the notes never sees it free while the match pays it
+        if (!diario.anotarSiempre(listOf(n))) {
+            CobbleRankedMod.logger.error("[Entrega] match prize ${f.id} of $nombre noted in memory only, the disk refused it")
+        }
+        return Reserva(f, n, nombre)
+    }
+
+    /**
+     * Server thread. Pays [r] exactly once: to [receptor] now when there is one (its note leaves the disk first, so
+     * nothing can replay it), otherwise as the mailbox row it was reserved as. [ejecutar] runs the commands for the
+     * given player inside the overflow capture.
+     */
+    fun pagarReserva(r: Reserva, origen: String, ejecutar: (ServerPlayerEntity) -> Unit) {
+        try {
+            val p = receptor(r.fila.uuid)
+            if (p != null && !apagando) {
+                if (diario.quitar(r.nota)) {
+                    entregando(p, origen) { ejecutar(p) }
+                    return
+                }
+                // The disk still holds the note: paying live now could pay it twice after a restart.
+                diario.anotarSiempre(listOf(r.nota))
+                CobbleRankedMod.logger.warn("[Entrega] $origen: the note of ${r.fila.id} (${r.nombre}) could not leave the disk, the prize goes to the mailbox")
+            }
+            if (apagando) {
+                CobbleRankedMod.logger.warn("[Entrega] $origen: stopping, ${r.fila.id} of ${r.nombre} left in the notes for the next start")
+                return
+            }
+            CobbleRankedMod.logger.info("[Entrega] $origen: ${r.nombre} (${r.fila.uuid}) could not receive the prize now: ${r.fila.id} goes to the mailbox")
+            insertarEnSegundoPlano(r.fila.uuid, r.nombre, origen, listOf(r.fila), listOf(r.nota), avisar = false)
+        } finally {
+            soltar(r.fila.id)
+        }
+    }
+
+    /** The match ended without paying [r] (an error): the pass over the notes turns its note into a mailbox row. */
+    fun soltarReserva(r: Reserva) {
+        soltar(r.fila.id)
     }
 
     /**
@@ -278,6 +350,11 @@ object EntregaPremios {
             CobbleRankedMod.logger.warn("[Entrega] $origen: stopping, ${filas.size} row(s) of $nombre left in the notes for the next start")
             return
         }
+        insertarEnSegundoPlano(dueno, nombre, origen, filas, notas, avisar)
+    }
+
+    /** Inserts [filas] (each already noted as the matching entry of [notas]) and drops each note once its row exists. */
+    private fun insertarEnSegundoPlano(dueno: UUID, nombre: String, origen: String, filas: List<PendingReward>, notas: List<DiarioEntregas.Entrada>, avisar: Boolean) {
         ServiceLocator.modScope.launch {
             var guardadas = 0
             for ((f, n) in filas.zip(notas)) {

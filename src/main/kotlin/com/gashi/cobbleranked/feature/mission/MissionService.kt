@@ -192,23 +192,48 @@ class MissionService(
     suspend fun claimMissionReward(player: ServerPlayerEntity, missionId: String): Boolean {
         if (dailyResetInProgress.get() || weeklyResetInProgress.get()) return false
 
+        // 2.4.33 · in creative mode `give` deletes what does not fit: nothing is claimed
+        if (player.abilities.creativeMode) {
+            com.gashi.cobbleranked.ServiceLocator.server?.execute {
+                if (!player.isRemoved) player.sendMessage(com.gashi.cobbleranked.feature.reward.EntregaPremios.SIN_CREATIVO)
+            }
+            return false
+        }
+
+        val definition = findMissionDefinition(missionId)
+
         if (!repository.tryClaimMission(player.uuid, missionId)) return false
 
-        if (player.isRemoved) return true
-
-        val definition = findMissionDefinition(missionId) ?: return true
-        executeRewards(player, definition.rewards)
+        // 2.4.33 · claimed: the commands are run (or queued in the mailbox) whatever happens to the player now
+        if (definition == null) {
+            logger.error("Mission $missionId of ${player.name.string} (${player.uuid}) claimed but its definition is gone: nothing to deliver")
+            return true
+        }
+        executeRewards(player, missionId, definition.rewards)
         return true
     }
 
-    private fun executeRewards(player: ServerPlayerEntity, commands: List<String>) {
-        if (player.isRemoved) return
-        val safeName = player.name.string.replace(Regex("[;|&$()<>`\\\\]"), "")
-        val uuid = player.uuid.toString()
-
-        com.gashi.cobbleranked.ServiceLocator.server?.execute {
+    private fun executeRewards(antes: ServerPlayerEntity, missionId: String, commands: List<String>) {
+        val server = com.gashi.cobbleranked.ServiceLocator.server
+        if (server == null) {
+            logger.error("Mission $missionId of ${antes.name.string} (${antes.uuid}) claimed with no server to deliver it: $commands")
+            return
+        }
+        server.execute {
+            val entrega = com.gashi.cobbleranked.feature.reward.EntregaPremios
+            val cmds = commands.filter { it.isNotBlank() }
+            // 2.4.33 · a player who cannot take the items now (gone, dead, creative) gets the commands as a mailbox row
+            val player = entrega.receptor(antes.uuid) ?: run {
+                val ok = try { entrega.aplazarPremio(antes.uuid, antes.name.string, "mision:$missionId", cmds) } catch (e: Exception) {
+                    logger.error("Mission $missionId of ${antes.name.string} (${antes.uuid}) could not be queued: $cmds", e); false
+                }
+                if (!ok) logger.error("Mission $missionId of ${antes.name.string} (${antes.uuid}) claimed but NOT delivered: $cmds")
+                return@execute
+            }
+            val safeName = player.name.string.replace(Regex("[;|&$()<>`\\\\]"), "")
+            val uuid = player.uuid.toString()
             // 2.4.27 · what the commands leave on the floor goes to the mailbox (EntregaPremios)
-            com.gashi.cobbleranked.feature.reward.EntregaPremios.entregando(player, "mision") {
+            entrega.entregando(player, "mision") {
                 commands.filter { it.isNotBlank() }.forEach { cmd ->
                     val processed = cmd.replace("{player}", safeName).replace("{uuid}", uuid)
                     try {

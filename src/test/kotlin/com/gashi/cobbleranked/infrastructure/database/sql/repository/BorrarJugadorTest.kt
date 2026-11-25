@@ -16,7 +16,7 @@ class BorrarJugadorTest {
                 "rank_GOLD_s1_$yo" to yo,
                 "season_SINGLES_top_s1_$yo" to yo,
                 "sobra_red~12345678_abc_1" to yo,
-                "combate_12345678_abc_2" to yo,
+                "aplazado_12345678_abc_2" to yo,
                 "sobrante_raro" to yo, // not the prefix: deleted like any prize
                 "rank_GOLD_s1_$otro" to otro
             )
@@ -26,7 +26,7 @@ class BorrarJugadorTest {
             val borradas = c.prepareStatement(SqlRewardRepository.SQL_BORRAR_JUGADOR).use { p ->
                 p.setString(1, yo)
                 p.setInt(2, EntregaPremios.PREFIJO.length); p.setString(3, EntregaPremios.PREFIJO)
-                p.setInt(4, EntregaPremios.PREFIJO_COMBATE.length); p.setString(5, EntregaPremios.PREFIJO_COMBATE)
+                p.setInt(4, EntregaPremios.PREFIJO_APLAZADO.length); p.setString(5, EntregaPremios.PREFIJO_APLAZADO)
                 p.executeUpdate()
             }
             assertEquals(3, borradas)
@@ -35,7 +35,7 @@ class BorrarJugadorTest {
                     generateSequence { if (r.next()) r.getString(1) else null }.toList()
                 }
             }
-            assertEquals(listOf("combate_12345678_abc_2", "rank_GOLD_s1_$otro", "sobra_red~12345678_abc_1"), quedan)
+            assertEquals(listOf("aplazado_12345678_abc_2", "rank_GOLD_s1_$otro", "sobra_red~12345678_abc_1"), quedan)
         }
     }
 }

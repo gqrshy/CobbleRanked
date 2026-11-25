@@ -89,7 +89,7 @@ interface RewardRepository {
 
     /**
      * Delete the pending_rewards rows of a player (both claimed and unclaimed), except stored stacks (`sobra_`) and
-     * match prizes queued while he was away (`combate_`): those are his, nothing rebuilds them (2.4.32).
+     * prizes queued while he could not receive them (`aplazado_`): those are his, nothing rebuilds them (2.4.32).
      * Intended for admin recovery after schema/format migrations. Returns rows deleted.
      */
     suspend fun deleteAllForPlayer(uuid: UUID): Int

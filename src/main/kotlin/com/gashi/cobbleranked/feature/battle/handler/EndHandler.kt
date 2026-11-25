@@ -177,6 +177,25 @@ class EndHandler(
             }
         }
 
+        val crossServerManager = ServiceLocator.crossServerManager
+        val isCrossServerBattle = crossServerManager?.isEnabled == true && crossServerManager.isBattleServer()
+
+        // 2.4.33 · Both prizes are noted on disk BEFORE the rating is written: a stop during the pauses below keeps the
+        // rating change and, with it, the prizes (the next start puts them in the mailbox). Paid once at the end.
+        val reservas = HashMap<java.util.UUID, com.gashi.cobbleranked.feature.reward.EntregaPremios.Reserva>()
+        var reservasEntregadas = false
+        if (!winTrade.voided && !isCrossServerBattle) {
+            for ((uuid, cmds) in listOf(winnerUuid to config.rewards.victoryCommands, loserUuid to config.rewards.defeatCommands)) {
+                val nombre = getPlayer(uuid)?.name?.string ?: uuid.toString()
+                try {
+                    com.gashi.cobbleranked.feature.reward.EntregaPremios.reservarPremio(uuid, nombre, cmds)?.let { reservas[uuid] = it }
+                } catch (e: Exception) {
+                    CobbleRankedMod.logger.error("[EndHandler] could not reserve the prize of $nombre ($uuid) for match ${match.id}", e)
+                }
+            }
+        }
+        try {
+
         // Store ELO changes for result display after teleport
         var winnerEloChange = 0
         var loserEloChange = 0
@@ -330,9 +349,6 @@ class EndHandler(
 
         // Cross-server: Save battle result to Redis for display on origin server
         // Must be done before teleport so disconnects during transfer still show results
-        val crossServerManager = ServiceLocator.crossServerManager
-        val isCrossServerBattle = crossServerManager?.isEnabled == true && crossServerManager.isBattleServer()
-
         if (isCrossServerBattle) {
             val teamSize = teams[winnerUuid]?.size ?: 0
             val winnerAlive = teamSize - loserDefeatedCount
@@ -410,8 +426,14 @@ class EndHandler(
         // Execute reward commands (never for a voided win-trade match)
         // 2.4.32 · by UUID, online or not: a player gone by now gets the prize in the mailbox (Codex cierre 12)
         if (!winTrade.voided) {
-            executeRewardCommands(winnerUuid, winner, config.rewards.victoryCommands)
-            executeRewardCommands(loserUuid, loser, config.rewards.defeatCommands)
+            reservasEntregadas = true
+            executeRewardCommands(winnerUuid, winner, config.rewards.victoryCommands, reservas[winnerUuid])
+            executeRewardCommands(loserUuid, loser, config.rewards.defeatCommands, reservas[loserUuid])
+        }
+        } finally {
+            // An error before the payment (a stop cancels the coroutine too): the notes stay, the pass over them (or
+            // the next start) turns them into mailbox rows.
+            if (!reservasEntregadas) reservas.values.forEach { com.gashi.cobbleranked.feature.reward.EntregaPremios.soltarReserva(it) }
         }
     }
 
@@ -448,42 +470,46 @@ class EndHandler(
      * Execute reward commands for a player with placeholder replacement.
      * Placeholders: {player} -> player name, {uuid} -> player UUID
      */
-    private fun executeRewardCommands(uuid: java.util.UUID, antes: ServerPlayerEntity?, commands: List<String>) {
-        if (commands.isEmpty()) return
-        val server = ServiceLocator.server ?: return
+    private fun executeRewardCommands(uuid: java.util.UUID, antes: ServerPlayerEntity?, commands: List<String>, reserva: com.gashi.cobbleranked.feature.reward.EntregaPremios.Reserva?) {
+        val entrega = com.gashi.cobbleranked.feature.reward.EntregaPremios
+        if (commands.isEmpty()) { reserva?.let { entrega.soltarReserva(it) }; return }
+        val server = ServiceLocator.server ?: run { reserva?.let { entrega.soltarReserva(it) }; return }
         // Called from the BattleCoordinator coroutine: commands must run on the server thread (Bukkit rejects
         // async dispatch and plugins mutate state). Season, rank and milestone rewards already do this.
         // 2.4.27 · a traveller is sent home seconds later: what does not fit goes to the mailbox, never the host's floor
+        fun ejecutar(actual: ServerPlayerEntity) {
+            val safeName = actual.name.string.replace(Regex("[;|&$()<>`\\\\]"), "")
+            commands.map { cmd -> cmd.replace("{player}", safeName).replace("{uuid}", actual.uuidAsString) }.forEach {
+                try {
+                    com.gashi.cobbleranked.integration.arclight.CommandExecutor.execute(server, it)
+                } catch (e: Exception) {
+                    com.gashi.cobbleranked.CobbleRankedMod.logger.error("[Rewards] end-of-battle command failed: $it", e)
+                }
+            }
+        }
         server.execute {
+            // 2.4.33 · reserved before the result was written: paid once, live or as its mailbox row
+            if (reserva != null) {
+                entrega.pagarReserva(reserva, "combate") { ejecutar(it) }
+                return@execute
+            }
             // 2.4.31 · the entity of NOW (a traveller may have reconnected during the result pauses): give finds
             // the player by name, the capture must watch the same entity
-            // 2.4.32 · nobody with that UUID here now: `give` would find no receiver. The commands go to the
-            // mailbox as they are configured; the claim fills {player}/{uuid} in for whoever claims it.
-            val actual = server.playerManager.getPlayer(uuid)
+            // 2.4.33 · and only one that can take the items (alive, connected, not in creative mode); otherwise the
+            // commands go to the mailbox as they are configured, the claim fills {player}/{uuid} in.
+            val actual = entrega.receptor(uuid)
             if (actual == null) {
                 val nombre = antes?.name?.string ?: uuid.toString()
                 val ok = try {
-                    com.gashi.cobbleranked.feature.reward.EntregaPremios.aplazarPremio(uuid, nombre, "combate", commands)
+                    entrega.aplazarPremio(uuid, nombre, "combate", commands)
                 } catch (e: Exception) {
                     com.gashi.cobbleranked.CobbleRankedMod.logger.error("[Rewards] end-of-battle prize of $nombre ($uuid) could not be queued: $commands", e)
                     false
                 }
-                if (ok) com.gashi.cobbleranked.CobbleRankedMod.logger.info("[Rewards] $nombre ($uuid) left before the end-of-battle prize: queued in the mailbox")
+                if (ok) com.gashi.cobbleranked.CobbleRankedMod.logger.info("[Rewards] $nombre ($uuid) could not receive the end-of-battle prize: queued in the mailbox")
                 return@execute
             }
-            val safeName = actual.name.string.replace(Regex("[;|&$()<>`\\\\]"), "")
-            val processed = commands.map { cmd ->
-                cmd.replace("{player}", safeName).replace("{uuid}", actual.uuidAsString)
-            }
-            com.gashi.cobbleranked.feature.reward.EntregaPremios.entregando(actual, "combate") {
-                processed.forEach {
-                    try {
-                        com.gashi.cobbleranked.integration.arclight.CommandExecutor.execute(server, it)
-                    } catch (e: Exception) {
-                        com.gashi.cobbleranked.CobbleRankedMod.logger.error("[Rewards] end-of-battle command failed: $it", e)
-                    }
-                }
-            }
+            entrega.entregando(actual, "combate") { ejecutar(actual) }
         }
     }
 
