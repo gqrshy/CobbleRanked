@@ -98,8 +98,9 @@ class MongoMissionRepository(private val database: MongoDatabase) : MissionRepos
         )
     }
 
-    override suspend fun tryClaimMission(uuid: UUID, missionId: String): Boolean =
+    override suspend fun tryClaimMission(uuid: UUID, missionId: String, ficha: String?): Boolean =
         withContext(Dispatchers.IO) {
+            check(ficha == null) { "claim proofs need the SQL storage" }
             // Atomically update: only succeeds if completed=true and claimed=false
             val result = missionsCollection.updateOne(
                 Filters.and(
@@ -123,8 +124,9 @@ class MongoMissionRepository(private val database: MongoDatabase) : MissionRepos
             ).first() != null
         }
 
-    override suspend fun claimMilestone(uuid: UUID, milestoneId: String): Boolean =
+    override suspend fun claimMilestone(uuid: UUID, milestoneId: String, ficha: String?): Boolean =
         withContext(Dispatchers.IO) {
+            check(ficha == null) { "claim proofs need the SQL storage" }
             // Atomic insert - relies on unique index to prevent duplicates
             // If duplicate key error occurs, the milestone was already claimed
             try {

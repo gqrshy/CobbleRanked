@@ -6,6 +6,7 @@
 - Codex cierres 1-8 (codex-pvp2419..2426): el PvP en sí quedó limpio; siguen abiertos fallos PREEXISTENTES de soltar objetos y entrega de premios (H170, H174, H176 + 2 regresiones de H173 en 2.4.26). El registro pidió escalar a Fable (H147/H173 volvieron 3 veces).
 - Verificado: build + 30 ficheros de tests verdes en cada versión; Pruebas corre 2.4.26 sin errores de CobbleRanked (solo el aviso de latido del arranque). Prueba en juego del PvP no concluyente: ClaudeTester no recibe ningún daño en Pruebas (ni out_of_world).
 - Producción: Kanto y KalosFabric siguen con 2.4.18 armada (telemetría fase 1); el PvP NO va en este reinicio. Nota para jugadores pendiente del OK de Felix cuando salga.
+- **Felix 25-11 (~10:40 hora RD):** quiere ya las tarjetas por partida en `#ranked-control` (adelanta la fase 3 del plan anti-wintrade v2). Y el motor de señales (fase 2) **no espera los 7 días**: se construye ya y se recalibra solo según se acumulan datos (con pocos días, umbrales provisionales y la tarjeta lo dice; a los 7 días se actualiza sola sin intervención). Se hace en una conversación aparte al acabar esta pieza (bot SCAvisosPrivados, rama `feat/ranked-control`; desplegar el bot pide su OK).
 Cierre: queda abierta — la conversación «Ranked: objetos y premios sin pérdidas + cierre PvP (Fable)» (brief E:/tmp/relevos/2026-11-25-ranked-objetos-fable.md)
 
 ## 2026-11-24 23:50 UTC · Ticket #0076 (Iam_Crissssssss, «top 5 dobles Season 4 sin premio») · SOLO CONSULTA

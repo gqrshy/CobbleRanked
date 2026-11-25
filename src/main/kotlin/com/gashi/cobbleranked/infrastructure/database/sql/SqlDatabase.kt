@@ -55,6 +55,36 @@ abstract class SqlDatabase : Database {
         try { conn.abort(Runnable::run) } catch (_: Exception) {}
     }
 
+    /**
+     * 2.4.37 · Runs [block] as ONE transaction: everything or nothing is stored. A rollback that fails throws the
+     * connection away (resetting autoCommit on it could commit half of it).
+     */
+    suspend fun <T> enTransaccion(block: (Connection) -> T): T = withConnection { conn ->
+        conn.autoCommit = false
+        var descartar = false
+        try {
+            val r = block(conn)
+            conn.commit()
+            r
+        } catch (t: Throwable) {
+            descartar = try { conn.rollback(); conn.isClosed } catch (_: Exception) { true }
+            throw t
+        } finally {
+            if (descartar) discard(conn)
+            else try { conn.autoCommit = true } catch (_: Exception) { discard(conn) }
+        }
+    }
+
+    /** 2.4.37 · Writes the proof [ficha] of a reserved claim inside the claim's own transaction [conn]. */
+    fun anotarFicha(conn: Connection, ficha: String, uuid: String) {
+        conn.prepareStatement("INSERT INTO entrega_fichas (ficha, uuid, creado) VALUES (?, ?, ?)").use { st ->
+            st.setString(1, ficha)
+            st.setString(2, uuid)
+            st.setLong(3, System.currentTimeMillis())
+            st.executeUpdate()
+        }
+    }
+
     suspend fun <T> withConnection(block: suspend (Connection) -> T): T =
         withContext(Dispatchers.IO) {
             dataSource.connection.use { block(it) }

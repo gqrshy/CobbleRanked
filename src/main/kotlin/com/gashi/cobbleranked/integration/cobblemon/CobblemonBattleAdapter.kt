@@ -216,7 +216,9 @@ class CobblemonBattleAdapter {
                 // blocked for the battle's whole lifetime. A lingering clone entity after a forfeit
                 // let players pull the held item off the clone while the original kept its own.
                 val cloneUuids = battlePartyStores.flatMap { store -> store.mapNotNull { it.uuid } }
-                com.gashi.cobbleranked.feature.battle.BattleCloneRegistry.register(result.battle.battleId, cloneUuids)
+                // 2.4.37 · the clone objects too: the entity cleanup removes only these, never an original
+                val clones: List<Any> = battlePartyStores.flatMap { store -> store.toList() }
+                com.gashi.cobbleranked.feature.battle.BattleCloneRegistry.register(result.battle.battleId, cloneUuids, clones)
 
                 logger.info("[BattleAdapter] Battle started successfully: ${result.battle.battleId}")
                 logger.info("[BattleAdapter] Added ${battlePartyStores.size} temp stores to battlePartyStores (${cloneUuids.size} clones registered)")

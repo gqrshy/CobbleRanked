@@ -84,11 +84,13 @@ class RewardManager(
         val previstos = try { rewardRepo.findById(rewardId) } catch (e: Exception) { null }
             ?.takeIf { it.uuid == player.uuid && !it.claimed }
             ?.commands?.filter { it.trim().removePrefix("/").isNotBlank() }
-        var reserva = previstos?.takeIf { it.isNotEmpty() }?.let { EntregaPremios.reservarPremio(player.uuid, player.name.string, it) }
+        // 2.4.37 · the claim stores the reservation's proof with itself: a note is only ever inserted for a stored claim
+        var reserva = previstos?.takeIf { it.isNotEmpty() }?.let { EntregaPremios.reservarCobro(player.uuid, player.name.string, it) }
         // 2.4.33/2.4.36 · not cancellable: a menu closed while the database writes the claim must not skip the delivery below
         var commands: List<String>? = null
+        val ficha = reserva?.ficha
         EntregaPremios.reclamarReservado(reserva) {
-            commands = rewardRepo.tryClaimForOwnerAndGetCommands(rewardId, player.uuid, emision, huella)
+            commands = rewardRepo.tryClaimForOwnerAndGetCommands(rewardId, player.uuid, emision, huella, ficha)
             commands != null
         }
         val reclamados = commands
@@ -426,11 +428,12 @@ class RewardManager(
 
         // 2.4.36 · the prize is noted on disk as a mailbox row BEFORE the mark (payout servers): a stop after the mark and
         // before the delivery leaves the note, and the next start puts the prize in the mailbox
-        val reserva = EntregaPremios.reservarPremio(player.uuid, player.name.string, milestone.commands)
+        // 2.4.37 · the mark stores the reservation's proof with itself: a note is only ever inserted for a stored mark
+        val reserva = EntregaPremios.reservarCobro(player.uuid, player.name.string, milestone.commands)
         // Try to claim (atomic operation prevents double claims)
         // 2.4.33/2.4.36 · not cancellable: a menu closed while the database writes the mark must not skip the delivery
         // below (everything after this call runs without suspending)
-        if (!EntregaPremios.reclamarReservado(reserva) { ServiceLocator.missionRepository.claimMilestone(player.uuid, milestoneId) }) {
+        if (!EntregaPremios.reclamarReservado(reserva) { ServiceLocator.missionRepository.claimMilestone(player.uuid, milestoneId, reserva?.ficha) }) {
             CobbleRankedMod.logger.info("[Rewards] Milestone $milestoneId already claimed by ${player.uuid}")
             if (avisar && !player.isRemoved) {
                 player.sendMessage(LangService.getText("reward_claim_fail_already"))

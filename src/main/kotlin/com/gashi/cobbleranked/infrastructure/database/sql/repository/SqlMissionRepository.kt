@@ -55,13 +55,20 @@ class SqlMissionRepository(private val db: SqlDatabase) : MissionRepository {
         )
     }
 
-    override suspend fun tryClaimMission(uuid: UUID, missionId: String): Boolean {
+    override suspend fun tryClaimMission(uuid: UUID, missionId: String, ficha: String?): Boolean {
         // Atomically update: only succeeds if completed=TRUE and claimed=FALSE
-        val rowsAffected = db.execute(
-            "UPDATE player_missions SET claimed = TRUE WHERE uuid = ? AND mission_id = ? AND completed = TRUE AND claimed = FALSE",
-            uuid.toString(), missionId
-        )
-        return rowsAffected > 0
+        val sql = "UPDATE player_missions SET claimed = TRUE WHERE uuid = ? AND mission_id = ? AND completed = TRUE AND claimed = FALSE"
+        if (ficha == null) return db.execute(sql, uuid.toString(), missionId) > 0
+        // 2.4.37 · claim and its proof in one transaction: a note left by a stop is inserted only if this was stored
+        return db.enTransaccion { conn ->
+            val n = conn.prepareStatement(sql).use { st ->
+                st.setString(1, uuid.toString())
+                st.setString(2, missionId)
+                st.executeUpdate()
+            }
+            if (n > 0) db.anotarFicha(conn, ficha, uuid.toString())
+            n > 0
+        }
     }
 
     override suspend fun isMilestoneClaimed(uuid: UUID, milestoneId: String): Boolean =
@@ -70,14 +77,25 @@ class SqlMissionRepository(private val db: SqlDatabase) : MissionRepository {
             uuid.toString(), milestoneId
         ) { true } ?: false
 
-    override suspend fun claimMilestone(uuid: UUID, milestoneId: String): Boolean {
+    override suspend fun claimMilestone(uuid: UUID, milestoneId: String, ficha: String?): Boolean {
         // CRITICAL FIX (audit B4): only swallow constraint-violation exceptions (= already
         // claimed). Connection drops or schema errors must NOT silently report success.
+        val sql = "INSERT INTO claimed_milestones (uuid, milestone_id, claimed_at) VALUES (?, ?, ?)"
         return try {
-            db.execute(
-                "INSERT INTO claimed_milestones (uuid, milestone_id, claimed_at) VALUES (?, ?, ?)",
-                uuid.toString(), milestoneId, Instant.now().toEpochMilli()
-            )
+            if (ficha == null) {
+                db.execute(sql, uuid.toString(), milestoneId, Instant.now().toEpochMilli())
+            } else {
+                // 2.4.37 · claim and its proof in one transaction (a duplicate claim rolls both back)
+                db.enTransaccion { conn ->
+                    conn.prepareStatement(sql).use { st ->
+                        st.setString(1, uuid.toString())
+                        st.setString(2, milestoneId)
+                        st.setLong(3, Instant.now().toEpochMilli())
+                        st.executeUpdate()
+                    }
+                    db.anotarFicha(conn, ficha, uuid.toString())
+                }
+            }
             true
         } catch (e: java.sql.SQLIntegrityConstraintViolationException) {
             // Already claimed — duplicate primary key. Expected race-loser path.

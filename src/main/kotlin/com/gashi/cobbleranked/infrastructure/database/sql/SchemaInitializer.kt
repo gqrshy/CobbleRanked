@@ -109,6 +109,16 @@ object SchemaInitializer {
                 )
             """.trimIndent())
 
+            // 2.4.37 · Proof that a reserved claim (mission, milestone, mailbox row) was written: stored in the same
+            // transaction as the claim, read when a note left by a stop decides whether to insert its prize.
+            stmt.execute("""
+                CREATE TABLE IF NOT EXISTS entrega_fichas (
+                    ficha VARCHAR(128) PRIMARY KEY,
+                    uuid VARCHAR(36) NOT NULL,
+                    creado BIGINT NOT NULL
+                )
+            """.trimIndent())
+
             stmt.execute("""
                 CREATE TABLE IF NOT EXISTS battle_records (
                     id INTEGER PRIMARY KEY $autoInc,

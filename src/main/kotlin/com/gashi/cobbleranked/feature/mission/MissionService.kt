@@ -205,10 +205,11 @@ class MissionService(
 
         // 2.4.36 · the prize is noted on disk as a mailbox row BEFORE the claim (payout servers): a stop after the claim
         // and before the delivery leaves the note, and the next start puts the prize in the mailbox
-        val reserva = definition?.let { entrega.reservarPremio(player.uuid, player.name.string, it.rewards) }
+        // 2.4.37 · the claim stores the reservation's proof with itself: a note is only ever inserted for a stored claim
+        val reserva = definition?.let { entrega.reservarCobro(player.uuid, player.name.string, it.rewards) }
         // 2.4.33/2.4.36 · not cancellable: a menu closed while the database writes the claim must not skip the delivery
         // below (everything after this call runs without suspending)
-        if (!entrega.reclamarReservado(reserva) { repository.tryClaimMission(player.uuid, missionId) }) return false
+        if (!entrega.reclamarReservado(reserva) { repository.tryClaimMission(player.uuid, missionId, reserva?.ficha) }) return false
 
         // 2.4.33 · claimed: the commands are run (or queued in the mailbox) whatever happens to the player now
         if (definition == null) {

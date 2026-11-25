@@ -562,7 +562,7 @@ class BattleCoordinator(
         scope.launch {
             delay(5000)
             AsyncExecutor.runOnMainThread {
-                cleanupRemainingEntities(match)
+                cleanupRemainingEntities(match, battleId)
                 // ANTI-DUPE: release the clone registry only AFTER the lingering entities are gone —
                 // interaction with them stays blocked for the entire recall/cleanup window.
                 BattleCloneRegistry.clearBattle(battleId)
@@ -574,7 +574,7 @@ class BattleCoordinator(
      * Clean up any Pokemon entities still remaining after battle end.
      * Safety net for entities that weren't recalled by Cobblemon's animation.
      */
-    private fun cleanupRemainingEntities(match: Match) {
+    private fun cleanupRemainingEntities(match: Match, battleId: UUID) {
         try {
             val server = ServiceLocator.server ?: return
 
@@ -600,7 +600,11 @@ class BattleCoordinator(
             val pokemonEntities = arenaWorld.getEntitiesByClass(
                 PokemonEntity::class.java,
                 searchBox
-            ) { entity -> entity.owner?.uuid in playerUuids }
+            ) { entity ->
+                // 2.4.37 · only this battle's clone objects: a Pokémon a player sends out near the arena meanwhile is
+                // his own (same UUID as its clone) and stays
+                entity.owner?.uuid in playerUuids && BattleCloneRegistry.isCloneOf(battleId, entity.pokemon)
+            }
 
             if (pokemonEntities.isNotEmpty()) {
                 CobbleRankedMod.logger.info("[BattleCoordinator] Cleaning up ${pokemonEntities.size} remaining Pokemon entities in arena ${match.arena.name}")

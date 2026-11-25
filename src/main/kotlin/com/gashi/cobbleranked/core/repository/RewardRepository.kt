@@ -59,7 +59,21 @@ interface RewardRepository {
      * 2.3.0 · Like [tryClaimAndGetCommands] but the owner is part of the same atomic update
      * (`id`, `uuid` and `claimed = false`): a Buzón ticket in another player's hands can never pay him.
      */
-    suspend fun tryClaimForOwnerAndGetCommands(rewardId: String, owner: UUID, emision: Long? = null, huella: String? = null): List<String>?
+    suspend fun tryClaimForOwnerAndGetCommands(rewardId: String, owner: UUID, emision: Long? = null, huella: String? = null, ficha: String? = null): List<String>?
+
+    // ---- 2.4.37 · claim proofs (`entrega_fichas`). Only the SQL storage implements them.
+
+    /**
+     * True when the claims ([tryClaimForOwnerAndGetCommands], [MissionRepository.tryClaimMission],
+     * [MissionRepository.claimMilestone]) can store a proof id in the same transaction as the claim itself.
+     */
+    val fichasDeCobro: Boolean get() = false
+
+    /** Whether the claim reserved under [ficha] was written. Throws when it could not tell. */
+    suspend fun hayFicha(ficha: String): Boolean = throw UnsupportedOperationException("hayFicha")
+
+    /** Deletes proofs older than [antesDe] (epoch ms). Rows deleted. */
+    suspend fun purgarFichas(antesDe: Long): Int = 0
 
     // ---- 2.4.31 · stored stacks (EntregaPremios). Only the SQL storage implements them.
 

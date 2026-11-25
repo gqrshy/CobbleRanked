@@ -29,7 +29,13 @@ class DiarioEntregas(private val archivo: Path, private val aviso: (String, Thro
         val cmds: List<String>?,
         val ts: Long = 0,
         /** reward_type of the row an `insertar` note creates; null (notes before 2.4.32) = a stored-stack row. */
-        val fila: String? = null
+        val fila: String? = null,
+        /**
+         * 2.4.37 · Proof id of the claim this prize was reserved for (missions, milestones, mailbox rows): the note is
+         * inserted only if that claim wrote its proof (`entrega_fichas`), otherwise dropped. null = always inserted
+         * (match prizes, stored stacks, notes before 2.4.37).
+         */
+        val ficha: String? = null
     )
 
     private val gson = Gson()

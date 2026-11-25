@@ -281,7 +281,10 @@ object EntregaPremios {
      * server still pays it, the row is held ([ocupadas]): the pass over the notes leaves it alone. The next start
      * inserts what a stop left in the notes.
      */
-    class Reserva internal constructor(internal val fila: PendingReward, internal val nota: DiarioEntregas.Entrada, val nombre: String)
+    class Reserva internal constructor(internal val fila: PendingReward, internal val nota: DiarioEntregas.Entrada, val nombre: String) {
+        /** 2.4.37 · Proof id the claim must write with itself (claims only; null for match prizes). */
+        val ficha: String? get() = nota.ficha
+    }
 
     /** One player's prize to reserve: owner, name for the logs, configured commands. */
     data class Pedido(val dueno: UUID, val nombre: String, val cmds: List<String>)
@@ -292,7 +295,9 @@ object EntregaPremios {
      * written all the same and the next start inserts them. Players missing from the result get nothing reserved (not
      * a payout server, no commands, or a prize too big for one row): the caller pays them live as before 2.4.33.
      */
-    fun reservarPremios(pedidos: List<Pedido>): Map<UUID, Reserva> {
+    fun reservarPremios(pedidos: List<Pedido>): Map<UUID, Reserva> = reservar(pedidos, conFicha = false)
+
+    private fun reservar(pedidos: List<Pedido>, conFicha: Boolean): Map<UUID, Reserva> {
         if (!WinTradeGuard.esServidorDePago()) return emptyMap()
         val ahora = System.currentTimeMillis()
         val reservas = LinkedHashMap<UUID, Reserva>()
@@ -300,7 +305,8 @@ object EntregaPremios {
             val validos = p.cmds.filter { it.isNotBlank() }
             if (validos.isEmpty() || partir(validos).size != 1 || reservas.containsKey(p.dueno)) continue
             val f = fila(p.dueno, validos, ahora, TIPO_APLAZADO)
-            reservas[p.dueno] = Reserva(f, nota(f, p.nombre), p.nombre)
+            val n = nota(f, p.nombre).let { if (conFicha) it.copy(ficha = f.id) else it }
+            reservas[p.dueno] = Reserva(f, n, p.nombre)
         }
         if (reservas.isEmpty()) return reservas
         // held before the notes exist: the pass over the notes never sees them free while the match pays them
@@ -348,8 +354,11 @@ object EntregaPremios {
      * 2.4.36 · Runs the database claim [reclamar] for a prize reserved as [r] (null = nothing reserved: not a payout
      * server, or a prize too big for one row). The claim runs not cancellable and its answer is kept even when the
      * caller's coroutine is cancelled meanwhile (a closed menu): a written claim always returns true so the delivery
-     * that follows runs. A claim that did not happen drops [r]. A claim that threw (database error, unknown outcome)
-     * drops [r] too and rethrows: a database failure between two steps is an accepted risk.
+     * that follows runs. A claim that did not happen drops [r].
+     *
+     * 2.4.37 · [reclamar] stores [Reserva.ficha] in the claim's own transaction. A claim that threw (unknown outcome)
+     * leaves the note to that proof: the pass over the notes inserts the prize only if the claim was stored. A note a
+     * stop leaves behind is decided the same way at the next start, so a claim that never got written is never paid.
      */
     suspend fun reclamarReservado(r: Reserva?, reclamar: suspend () -> Boolean): Boolean {
         var hecho: Boolean? = null
@@ -357,7 +366,14 @@ object EntregaPremios {
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { hecho = reclamar() }
         } catch (t: Throwable) {
             if (hecho == null) {
-                r?.let { descartarReserva(it) }
+                if (r != null) {
+                    if (r.ficha != null) {
+                        CobbleRankedMod.logger.warn("[Entrega] claim for ${r.fila.id} (${r.nombre}) failed (${t.message}): its note waits for the claim proof")
+                        soltar(r.fila.id)
+                    } else {
+                        descartarReserva(r)
+                    }
+                }
                 throw t
             }
             // the claim has its answer: a cancellation arriving now must not skip the delivery
@@ -366,9 +382,15 @@ object EntregaPremios {
         return hecho == true
     }
 
-    /** One player's prize reserved alone (see [reservarPremios]); null when nothing could be reserved. */
-    fun reservarPremio(dueno: UUID, nombre: String, cmds: List<String>): Reserva? =
-        reservarPremios(listOf(Pedido(dueno, nombre, cmds)))[dueno]
+    /**
+     * The prize of one claim (mission, milestone, mailbox row) reserved before the claim, with a proof id the claim
+     * writes in its own transaction ([Reserva.ficha]). null = nothing reserved (not a payout server, storage without
+     * claim proofs, or a prize too big for one row): the caller pays it the way it did before 2.4.36.
+     */
+    fun reservarCobro(dueno: UUID, nombre: String, cmds: List<String>): Reserva? {
+        if (!ServiceLocator.rewardRepository.fichasDeCobro) return null
+        return reservar(listOf(Pedido(dueno, nombre, cmds)), conFicha = true)[dueno]
+    }
 
     /**
      * 2.4.36 · Any thread. The claim [r] was reserved for did NOT happen (already claimed, refused, or the database
@@ -456,6 +478,12 @@ object EntregaPremios {
         val repo = ServiceLocator.rewardRepository
         // A write that failed earlier (an empty list included) gets another chance before anything else.
         if (!diario.reescribirSiSucio()) CobbleRankedMod.logger.warn("[Entrega] notes: the notes file is still behind memory")
+        // 2.4.37 · claim proofs are only read for notes a stop left behind (minutes old): 30 days is plenty
+        if (repo.fichasDeCobro) {
+            try { repo.purgarFichas(System.currentTimeMillis() - 30L * 24 * 3600 * 1000) } catch (t: Throwable) {
+                CobbleRankedMod.logger.warn("[Entrega] notes: purge of old claim proofs failed: ${t.message}")
+            }
+        }
         for (e in diario.todas()) {
             if (apagando) return
             val id = e.id ?: continue
@@ -466,8 +494,13 @@ object EntregaPremios {
                 when (e.tipo) {
                     DiarioEntregas.INSERTAR -> {
                         val f = deNota(e)
+                        val ficha = e.ficha
                         if (f == null) {
                             CobbleRankedMod.logger.error("[Entrega] notes: unreadable insert note dropped: $e")
+                        } else if (ficha != null && !repo.hayFicha(ficha)) {
+                            // 2.4.37 · the claim this prize was reserved for was never stored: the original is still
+                            // claimable, inserting this would pay it twice
+                            CobbleRankedMod.logger.info("[Entrega] notes: ${e.id} of ${e.nombre} dropped, its claim was never stored")
                         } else {
                             repo.insertarSobrante(f)
                             CobbleRankedMod.logger.info("[Entrega] notes: ${e.id} of ${e.nombre} is in the mailbox now")

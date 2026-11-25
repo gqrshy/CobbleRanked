@@ -18,11 +18,12 @@ interface MissionRepository {
      * completed but not yet claimed, and this call successfully marked it claimed.
      * This prevents TOCTOU double-claim vulnerabilities.
      */
-    suspend fun tryClaimMission(uuid: UUID, missionId: String): Boolean
+    /** 2.4.37 · [ficha] (only where [RewardRepository.fichasDeCobro]): claim proof written in the claim's own transaction. */
+    suspend fun tryClaimMission(uuid: UUID, missionId: String, ficha: String? = null): Boolean
 
     // Milestone operations
     suspend fun isMilestoneClaimed(uuid: UUID, milestoneId: String): Boolean
-    suspend fun claimMilestone(uuid: UUID, milestoneId: String): Boolean
+    suspend fun claimMilestone(uuid: UUID, milestoneId: String, ficha: String? = null): Boolean
     suspend fun getClaimedMilestones(uuid: UUID): Set<String>
     suspend fun resetAllMilestones()
 

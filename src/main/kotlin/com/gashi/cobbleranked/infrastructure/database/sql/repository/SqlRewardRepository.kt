@@ -215,7 +215,15 @@ class SqlRewardRepository(private val db: SqlDatabase) : RewardRepository {
         db.execute(sql, reward.id, reward.uuid.toString(), reward.seasonName, reward.rewardType, joinCommands(reward.commands), false, reward.createdAt)
     }
 
-    override suspend fun tryClaimForOwnerAndGetCommands(rewardId: String, owner: UUID, emision: Long?, huella: String?): List<String>? {
+    override val fichasDeCobro: Boolean get() = true
+
+    override suspend fun hayFicha(ficha: String): Boolean =
+        db.queryOneConPlazo(5, "SELECT 1 FROM entrega_fichas WHERE ficha = ?", ficha) { true } ?: false
+
+    override suspend fun purgarFichas(antesDe: Long): Int =
+        db.execute("DELETE FROM entrega_fichas WHERE creado < ?", antesDe)
+
+    override suspend fun tryClaimForOwnerAndGetCommands(rewardId: String, owner: UUID, emision: Long?, huella: String?, ficha: String?): List<String>? {
         // 2.3.26 · /ranked path (no ticket): a requeue that refreshed the row's commands between the read and the
         // compare-and-set made the claim say «already claimed» while the prize was still pending. One more attempt
         // reads the refreshed row (same id, owner and issue time) and claims that (Codex cierre 24). Tickets keep
@@ -223,12 +231,12 @@ class SqlRewardRepository(private val db: SqlDatabase) : RewardRepository {
         // 2.3.28 · the retry is bound to the SAME issue (created_at of the first read): a reset + requeue in between
         // re-issues the prize, and that new issue is never claimed by the click on the old one (Codex cierre 25).
         val leido = LongArray(1)
-        val primero = intentarCanje(rewardId, owner, emision, huella, leido)
+        val primero = intentarCanje(rewardId, owner, emision, huella, leido, ficha)
         if (primero != null || huella != null || emision != null || leido[0] == 0L) return primero
-        return intentarCanje(rewardId, owner, leido[0], null, null)
+        return intentarCanje(rewardId, owner, leido[0], null, null, ficha)
     }
 
-    private suspend fun intentarCanje(rewardId: String, owner: UUID, emision: Long?, huella: String?, leido: LongArray?): List<String>? {
+    private suspend fun intentarCanje(rewardId: String, owner: UUID, emision: Long?, huella: String?, leido: LongArray?, ficha: String?): List<String>? {
         // [emision] (Buzón ticket) = the row's created_at when the ticket was issued: a ticket of a reset prize can
         // never claim the re-issued row.
         val porEmision = if (emision != null) " AND created_at = ?" else ""
@@ -247,13 +255,26 @@ class SqlRewardRepository(private val db: SqlDatabase) : RewardRepository {
         if (cmds.none { it.trim().removePrefix("/").isNotBlank() }) return emptyList()
         // [huella] (Buzón ticket): the prize shown on the ticket must be the one stored now
         if (huella != null && com.gashi.cobbleranked.feature.reward.BilletePremio.huella(cmds) != huella) return null
-        val rowsAffected = db.execute(
-            // byte-for-byte compare on MariaDB (utf8mb4_general_ci would match a case/accent-only change); SQLite = is binary
-            "UPDATE pending_rewards SET claimed = TRUE WHERE id = ? AND uuid = ? AND claimed = FALSE AND " +
-                (if (db.dialect === com.gashi.cobbleranked.infrastructure.database.sql.MySqlDialect) "BINARY commands = BINARY ?" else "commands = ?") +
-                " AND created_at = ?", // the issue read above, on every path: a reset + requeue in between never matches
-            rewardId, owner.toString(), raw, creadoLeido
-        )
+        // byte-for-byte compare on MariaDB (utf8mb4_general_ci would match a case/accent-only change); SQLite = is binary
+        val sql = "UPDATE pending_rewards SET claimed = TRUE WHERE id = ? AND uuid = ? AND claimed = FALSE AND " +
+            (if (db.dialect === com.gashi.cobbleranked.infrastructure.database.sql.MySqlDialect) "BINARY commands = BINARY ?" else "commands = ?") +
+            " AND created_at = ?" // the issue read above, on every path: a reset + requeue in between never matches
+        val rowsAffected = if (ficha == null) {
+            db.execute(sql, rewardId, owner.toString(), raw, creadoLeido)
+        } else {
+            // 2.4.37 · claim and its proof in one transaction: a note left by a stop is inserted only if this was stored
+            db.enTransaccion { conn ->
+                val n = conn.prepareStatement(sql).use { st ->
+                    st.setString(1, rewardId)
+                    st.setString(2, owner.toString())
+                    st.setString(3, raw)
+                    st.setLong(4, creadoLeido)
+                    st.executeUpdate()
+                }
+                if (n > 0) db.anotarFicha(conn, ficha, owner.toString())
+                n
+            }
+        }
         return if (rowsAffected == 0) null else cmds
     }
 
