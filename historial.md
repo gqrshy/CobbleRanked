@@ -13,7 +13,7 @@ Cierre: queda abierta — la conversación «Ranked: objetos y premios sin pérd
 - **Revisión general:** las 27 filas S4/S5 sin cobrar de `pending_rewards` están como 27 billetes en `sccoins.buzon_objetos` (24 jugadores, `ref` distintos, sin duplicados aunque Kanto 07:32 y Kalos 12:37 los guardaron los dos), estado 0 = esperan a que el jugador los recoja. Ninguno se ha cobrado aún.
 Cierre: cerrada
 
-## 2026-11-24 23:00 UTC · 2.4.9-2.4.18 telemetría: cierres 7 a 17 de Codex, armado · EN CURSO
+## 2026-11-24 23:00 UTC · 2.4.9-2.4.18 telemetría: cierres 7 a 17 de Codex, armado · CERRADA 25-11
 - **Cierre 7** (H96/H97) → 2.4.9 (d6a8c12): batalla retenida desde su creación (HeldBattles) para cierres en los que Cobblemon ya la quitó; ganador sin perdedor deja de guardarse como victoria.
 - **Cierre 8** (H98-H100 + H17) → 2.4.10 (917d22a): batallas retenidas solo con la captura activa, se sueltan tras leerlas, barrido cada minuto y vaciado al parar; el estado Ended y MATCH_ENDED vuelven a recibir el mismo resultado; plan §7.1 con inventario explícito de escritores (H17).
 - **Verificado:** 178 JUnit (los tests de tiempos fallaron 2 de 4 pasadas completas con el PC cargado y pasan solos y en la pasada siguiente); Pruebas arrancó 2.4.9 (20:25 UTC, writers `pruebasmods 2.4.9`); cambio a 2.4.10 en marcha.
@@ -31,7 +31,9 @@ Cierre: cerrada
 - Pruebas verificado en 2.4.18 (01:04 UTC, «lista», writers `pruebasmods 2.4.18`, pools abren con los límites de sesión sin error).
 - **Cierre 17** (codex-cierre17b, el primer intento se atascó): **CERRADO** con el criterio nuevo (sin bloqueantes ni dinero); 4 aplazados en `E:/tmp/ranked-wt-fase1/para-despues.md` (H142 ventana de 5 s antes de la pantalla de listo, H143 espera de bloqueo al apagar, H144/H146 cobertura de tests). H124 marcado «escalar a Fable» si se retoma.
 - **Armado** 01:28 UTC: Kanto y KalosFabric `ARMADO` (2.3.35 f487934d → 2.4.18 099826c1, plan `plan-ranked2418-<R>.txt`), config viva con ámbito `red` y serverId kanto/kalos.
-Cierre: queda abierta — esta conversación (tras el reinicio 25-11 07:30/07:40 UTC: logs, tablas wt_red_*, writers, grants de scpd_bot y primeras filas)
+- **Tras el reinicio 25-11** (verificado): Kanto «[Telemetria] lista» 07:32 UTC, Kalos 07:42, versión 2.4.18, sin errores (solo los 3 avisos viejos de luckperms.yaml); 11 tablas wt_red_*; wt_red_writers kanto/kalos 2.4.18 con latido al día. Grants de `docs/ranked-grants.sql` aplicados; probado como scpd_bot desde el contenedor sc-avisos-privados: SELECT de match/match_log/score/review/log OK, INSERT/UPDATE/DELETE y writers/pair denegados.
+- **Primera fila real** (Kalos, match 1f4eb56b, 13:59 UTC): turns=22, started ≥ matched, outcome=WIN, season_v1 Season 5, ELO después 1025 (+25) / 1000 (0) = la línea [Elo]; match_log 280 KB descomprime y su sha256 coincide. a_elo/rank/top10 NULL: salen solo de la caché del ranking (peek, best effort), fría tras el reinicio y ninguno de los dos está en el top: por diseño. Empate aún no visto en producción (season_v1 NULL cubierto por tests). Comprobador: `E:/tmp/ranked-wt-fase1/verifica-filas.sh`.
+Cierre: cerrada
 
 ## 2026-11-24 20:00 UTC · Regulación nueva de dobles (Season 5, solo config `season_presets/default.yml`)
 - **Pedido:** dobles con la lista de Felix (1 restringido máx., míticos/movimientos/objetos/habilidades fuera, solo mega y tera); individuales sin tocar.
