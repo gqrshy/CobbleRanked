@@ -345,6 +345,45 @@ object EntregaPremios {
     }
 
     /**
+     * 2.4.36 · Runs the database claim [reclamar] for a prize reserved as [r] (null = nothing reserved: not a payout
+     * server, or a prize too big for one row). The claim runs not cancellable and its answer is kept even when the
+     * caller's coroutine is cancelled meanwhile (a closed menu): a written claim always returns true so the delivery
+     * that follows runs. A claim that did not happen drops [r]. A claim that threw (database error, unknown outcome)
+     * drops [r] too and rethrows: a database failure between two steps is an accepted risk.
+     */
+    suspend fun reclamarReservado(r: Reserva?, reclamar: suspend () -> Boolean): Boolean {
+        var hecho: Boolean? = null
+        try {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { hecho = reclamar() }
+        } catch (t: Throwable) {
+            if (hecho == null) {
+                r?.let { descartarReserva(it) }
+                throw t
+            }
+            // the claim has its answer: a cancellation arriving now must not skip the delivery
+        }
+        if (hecho != true) r?.let { descartarReserva(it) }
+        return hecho == true
+    }
+
+    /** One player's prize reserved alone (see [reservarPremios]); null when nothing could be reserved. */
+    fun reservarPremio(dueno: UUID, nombre: String, cmds: List<String>): Reserva? =
+        reservarPremios(listOf(Pedido(dueno, nombre, cmds)))[dueno]
+
+    /**
+     * 2.4.36 · Any thread. The claim [r] was reserved for did NOT happen (already claimed, refused, or the database
+     * failed): its note leaves the disk so nothing ever inserts it, then the hold is released. If the disk refuses, the
+     * row stays held (nothing inserts it while this server runs) and the error is logged.
+     */
+    fun descartarReserva(r: Reserva) {
+        if (diario.quitar(r.nota)) {
+            soltar(r.fila.id)
+            return
+        }
+        CobbleRankedMod.logger.error("[Entrega] the note of ${r.fila.id} (${r.nombre}) could not leave the disk after a failed claim: kept held, check the notes before the next start")
+    }
+
+    /**
      * Stores [cmds] as new mailbox rows of [dueno] (cut by size): first a note per row on this server's disk (in one
      * write, which also drops [fuera] when given), then the inserts in the background. Every insert leaves an existing
      * row untouched, so whoever repeats it (this job, the pass over the notes, the next start) never doubles a stack.

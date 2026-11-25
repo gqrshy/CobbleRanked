@@ -1,6 +1,7 @@
 package com.gashi.cobbleranked.feature.reward
 
 import java.util.UUID
+import kotlinx.coroutines.launch
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -73,5 +74,31 @@ class EntregaPremiosTest {
         val cmd = EntregaPremios.comando(1, "minecraft:writable_book", EntregaPremios.B64 + java.util.Base64.getEncoder().encodeToString(crudo.toByteArray()))
         assertFalse(10.toChar() in cmd || 1.toChar() in cmd)
         assertEquals(1, EntregaPremios.leer(cmd)!!.cantidad)
+    }
+
+    // 2.4.36 · a menu closed (coroutine cancelled) while the database writes the claim never skips the delivery
+    @Test
+    fun `a claim written while the caller is cancelled still answers true`() {
+        var respuesta: Boolean? = null
+        kotlinx.coroutines.runBlocking {
+            val trabajo = launch {
+                respuesta = EntregaPremios.reclamarReservado(null) {
+                    kotlinx.coroutines.delay(100)
+                    true
+                }
+            }
+            kotlinx.coroutines.delay(20)
+            trabajo.cancel()
+            trabajo.join()
+        }
+        assertEquals(true, respuesta)
+    }
+
+    @Test
+    fun `a claim that did not happen answers false and an error is rethrown`() {
+        val no = kotlinx.coroutines.runBlocking { EntregaPremios.reclamarReservado(null) { false } }
+        assertFalse(no)
+        val fallo = runCatching { kotlinx.coroutines.runBlocking { EntregaPremios.reclamarReservado(null) { error("db down") } } }
+        assertTrue(fallo.exceptionOrNull()?.message == "db down")
     }
 }

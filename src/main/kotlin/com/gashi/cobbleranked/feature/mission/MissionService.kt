@@ -201,28 +201,51 @@ class MissionService(
         }
 
         val definition = findMissionDefinition(missionId)
+        val entrega = com.gashi.cobbleranked.feature.reward.EntregaPremios
 
-        // 2.4.33 · not cancellable: a menu closed while the database writes the claim must not skip the delivery below
-        // (everything after this call runs without suspending)
-        if (!kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { repository.tryClaimMission(player.uuid, missionId) }) return false
+        // 2.4.36 · the prize is noted on disk as a mailbox row BEFORE the claim (payout servers): a stop after the claim
+        // and before the delivery leaves the note, and the next start puts the prize in the mailbox
+        val reserva = definition?.let { entrega.reservarPremio(player.uuid, player.name.string, it.rewards) }
+        // 2.4.33/2.4.36 · not cancellable: a menu closed while the database writes the claim must not skip the delivery
+        // below (everything after this call runs without suspending)
+        if (!entrega.reclamarReservado(reserva) { repository.tryClaimMission(player.uuid, missionId) }) return false
 
         // 2.4.33 · claimed: the commands are run (or queued in the mailbox) whatever happens to the player now
         if (definition == null) {
             logger.error("Mission $missionId of ${player.name.string} (${player.uuid}) claimed but its definition is gone: nothing to deliver")
             return true
         }
-        executeRewards(player, missionId, definition.rewards)
+        executeRewards(player, missionId, definition.rewards, reserva)
         return true
     }
 
-    private fun executeRewards(antes: ServerPlayerEntity, missionId: String, commands: List<String>) {
+    private fun executeRewards(antes: ServerPlayerEntity, missionId: String, commands: List<String>, reserva: com.gashi.cobbleranked.feature.reward.EntregaPremios.Reserva?) {
+        val entrega = com.gashi.cobbleranked.feature.reward.EntregaPremios
         val server = com.gashi.cobbleranked.ServiceLocator.server
         if (server == null) {
+            // the note (if any) stays: the pass over the notes or the next start puts it in the mailbox
+            reserva?.let { entrega.soltarReserva(it) }
             logger.error("Mission $missionId of ${antes.name.string} (${antes.uuid}) claimed with no server to deliver it: $commands")
             return
         }
+        fun ejecutar(player: ServerPlayerEntity) {
+            val safeName = player.name.string.replace(Regex("[;|&$()<>`\\\\]"), "")
+            val uuid = player.uuid.toString()
+            commands.filter { it.isNotBlank() }.forEach { cmd ->
+                val processed = cmd.replace("{player}", safeName).replace("{uuid}", uuid)
+                try {
+                    com.gashi.cobbleranked.integration.arclight.CommandExecutor.execute(player.server, processed)
+                } catch (e: Exception) {
+                    logger.error("Failed to execute reward command: $processed", e)
+                }
+            }
+        }
         server.execute {
-            val entrega = com.gashi.cobbleranked.feature.reward.EntregaPremios
+            // 2.4.36 · reserved: paid now to a receiver (its note leaves the disk first) or left as the mailbox row
+            if (reserva != null) {
+                entrega.pagarReserva(reserva, "mision") { ejecutar(it) }
+                return@execute
+            }
             val cmds = commands.filter { it.isNotBlank() }
             // 2.4.33 · a player who cannot take the items now (gone, dead, creative) gets the commands as a mailbox row
             val player = entrega.receptor(antes.uuid) ?: run {
@@ -232,19 +255,8 @@ class MissionService(
                 if (!ok) logger.error("Mission $missionId of ${antes.name.string} (${antes.uuid}) claimed but NOT delivered: $cmds")
                 return@execute
             }
-            val safeName = player.name.string.replace(Regex("[;|&$()<>`\\\\]"), "")
-            val uuid = player.uuid.toString()
             // 2.4.27 · what the commands leave on the floor goes to the mailbox (EntregaPremios)
-            entrega.entregando(player, "mision") {
-                commands.filter { it.isNotBlank() }.forEach { cmd ->
-                    val processed = cmd.replace("{player}", safeName).replace("{uuid}", uuid)
-                    try {
-                        com.gashi.cobbleranked.integration.arclight.CommandExecutor.execute(player.server, processed)
-                    } catch (e: Exception) {
-                        logger.error("Failed to execute reward command: $processed", e)
-                    }
-                }
-            }
+            entrega.entregando(player, "mision") { ejecutar(player) }
         }
     }
 

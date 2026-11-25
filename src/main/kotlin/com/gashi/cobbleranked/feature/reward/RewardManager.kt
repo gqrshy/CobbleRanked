@@ -79,18 +79,34 @@ class RewardManager(
         }
         // Atomic claim: returns commands only if we successfully claimed (prevents double claims).
         // 2.3.0 · The owner is part of the same atomic update on every path (mailbox and Buzón ticket alike).
-        // 2.4.33 · not cancellable: a menu closed while the database writes the claim must not skip the delivery below
-        val commands = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-            rewardRepo.tryClaimForOwnerAndGetCommands(rewardId, player.uuid, emision, huella)
+        // 2.4.36 · the row's commands are noted on disk as a new mailbox row BEFORE the claim (payout servers): a stop
+        // after the claim and before the delivery leaves the note, and the next start puts the prize back in the mailbox
+        val previstos = try { rewardRepo.findById(rewardId) } catch (e: Exception) { null }
+            ?.takeIf { it.uuid == player.uuid && !it.claimed }
+            ?.commands?.filter { it.trim().removePrefix("/").isNotBlank() }
+        var reserva = previstos?.takeIf { it.isNotEmpty() }?.let { EntregaPremios.reservarPremio(player.uuid, player.name.string, it) }
+        // 2.4.33/2.4.36 · not cancellable: a menu closed while the database writes the claim must not skip the delivery below
+        var commands: List<String>? = null
+        EntregaPremios.reclamarReservado(reserva) {
+            commands = rewardRepo.tryClaimForOwnerAndGetCommands(rewardId, player.uuid, emision, huella)
+            commands != null
         }
-        if (commands == null) {
+        val reclamados = commands
+        // The row changed between the read and the claim: the reservation does not match what was claimed, so it is
+        // dropped and the claimed commands run (or are queued) as before 2.4.36.
+        if (reserva != null && reclamados != null && reclamados.filter { it.trim().removePrefix("/").isNotBlank() } != previstos) {
+            CobbleRankedMod.logger.warn("[Rewards] Reward '$rewardId' changed between the read and the claim: reservation ${reserva.nombre} dropped")
+            EntregaPremios.descartarReserva(reserva)
+            reserva = null
+        }
+        if (reclamados == null) {
             CobbleRankedMod.logger.info("[Rewards] tryClaimAndGetCommands returned null for $rewardId — already claimed or row missing")
             if (avisar && !player.isRemoved) {
                 player.sendMessage(LangService.getText("reward_claim_fail_already"))
             }
             return false
         }
-        if (commands.isEmpty()) {
+        if (reclamados.isEmpty()) {
             CobbleRankedMod.logger.warn("[Rewards] Reward $rewardId has empty command list — nothing to execute")
             if (avisar && !player.isRemoved) {
                 player.sendMessage(LangService.getText("reward_claim_fail_empty"))
@@ -106,21 +122,18 @@ class RewardManager(
         val safeName = player.name.string.replace(Regex("[;|&$()<>`\\\\]"), "")
         val uuid = player.uuid.toString()
 
-        ServiceLocator.server?.execute {
-            val toRun = commands.filter { it.trim().removePrefix("/").isNotBlank() } // same filter as the claim check
-            // 2.4.33 · the row is claimed: a player who cannot take the items now (gone, dead, creative) gets the same
-            // commands back as a new mailbox row instead of a `give` with no receiver
-            val player = EntregaPremios.receptor(player.uuid) ?: run {
-                val ok = try { EntregaPremios.aplazarPremio(player.uuid, player.name.string, "buzon:$rewardId", toRun) } catch (e: Exception) {
-                    CobbleRankedMod.logger.error("[Rewards] Reward '$rewardId' of ${player.name.string} ($uuid) could not be queued again: $toRun", e); false
-                }
-                if (!ok) CobbleRankedMod.logger.error("[Rewards] Reward '$rewardId' of ${player.name.string} ($uuid) claimed but NOT delivered: $toRun")
-                alEntregar?.invoke(ok)
-                return@execute
-            }
+        val reservaFinal = reserva
+        val server = ServiceLocator.server
+        if (server == null) {
+            // the note (if any) stays: the pass over the notes or the next start puts it back in the mailbox
+            reservaFinal?.let { EntregaPremios.soltarReserva(it) }
+            CobbleRankedMod.logger.error("[Rewards] Reward '$rewardId' of ${player.name.string} ($uuid) claimed with no server to deliver it")
+            return true
+        }
+        server.execute {
+            val toRun = reclamados.filter { it.trim().removePrefix("/").isNotBlank() } // same filter as the claim check
             var failed = 0
-            // 2.4.27 · what the commands leave on the floor goes to the mailbox (EntregaPremios)
-            EntregaPremios.entregando(player, "buzon:$rewardId") {
+            fun ejecutar(player: ServerPlayerEntity) {
             toRun.forEach { cmd ->
                 // FIX (audit B3): wrap the FULL command pipeline per-command. Previously a
                 // placeholder-expansion exception would bubble out of the forEach and silently
@@ -151,6 +164,7 @@ class RewardManager(
             }
 
             // Message the player based on ACTUAL delivery, not just that the row was claimed.
+            fun informar(player: ServerPlayerEntity) {
             if (avisar && !player.isRemoved) {
                 if (failed == 0) {
                     player.sendMessage(LangService.getText("reward_claimed"))
@@ -162,6 +176,28 @@ class RewardManager(
             if (failed > 0) {
                 CobbleRankedMod.logger.error("[Rewards] DELIVERY INCOMPLETE for reward '$rewardId' (${player.name.string}): $failed/${toRun.size} command(s) did not run. Row is marked claimed — an admin must grant the missing items manually.")
             }
+            }
+
+            // 2.4.36 · reserved: paid now to a receiver (its note leaves the disk first) or left as the mailbox row
+            if (reservaFinal != null) {
+                var pagadoA: ServerPlayerEntity? = null
+                EntregaPremios.pagarReserva(reservaFinal, "buzon:$rewardId") { pagadoA = it; ejecutar(it) }
+                pagadoA?.let { informar(it) } ?: alEntregar?.invoke(true)
+                return@execute
+            }
+            // 2.4.33 · the row is claimed: a player who cannot take the items now (gone, dead, creative) gets the same
+            // commands back as a new mailbox row instead of a `give` with no receiver
+            val player = EntregaPremios.receptor(player.uuid) ?: run {
+                val ok = try { EntregaPremios.aplazarPremio(player.uuid, player.name.string, "buzon:$rewardId", toRun) } catch (e: Exception) {
+                    CobbleRankedMod.logger.error("[Rewards] Reward '$rewardId' of ${player.name.string} ($uuid) could not be queued again: $toRun", e); false
+                }
+                if (!ok) CobbleRankedMod.logger.error("[Rewards] Reward '$rewardId' of ${player.name.string} ($uuid) claimed but NOT delivered: $toRun")
+                alEntregar?.invoke(ok)
+                return@execute
+            }
+            // 2.4.27 · what the commands leave on the floor goes to the mailbox (EntregaPremios)
+            EntregaPremios.entregando(player, "buzon:$rewardId") { ejecutar(player) }
+            informar(player)
         }
         return true
     }
@@ -388,10 +424,13 @@ class RewardManager(
             return false
         }
 
+        // 2.4.36 · the prize is noted on disk as a mailbox row BEFORE the mark (payout servers): a stop after the mark and
+        // before the delivery leaves the note, and the next start puts the prize in the mailbox
+        val reserva = EntregaPremios.reservarPremio(player.uuid, player.name.string, milestone.commands)
         // Try to claim (atomic operation prevents double claims)
-        // 2.4.33 · not cancellable: a menu closed while the database writes the mark must not skip the delivery below
-        // (everything after this call runs without suspending)
-        if (!kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { ServiceLocator.missionRepository.claimMilestone(player.uuid, milestoneId) }) {
+        // 2.4.33/2.4.36 · not cancellable: a menu closed while the database writes the mark must not skip the delivery
+        // below (everything after this call runs without suspending)
+        if (!EntregaPremios.reclamarReservado(reserva) { ServiceLocator.missionRepository.claimMilestone(player.uuid, milestoneId) }) {
             CobbleRankedMod.logger.info("[Rewards] Milestone $milestoneId already claimed by ${player.uuid}")
             if (avisar && !player.isRemoved) {
                 player.sendMessage(LangService.getText("reward_claim_fail_already"))
@@ -405,20 +444,16 @@ class RewardManager(
         val safeName = player.name.string.replace(Regex("[;|&$()<>`\\\\]"), "")
         val uuid = player.uuid.toString()
 
-        ServiceLocator.server?.execute {
-            // 2.4.33 · the milestone is marked: a player who cannot take the items now (gone, dead, creative) gets its
-            // commands as a mailbox row instead of a `give` with no receiver
-            val player = EntregaPremios.receptor(player.uuid) ?: run {
-                val cmds = milestone.commands.filter { it.isNotBlank() }
-                val ok = try { EntregaPremios.aplazarPremio(player.uuid, player.name.string, "hito:$milestoneId", cmds) } catch (e: Exception) {
-                    CobbleRankedMod.logger.error("[Rewards] milestone $milestoneId of ${player.name.string} ($uuid) could not be queued: $cmds", e); false
-                }
-                if (!ok) CobbleRankedMod.logger.error("[Rewards] milestone $milestoneId of ${player.name.string} ($uuid) claimed but NOT delivered: $cmds")
-                alEntregar?.invoke(ok)
-                return@execute
-            }
+        val server = ServiceLocator.server
+        if (server == null) {
+            // the note (if any) stays: the pass over the notes or the next start puts it in the mailbox
+            reserva?.let { EntregaPremios.soltarReserva(it) }
+            CobbleRankedMod.logger.error("[Rewards] milestone $milestoneId of ${player.name.string} ($uuid) claimed with no server to deliver it")
+            return true
+        }
+        server.execute {
             var fallos = 0
-            EntregaPremios.entregando(player, "hito:$milestoneId") {
+            fun ejecutar(player: ServerPlayerEntity) {
             milestone.commands.filter { it.isNotBlank() }.forEach { cmd ->
                 // FIX (audit B3): isolate each command from the others.
                 try {
@@ -434,6 +469,25 @@ class RewardManager(
                 }
             }
             }
+            // 2.4.36 · reserved: paid now to a receiver (its note leaves the disk first) or left as the mailbox row
+            if (reserva != null) {
+                var enVivo = false
+                EntregaPremios.pagarReserva(reserva, "hito:$milestoneId") { enVivo = true; ejecutar(it) }
+                alEntregar?.invoke(!enVivo || fallos == 0)
+                return@execute
+            }
+            // 2.4.33 · the milestone is marked: a player who cannot take the items now (gone, dead, creative) gets its
+            // commands as a mailbox row instead of a `give` with no receiver
+            val player = EntregaPremios.receptor(player.uuid) ?: run {
+                val cmds = milestone.commands.filter { it.isNotBlank() }
+                val ok = try { EntregaPremios.aplazarPremio(player.uuid, player.name.string, "hito:$milestoneId", cmds) } catch (e: Exception) {
+                    CobbleRankedMod.logger.error("[Rewards] milestone $milestoneId of ${player.name.string} ($uuid) could not be queued: $cmds", e); false
+                }
+                if (!ok) CobbleRankedMod.logger.error("[Rewards] milestone $milestoneId of ${player.name.string} ($uuid) claimed but NOT delivered: $cmds")
+                alEntregar?.invoke(ok)
+                return@execute
+            }
+            EntregaPremios.entregando(player, "hito:$milestoneId") { ejecutar(player) }
             alEntregar?.invoke(fallos == 0)
         }
         return true
