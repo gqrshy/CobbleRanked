@@ -1,5 +1,17 @@
 # historial · CobbleRanked
 
+## 2026-11-25 13:50 RD · #ranked-control: tarjetas + motor de señales (fases 3 y 2 del plan v2) · EN PRODUCCIÓN
+- **Pedido** (Felix 25-11, entrada de abajo de las 05:30 UTC): tarjetas por partida ya y motor de señales sin esperar
+  7 días. Hecho en el bot Alertas SC (`E:/PROYECTOS-MC/SCAvisosPrivados`, rama `feat/ranked-control` `25b85ee`); detalle
+  en su `historial.md`. El bot solo lee la telemetría y añade puntuaciones: nunca toca ELO ni premios.
+- **BD:** `GRANT SELECT, INSERT` en `wt_red_score` y `wt_pruebas_score` a scpd_bot (el fichero de permisos vive ahora en
+  `SCAvisosPrivados/docs/ranked-grants.sql`); tablas de estado `rc_*` en sctickets.
+- **Verificado en vivo:** las 24 partidas de hoy puntuadas (máx. 10, pareja repetida; ninguna sospechosa), 21 tarjetas
+  en #ranked-control sin duplicados. Umbrales provisionales 40/70/50 hasta tener 7 días de datos (~02-12), luego se
+  recalibran solos y las alertas mencionan a Director Pokémon, Profesor Pokémon y Admin (decisión de Felix).
+- Fases 4-5 (barrera de ELO, anulación por staff, ajuste al cierre) no son parte de esto.
+Cierre: cerrada
+
 ## 2026-11-25 17:30 UTC · 2.4.27-2.4.45 objetos y premios sin pérdidas + PvP: cierre 27 «Sin hallazgos», ARMADO
 - **Pedido** (relevo de la entrada de abajo): CobbleRanked nunca destruye ni pierde objetos (H170/H173/H174/H176) y cierre con Codex del PvP en ranked.
 - **Hecho:** descartes rechazados donde nacen (Q, Ctrl+Q, creativo, clic de equipo); sobrantes de premios al Buzón (filas `sobra_`, nota en disco antes de insertar); premios de partida reservados antes de escribir el ELO y pagados al final o al Buzón; cobros de misión/hito/Buzón con reserva + prueba `entrega_fichas` en la misma transacción (2.4.37), sin cobro sin reserva (2.4.38); creativo durante el bloqueo: solo se aplica lo que no quita nada, resincronización solo de ranuras (nunca el cursor) + ping/pong (2.4.39-2.4.43, `InventarioSync`); pila del cursor rechazada → inventario, mano secundaria, Buzón, y si no cabe en una fila, fichero `config/cobbleranked/pilas-grandes/` (2.4.45, la devuelve el staff a mano); limpieza solo de clones del combate; `cancelMatch` cierra la batalla huérfana (2.4.35).
@@ -341,6 +353,9 @@ Cierre: queda abierta — relevo (encargo E:/tmp/relevos/2026-11-24-ranked-buzon
 
 
 ## Estado actual
+- **25-11 17:56 UTC:** fases 3 y 2 del plan anti win-trade v2 **en producción** en el bot Alertas SC
+  (`SCAvisosPrivados` rama `feat/ranked-control` `25b85ee`): una tarjeta por partida en #ranked-control, puntuación
+  0-100 en `wt_<scope>_score`, umbrales provisionales hasta ~02-12. Fases 4-5 sin empezar. Ver entrada de 25-11 13:50 RD.
 - **25-11 17:35 UTC:** **2.4.45** (sin PvP en ranked + sin pérdida de objetos/premios) en Pruebas; **armada en Kanto y
   Kalos** para el reinicio del 26-11 07:30/07:40 UTC (`plan-ranked2445-*`). Después: logs sin errores y publicar la
   novedad «En ranked nadie puede atacarte ni pierdes objetos» (OK de Felix dado). Ver entrada «2026-11-25 17:30 UTC».
