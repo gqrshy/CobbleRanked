@@ -266,6 +266,22 @@ object EntregaPremios {
     }
 
     /**
+     * 2.4.41 · A stack the drop restriction refused (creative cursor) that fits nowhere in [player]'s inventory: stored
+     * as an overflow mailbox row, through the same notes; a stack too large for a row is dropped at the player's feet
+     * (owned by him) instead of being lost. Server thread.
+     */
+    fun guardarPila(player: ServerPlayerEntity, pila: ItemStack, origen: String) {
+        if (pila.isEmpty) return
+        val cmd = try { codificar(pila, player) } catch (t: Throwable) { null }
+        if (cmd != null) {
+            guardar(player.uuid, player.name.string, origen, listOf(cmd), avisar = true)
+            return
+        }
+        CobbleRankedMod.logger.warn("[Entrega] $origen: a stack of ${player.name.string} does not fit in a mailbox row, dropped at his feet")
+        player.dropItem(pila.copy(), false, true)
+    }
+
+    /**
      * 2.4.33 · Who may get the items of a command prize now: the live entity of [dueno] on this server, alive (never the
      * body on the death screen), connected, and not in creative mode (there `give` deletes what does not fit, so the
      * capture never sees it). null = the prize must go to the mailbox instead. Server thread.

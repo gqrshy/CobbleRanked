@@ -1,6 +1,8 @@
 package com.gashi.cobbleranked.mixin;
 
 import com.gashi.cobbleranked.feature.restriction.RestrictionService;
+import com.gashi.cobbleranked.feature.reward.EntregaPremios;
+import net.minecraft.entity.player.PlayerInventory;
 import com.gashi.cobbleranked.integration.fabric.CreativeSyncAccess;
 import net.minecraft.item.ItemStack;
 import net.minecraft.network.packet.c2s.play.CreativeInventoryActionC2SPacket;
@@ -24,7 +26,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  * lowering its count). Everything else is refused and the client resynced: a drop, a slot emptied or lowered (a
  * throw's slot half, a stack taken to the cursor, a second Q on a stale stack), a stack put over a different item.
  * A refused drop or a refused put-over carries a stack the client was holding on its cursor, which may have come from
- * a slot the server already emptied: that stack is put back into a free slot so it is never lost. In creative mode
+ * a slot the server already emptied: that stack is put back (2.4.41: inventory, offhand, else the mailbox) so it is
+ * never lost. In creative mode
  * the client can already create any stack through this packet, so a copy made here gives nothing new.
  */
 @Mixin(ServerPlayNetworkHandler.class)
@@ -68,9 +71,41 @@ public class CreativeDropMixin {
         ci.cancel();
         if (valido && (slot < 0 || enRanura)) {
             // a drop or a put-over a different item: the stack was on the client's cursor; keep it
-            this.player.getInventory().insertStack(nuevo.copy());
+            this.cobbleranked$guardar(nuevo.copy());
         }
         // a new resync for every refused packet: only the answer to the latest one ends the wait
         sync.cobbleranked$resincronizar(this.player);
+    }
+
+    /**
+     * 2.4.41 · Puts [pila] back without ever deleting any of it (vanilla {@code insertStack} deletes in creative what
+     * does not fit): merged into equal stacks of the main inventory, then into empty main slots, then the empty
+     * offhand; what is left goes to the mailbox ({@link EntregaPremios#guardarPila}).
+     */
+    @Unique
+    private void cobbleranked$guardar(ItemStack pila) {
+        PlayerInventory inv = this.player.getInventory();
+        for (int i = 0; i < inv.main.size() && !pila.isEmpty(); i++) {
+            ItemStack s = inv.main.get(i);
+            if (!s.isEmpty() && ItemStack.areItemsAndComponentsEqual(s, pila)) {
+                int cabe = Math.min(pila.getCount(), Math.min(s.getMaxCount(), inv.getMaxCountPerStack()) - s.getCount());
+                if (cabe > 0) {
+                    s.increment(cabe);
+                    pila.decrement(cabe);
+                }
+            }
+        }
+        for (int i = 0; i < inv.main.size() && !pila.isEmpty(); i++) {
+            if (inv.main.get(i).isEmpty()) {
+                inv.main.set(i, pila.split(Math.min(pila.getCount(), inv.getMaxCountPerStack())));
+            }
+        }
+        if (!pila.isEmpty() && inv.offHand.get(0).isEmpty()) {
+            inv.offHand.set(0, pila.split(pila.getCount()));
+        }
+        inv.markDirty();
+        if (!pila.isEmpty()) {
+            EntregaPremios.INSTANCE.guardarPila(this.player, pila, "creative-restriction");
+        }
     }
 }
