@@ -668,8 +668,8 @@ class BattleCoordinator(
         // 2.4.0 · telemetry: a close without a result (end_reason CANCEL). O(1), never throws.
         // 2.4.4 · A battle may already exist (the pending-match timeout can fire during the start music, after
         // the battle was created and tracked): then had_battle = 1 and its facts are read like any other close.
+        val createdBattle = matchBattles[match.id] ?: (stateManager.getMatch(match.id)?.state as? MatchState.InProgress)?.battleId
         try {
-            val createdBattle = matchBattles[match.id] ?: (stateManager.getMatch(match.id)?.state as? MatchState.InProgress)?.battleId
             // 2.4.5 · Stop its clocks before the capture, as endMatch does: nothing they fire after the cancel
             // decision can reach the row (they would only hit an unregistered match anyway).
             if (createdBattle != null) {
@@ -742,6 +742,19 @@ class BattleCoordinator(
             matchTeams.remove(match.id)
             matchBattles.remove(match.id).also { battleStartTimes.remove(match.id) }
                 .also { com.gashi.cobbleranked.feature.telemetry.MatchCapture.retire(it) }
+
+            // 2.4.35 · A battle that already exists (the pending-match timeout can fire during the start music,
+            // after the battle was created) is ended without a result, as endMatch does, instead of being left
+            // running with no ranked match behind it. The match is unregistered first, so the battle-end
+            // listeners find no match and claim nothing; the clone registry is released after the recall.
+            if (createdBattle != null) {
+                try {
+                    CobbleRankedMod.logger.info("[cancelMatch] Ending battle $createdBattle of cancelled match ${match.id}")
+                    cleanupBattleEntities(createdBattle, match)
+                } catch (e: Exception) {
+                    CobbleRankedMod.logger.warn("[cancelMatch] Failed to end battle $createdBattle: ${e.message}")
+                }
+            }
 
             // CRITICAL FIX (audit A4): also remove players from the queue list so they aren't
             // "ghost-queued" forever after a cancelled/timed-out match. Without this, the only
