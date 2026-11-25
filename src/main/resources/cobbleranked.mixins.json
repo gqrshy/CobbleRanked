@@ -9,6 +9,7 @@
         "ItemDropMixin",
         "DropSelectedMixin",
         "CreativeDropMixin",
+        "CreativeSyncMixin",
         "ItemPickupMixin",
         "PortalMixin",
         "TeleportMixin",
