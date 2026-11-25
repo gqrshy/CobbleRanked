@@ -5,7 +5,7 @@
 - **Revisión general:** las 27 filas S4/S5 sin cobrar de `pending_rewards` están como 27 billetes en `sccoins.buzon_objetos` (24 jugadores, `ref` distintos, sin duplicados aunque Kanto 07:32 y Kalos 12:37 los guardaron los dos), estado 0 = esperan a que el jugador los recoja. Ninguno se ha cobrado aún.
 Cierre: cerrada
 
-## 2026-11-24 23:00 UTC · 2.4.9-2.4.17 telemetría: cierres 7 a 15 de Codex · EN CURSO
+## 2026-11-24 23:00 UTC · 2.4.9-2.4.18 telemetría: cierres 7 a 16 de Codex · EN CURSO
 - **Cierre 7** (H96/H97) → 2.4.9 (d6a8c12): batalla retenida desde su creación (HeldBattles) para cierres en los que Cobblemon ya la quitó; ganador sin perdedor deja de guardarse como victoria.
 - **Cierre 8** (H98-H100 + H17) → 2.4.10 (917d22a): batallas retenidas solo con la captura activa, se sueltan tras leerlas, barrido cada minuto y vaciado al parar; el estado Ended y MATCH_ENDED vuelven a recibir el mismo resultado; plan §7.1 con inventario explícito de escritores (H17).
 - **Verificado:** 178 JUnit (los tests de tiempos fallaron 2 de 4 pasadas completas con el PC cargado y pasan solos y en la pasada siguiente); Pruebas arrancó 2.4.9 (20:25 UTC, writers `pruebasmods 2.4.9`); cambio a 2.4.10 en marcha.
@@ -17,7 +17,10 @@ Cierre: cerrada
 - **Cierre 13** (H124, H128-H132) → 2.4.15 (7587085): migración de columnas de equipo a 512; marca de desconexión en la selección. 199 JUnit; Pruebas verificado en 2.4.15 (columnas 512 en vivo).
 - **Cierre 14** (H124, H131, H133-H136) → 2.4.16 (27b337e): `CloseAdmission` decide cierre y marca de desconexión en un solo paso; migración por information_schema (sin metadatos del driver); ids de forma distintos («unown-exclamation», «mr-mime»). 205 JUnit; Pruebas verificado en 2.4.16 (22:39 UTC, «lista», sin «esquema pendiente»).
 - **Cierre 15** (H21, H124, H131, H137-H141) → 2.4.17 (2827936): el pool de telemetría cierra su propia conexión al vencer una consulta (`queryTimeoutKillsConnection`, comprobado en el bytecode de Connector/J 9.1); servidor propietario guardado tras la parada; región de la fila = la del escritor en marcha; equipos leídos al crear el combate (las megas ya revertidas no se cuelan); el selector avisa si falta un jugador (DISCONNECT); el escritor no procesa nada pasado el plazo; con la captura apagada no se hace trabajo extra. 210 JUnit. Pruebas pasando a 2.4.17; cierre 16 lanzado en `E:/tmp/ranked-wt-fase1/codex-cierre16/`.
-Cierre: queda abierta — esta conversación (cierre 16, armado de Kanto/Kalos, primeras filas tras el reinicio)
+- **Cierre 16** (H128, H139, H142-H145) → 2.4.18 (f1d6295): `MatchAbsence` (DISCONNECT también cuando un paso previo al combate abandona porque falta un jugador: pantalla de listo, teletransporte, cuenta atrás, selección, inicio); sesiones de los pools de telemetría con `innodb_lock_wait_timeout=5` y `max_statement_time=8` (comprobado en MariaDB 10.6.23 en vivo), sin keepalive; plazo de vaciado comprobado también antes de comprimir. 213 JUnit.
+- **Canal Discord** `「🏆」ranked-control` (id 1574950919735611483) creado por el bot, fuera de categoría: solo Owner, Director Pokémon y Profesor Pokémon (y Administradores); no sincronizar permisos si se mueve a [Staff]. Detalle en el plan §5.
+- **Decisiones de Felix:** grant de scpd_bot sobre la columna ip se deja; batalla huérfana de cancelMatch = tarea aparte después de la fase 1; sin partida en Pruebas, se espera al reinicio.
+Cierre: queda abierta — esta conversación (cierre 17, armado de Kanto/Kalos, primeras filas tras el reinicio)
 
 ## 2026-11-24 20:00 UTC · Regulación nueva de dobles (Season 5, solo config `season_presets/default.yml`)
 - **Pedido:** dobles con la lista de Felix (1 restringido máx., míticos/movimientos/objetos/habilidades fuera, solo mega y tera); individuales sin tocar.
