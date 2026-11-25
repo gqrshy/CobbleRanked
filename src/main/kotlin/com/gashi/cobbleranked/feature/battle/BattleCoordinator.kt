@@ -249,7 +249,7 @@ class BattleCoordinator(
         stateManager.updateState(match.id, MatchState.TeamSelection)
         val teams = teamSelectionHandler.handle(match)
         if (teams == null) {
-            cancelMatch(match, "Team selection failed", disconnected = teamSelectionHandler.takeAbsent(match.id))
+            cancelMatch(match, "Team selection failed")
             return
         }
 
@@ -258,7 +258,7 @@ class BattleCoordinator(
         stateManager.updateState(match.id, MatchState.LeadSelection)
         val leadOrderedTeams = leadSelectionHandler.handle(match, teams)
         if (leadOrderedTeams == null) {
-            cancelMatch(match, "Lead selection failed", disconnected = leadSelectionHandler.takeAbsent(match.id))
+            cancelMatch(match, "Lead selection failed")
             return
         }
 
@@ -305,7 +305,7 @@ class BattleCoordinator(
         stateManager.updateState(match.id, MatchState.TeamSelection)
         val teams = teamSelectionHandler.handle(match)
         if (teams == null) {
-            cancelMatch(match, "Team selection failed", disconnected = teamSelectionHandler.takeAbsent(match.id))
+            cancelMatch(match, "Team selection failed")
             return
         }
 
@@ -314,7 +314,7 @@ class BattleCoordinator(
         stateManager.updateState(match.id, MatchState.LeadSelection)
         val leadOrderedTeams = leadSelectionHandler.handle(match, teams)
         if (leadOrderedTeams == null) {
-            cancelMatch(match, "Lead selection failed", disconnected = leadSelectionHandler.takeAbsent(match.id))
+            cancelMatch(match, "Lead selection failed")
             return
         }
 
@@ -360,6 +360,7 @@ class BattleCoordinator(
     ): Boolean {
         // Idempotency guard: prevent duplicate endMatch processing (race condition). 2.4.16 · Admission also takes
         // the disconnect mark (this close is told its reason by its caller).
+        com.gashi.cobbleranked.feature.battle.MatchAbsence.take(matchId)
         if (closes.admit(matchId) == null) {
             CobbleRankedMod.logger.debug("endMatch already in progress for match $matchId, skipping duplicate call")
             return false
@@ -645,8 +646,12 @@ class BattleCoordinator(
         }
     }
 
-    /** [disconnected] = the selector stopped because a player was gone (telemetry DISCONNECT, as the mark). */
-    private fun cancelMatch(match: Match, reason: String, disconnected: Boolean = false) {
+    /**
+     * 2.4.18 · Telemetry DISCONNECT when a player left during selection (the mark) or a pre-battle step gave up
+     * because a player was gone ([MatchAbsence], taken first so it never outlives the match).
+     */
+    private fun cancelMatch(match: Match, reason: String) {
+        val disconnected = com.gashi.cobbleranked.feature.battle.MatchAbsence.take(match.id)
         // Already closed by endMatch (disconnect, forceend, reaper): its own cleanup ran, and a
         // second pass would restore positions twice and message the winner "match cancelled".
         if (stateManager.getMatch(match.id) == null) {
@@ -795,6 +800,7 @@ class BattleCoordinator(
                 }
                 stateManager.unregister(match.id)
                 closes.forget(match.id)
+                com.gashi.cobbleranked.feature.battle.MatchAbsence.take(match.id)
                 arenaManager.setInUse(match.arena.name, false)
                 matchTeams.remove(match.id)
                 matchBattles.remove(match.id).also { battleStartTimes.remove(match.id) }
@@ -817,6 +823,7 @@ class BattleCoordinator(
         val players = match.players.mapNotNull { getPlayer(it.uuid) }
         if (players.size != match.players.size) {
             lastArenaFailReason = "a player went offline before teleport"
+            com.gashi.cobbleranked.feature.battle.MatchAbsence.note(match.id)
             return false
         }
 
@@ -844,6 +851,7 @@ class BattleCoordinator(
             val currentPlayers = match.players.mapNotNull { getPlayer(it.uuid) }
             if (currentPlayers.size != match.players.size) {
                 lastArenaFailReason = "a player went offline during the countdown"
+                com.gashi.cobbleranked.feature.battle.MatchAbsence.note(match.id)
                 return false
             }
 
@@ -933,7 +941,7 @@ class BattleCoordinator(
             } catch (_: Exception) {
                 false
             }
-            if (match.players.any { getPlayer(it.uuid) == null }) return false
+            if (match.players.any { getPlayer(it.uuid) == null }) { com.gashi.cobbleranked.feature.battle.MatchAbsence.note(match.id); return false }
             goodChecks = if (ok) goodChecks + 1 else 0
             if (goodChecks >= 2) return true
             delay(250)

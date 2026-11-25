@@ -17,19 +17,13 @@ class LeadSelectionHandler {
 
     private val activeGuis = ConcurrentHashMap<UUID, LeadSelectionGui>()
 
-    /** 2.4.17 · Matches whose lead selection stopped because a player was gone (taken by the caller at once). */
-    private val absent = ConcurrentHashMap.newKeySet<UUID>()
-
-    /** True when [handle] returned null for [matchId] because a player was no longer online. */
-    fun takeAbsent(matchId: UUID): Boolean = absent.remove(matchId)
-
     /**
      * Handle lead selection phase.
      * Returns teams reordered with leads first, or null if selection failed.
      */
     suspend fun handle(match: Match, teams: Map<UUID, List<Pokemon>>): Map<UUID, List<Pokemon>>? {
         val players = match.players.mapNotNull { getPlayer(it.uuid) }
-        if (players.size != match.players.size) { absent.add(match.id); return null }
+        if (players.size != match.players.size) { com.gashi.cobbleranked.feature.battle.MatchAbsence.note(match.id); return null }
 
         val selectionTimeoutSeconds = config.timers.leadSelectionSeconds
 
@@ -63,7 +57,7 @@ class LeadSelectionHandler {
         while (remaining > 0) {
             // Check for disconnects FIRST (early exit - prevents waiting full timeout)
             if (players.any { getPlayer(it.uuid) == null }) {
-                absent.add(match.id)
+                com.gashi.cobbleranked.feature.battle.MatchAbsence.note(match.id)
                 cleanupGuis(players)
                 return null
             }

@@ -488,7 +488,14 @@ class MatchReadyGui(
          * Create a CompletableDeferred to wait for the ready result.
          * Returns the deferred that will complete when the player readies, times out, or is canceled.
          */
+        /** 2.4.18 · Players whose pending ready result was cancelled by their disconnect (telemetry only). */
+        private val leftWhileReady = java.util.concurrent.ConcurrentHashMap.newKeySet<UUID>()
+
+        /** True if [playerUuid]'s ready screen was closed by their disconnect; the mark is removed. */
+        fun takeLeft(playerUuid: UUID): Boolean = leftWhileReady.remove(playerUuid)
+
         fun createResultDeferred(playerUuid: UUID): CompletableDeferred<ReadyResult> {
+            leftWhileReady.remove(playerUuid)
             val deferred = CompletableDeferred<ReadyResult>()
             pendingResults[playerUuid] = deferred
             return deferred
@@ -515,7 +522,12 @@ class MatchReadyGui(
                 }
             }
 
-            pendingResults.remove(playerUuid)?.complete(ReadyResult.CANCELED)
+            // 2.4.18 · Marked before the result completes, so the waiting PrepareHandler always sees it.
+            val pending = pendingResults.remove(playerUuid)
+            if (pending != null && com.gashi.cobbleranked.feature.telemetry.MatchTelemetry.capturingGen() != null) {
+                leftWhileReady.add(playerUuid)
+            }
+            pending?.complete(ReadyResult.CANCELED)
             val gui = activeGuis.remove(playerUuid)
             if (gui != null && !gui.isClosed()) {
                 // Notify opponent immediately (prevents 17+ second wait)

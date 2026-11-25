@@ -141,6 +141,9 @@ object MatchTelemetry {
     @Volatile internal var testPurgeHook: (() -> Unit)? = null
     /** Runs inside each write, before the SQL (tests hold a writer there across a stop/start). */
     @Volatile internal var testWriteHook: (() -> Unit)? = null
+
+    /** 2.4.18 · Test hook: called with "parse" / "pack" when the writer enters that stage of a row. */
+    @Volatile internal var testStageHook: ((String) -> Unit)? = null
     /** Tests: runs between the match row and the protocol log of one write. */
     @Volatile internal var testAfterMatchHook: (() -> Unit)? = null
     /** Tests: runs between creating the writers table and the heartbeat. */
@@ -407,8 +410,12 @@ object MatchTelemetry {
         val x = r.extras.remove(s.matchId) ?: TelemetryStore.Extras()
         r.extrasAt.remove(s.matchId)
         val log = j.log?.takeIf { it.isNotEmpty() }
+        testStageHook?.invoke("parse")
         val stats = log?.let { runCatching { ShowdownLogStats.parse(it) }.getOrNull() }
             ?.let { if (j.logCut) it.copy(partial = true) else it }
+        // 2.4.18 · Again before the compression and its hash: the parse may have run past the deadline.
+        if (!mayWrite(r)) throw IllegalStateException("plazo de vaciado agotado")
+        testStageHook?.invoke("pack")
         val packed = if (log != null && r.storeLog) runCatching { TelemetryStore.pack(log) }.getOrNull() else null
         withConn(r, { mayWrite(r) }) { c ->
             testWriteHook?.invoke()
@@ -604,7 +611,7 @@ object MatchTelemetry {
         stop(0)
         lastRt = null
         ownerServer = null
-        testWriteDelayMs = 0; testWriteFails = false; testExecutor = null; testBeatEveryMs = 0; testPurgeHook = null; testWriteHook = null
+        testWriteDelayMs = 0; testWriteFails = false; testExecutor = null; testBeatEveryMs = 0; testPurgeHook = null; testWriteHook = null; testStageHook = null
         testAfterMatchHook = null; testBeatHook = null
         MatchCapture.testBattleReader = null
         MatchCapture.clearHeld()

@@ -35,7 +35,7 @@ class StartHandler(
         onBattleCreated: (UUID) -> Boolean = { true }
     ): UUID? {
         val players = match.players.mapNotNull { getPlayer(it.uuid) }
-        if (players.size < 2) return null
+        if (players.size < 2) { com.gashi.cobbleranked.feature.battle.MatchAbsence.note(match.id); return null }
         // Anti win-trading: the IPs the two players actually fought from (a reconnect before the end
         // must not change the same-IP verdict).
         com.gashi.cobbleranked.feature.battle.WinTradeGuard.captureMatchIps(match.id, players)
@@ -126,7 +126,7 @@ class StartHandler(
 
         // Verify both players are still online before starting battle
         val allOnline = players.all { getPlayer(it.uuid) != null }
-        if (!allOnline) return null
+        if (!allOnline) { com.gashi.cobbleranked.feature.battle.MatchAbsence.note(match.id); return null }
         // An admin forceend or a disconnect may have closed the match during the ceremony above.
         if (ServiceLocator.battleStateManager.getMatch(match.id) == null) return null
 

@@ -74,32 +74,5 @@ class TelemetryRound15Test {
         MatchCapture.clearHeld()
         assertNull(MatchCapture.startTeams.get(id))
     }
-
-    // Past the drain deadline the writer takes no more rows (nothing is parsed or packed late).
-    @Test
-    fun noWritesPastTheDrainDeadline() {
-        val f = file()
-        val entered = CountDownLatch(1)
-        val release = CountDownLatch(1)
-        val writes = java.util.concurrent.atomic.AtomicInteger()
-        MatchTelemetry.startWith(ds(f), "zzs", false, "pruebas", "2.4.17", 10)
-        assertTrue(waitFor(3_000) { MatchTelemetry.isReady() })
-        MatchTelemetry.testWriteHook = {
-            if (writes.incrementAndGet() == 1) { entered.countDown(); release.await(5, TimeUnit.SECONDS) }
-        }
-        val snap = { MatchSnapshot(
-            UUID.randomUUID().toString(), "b", "Season 5", "SINGLES", "RANKED", "pruebas", 1, 2, null, 3, "BATTLE_END", true,
-            MatchSnapshot.Participant("aaaa"), MatchSnapshot.Participant("bbbb"), "aaaa", null, null
-        ) }
-        MatchTelemetry.submitNow(snap(), listOf("|turn|1"))
-        assertTrue(entered.await(3, TimeUnit.SECONDS))
-        MatchTelemetry.submitNow(snap(), listOf("|turn|1"))
-        MatchTelemetry.submitNow(snap(), listOf("|turn|1"))
-        MatchTelemetry.closeAdmission(100)
-        Thread.sleep(300)
-        release.countDown()
-        Thread.sleep(300)
-        assertEquals(1, writes.get(), "the queued rows were not taken after the deadline")
-        MatchTelemetry.stop(1_000L)
-    }
+    // The drain-deadline test moved to TelemetryRound16Test (it now watches the parse and pack stages).
 }

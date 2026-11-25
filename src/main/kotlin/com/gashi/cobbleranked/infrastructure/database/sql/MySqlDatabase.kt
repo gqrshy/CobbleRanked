@@ -63,6 +63,12 @@ class MySqlDatabase(private val config: MysqlConfig) : SqlDatabase() {
         connectionTimeout = 1000
         validationTimeout = 1000
         initializationFailTimeout = -1
+        // 2.4.18 · No background keepalive ping (it would run outside the telemetry gate).
+        keepaliveTime = 0
+        // 2.4.18 · The server stops waiting and running on its own, before the client's 10 s socket timeout: a
+        // timed-out write never keeps a row lock or a statement alive on MariaDB after its connection is gone.
+        // max_statement_time is MariaDB-only (versioned comment, ignored by MySQL).
+        connectionInitSql = SEPARATE_POOL_SESSION
     })
 
     internal companion object {
@@ -71,6 +77,9 @@ class MySqlDatabase(private val config: MysqlConfig) : SqlDatabase() {
          * instead of opening a second one to send KILL QUERY (that second connection would bypass the telemetry
          * gate and the one-connection cap). Checked in Connector/J 9.1 CancelQueryTaskImpl.
          */
+        /** 2.4.18 · Per-session limits of the telemetry pools (seconds). */
+        const val SEPARATE_POOL_SESSION = "SET SESSION innodb_lock_wait_timeout = 5 /*M!, max_statement_time = 8 */"
+
         fun separatePoolUrl(host: String, port: Int, database: String): String =
             "jdbc:mysql://$host:$port/$database?useSSL=false&allowPublicKeyRetrieval=true&socketTimeout=10000&connectTimeout=1000" +
                 "&queryTimeoutKillsConnection=true"

@@ -290,8 +290,11 @@ semanas de datos y sus tests de dobles pasados.
 
 ## 5. Fase 3 — Canal `#ranked-control`
 
-- **Canal:** lo crea Felix (o un director), visible solo para Profesores, Directores y Owner; el bot necesita ver,
-  escribir, adjuntar y mencionar el rol. Id en `.env` (`RANKED_CANAL`). El scope `pruebas` publica en el canal de
+- **Canal:** creado el 2026-11-24 por el bot (Felix le dio «Gestionar canales»): `「🏆」ranked-control`, id
+  `1574950919735611483`, fuera de categoría (el bot no puede crear dentro de [Staff]). @everyone sin ver; Owner,
+  Director Pokémon y Profesor Pokémon ven, escriben, adjuntan, reaccionan y leen el historial; el bot además menciona.
+  Si se mueve a [Staff], NO sincronizar permisos con la categoría (lo verían todos los del staff). Los roles con
+  Administrador lo ven igualmente. Id en `.env` (`RANKED_CANAL`) cuando llegue la fase 3. El scope `pruebas` publica en el canal de
   pruebas de diseño (`RANKED_CANAL_PRUEBAS`), nunca en el real.
 - **Tarjeta por partida** (PNG compuesta + embed mínimo): cabezas y nombres, ganador en verde, perdedor en rojo,
   formato, ELO antes → después, turnos, duración, motivo, vida restante, equipos en miniatura. Borde gris; naranja

@@ -19,7 +19,7 @@ class PrepareHandler {
 
     suspend fun handle(match: Match): Boolean {
         val players = match.players.mapNotNull { getPlayer(it.uuid) }
-        if (players.size != match.players.size) return false
+        if (players.size != match.players.size) { com.gashi.cobbleranked.feature.battle.MatchAbsence.note(match.id); return false }
 
         val readyTimeoutSeconds = config.timers.matchReadySeconds
         val isRanked = match.type == MatchType.RANKED
@@ -89,7 +89,12 @@ class PrepareHandler {
             val r2 = result2.await()
 
             // Both must be BOTH_READY for success
-            r1 == MatchReadyGui.ReadyResult.BOTH_READY && r2 == MatchReadyGui.ReadyResult.BOTH_READY
+            val ok = r1 == MatchReadyGui.ReadyResult.BOTH_READY && r2 == MatchReadyGui.ReadyResult.BOTH_READY
+            // 2.4.18 · Both taken (no short-circuit): a ready screen closed by a disconnect is a DISCONNECT.
+            val left1 = MatchReadyGui.takeLeft(player1.uuid)
+            val left2 = MatchReadyGui.takeLeft(player2.uuid)
+            if (!ok && (left1 || left2)) com.gashi.cobbleranked.feature.battle.MatchAbsence.note(match.id)
+            ok
         }
     }
 
