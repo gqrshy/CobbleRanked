@@ -120,8 +120,9 @@ class GlobalQueueService(
 
     /** Last time we asked the proxy to send each player home (avoids double requests from the sweep). */
     private val returning = ConcurrentHashMap<UUID, Long>()
-    /** Our player leaving for a cross-region match: uuid → until when (ms). Keeps them «in ranked» until they go. */
-    private val departing = ConcurrentHashMap<UUID, Long>()
+    /** Our player leaving for a cross-region match: keeps them «in ranked» until they go (or it expires). */
+    private data class Departure(val matchId: String, val until: Long)
+    private val departing = ConcurrentHashMap<UUID, Departure>()
 
     /** Names of our queued players, for rewriting their shared entries. */
     private val names = ConcurrentHashMap<UUID, String>()
@@ -221,7 +222,15 @@ class GlobalQueueService(
     /** True while this server waits for [uuid] to arrive, or [uuid] is waiting here for a travelling rival. */
     fun isBusy(uuid: UUID): Boolean =
         pendingArrivals.containsKey(uuid) || pendingArrivals.values.any { it.local.uuid == uuid } ||
-            (departing[uuid]?.let { it > System.currentTimeMillis() } == true)
+            departingFor(uuid) != null
+
+    /** The match [uuid] is leaving for, or null; an expired entry is dropped on the way. */
+    private fun departingFor(uuid: UUID): String? {
+        val d = departing[uuid] ?: return null
+        if (d.until > System.currentTimeMillis()) return d.matchId
+        departing.remove(uuid, d)
+        return null
+    }
 
     // ── Periodic work ────────────────────────────────────────────────────────────────────────────
 
@@ -394,7 +403,7 @@ class GlobalQueueService(
             // Our player travels to the host region.
             val player = server.playerManager.getPlayer(traveller.uuid) ?: return
             RestrictionService.setLevel(traveller.uuid, RestrictionLevel.READY_CHECK)
-            departing[traveller.uuid] = System.currentTimeMillis() + DEPART_TTL_MS
+            departing[traveller.uuid] = Departure(matchId, System.currentTimeMillis() + DEPART_TTL_MS)
             matchTitle(player, "§a¡Rival encontrado!", "§7Viajando a §e${displayName(host)}§7...")
             player.sendMessage(Text.literal("§a[Ranked] §fRival encontrado: §e${local.name}§f. Te llevamos a §e${displayName(host)}§f para el combate; al terminar volverás aquí."))
             val travel = JsonObject().apply {
@@ -417,6 +426,8 @@ class GlobalQueueService(
                 }
                 ServiceLocator.modScope.launch {
                     delay(2000)
+                    // Cancelled during the pause (cleanupLocal dropped the departure): stay home.
+                    if (departingFor(traveller.uuid) != matchId) return@launch
                     io { sendToServer(traveller.uuid, host, matchId, goingHome = false) }
                 }
             }
@@ -456,6 +467,12 @@ class GlobalQueueService(
             // If the traveller made it here anyway, send them home.
             if (server.playerManager.getPlayer(travellerUuid) != null) sendHomeLater(travellerUuid, 0)
         }
+        // Traveller side, cancelled during the 2 s pause (no transfer requested yet): free them, no trip.
+        departing.entries.filter { it.value.matchId == matchId && outgoing.values.none { o -> o.player == it.key } }
+            .forEach { (uuid, _) ->
+                server.playerManager.getPlayer(uuid)?.sendMessage(Text.literal("§e[Ranked] §fEl combate se ha cancelado ($reason). Sin penalización."))
+                cleanupLocal(uuid)
+            }
         // Traveller side, still here: free them. The travel record stays: if the transfer still completes,
         // the host uses it to send them straight back.
         outgoing.values.filter { it.matchId == matchId && !it.goingHome }.forEach { o ->
