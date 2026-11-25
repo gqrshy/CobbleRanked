@@ -6,11 +6,12 @@ import kotlin.test.Test
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
-/** 2.4.19 · PvP is never on for a player in any ranked phase. */
+/** 2.4.19-2.4.21 · PvP is never on for a player in ranked. */
 class PvpGuardTest {
     private val ranked = UUID.randomUUID()
     private val other = UUID.randomUUID()
     private val third = UUID.randomUUID()
+    private val byLevel: (UUID) -> Boolean = RestrictionService::isRestricted
 
     @AfterTest
     fun reset() = RestrictionService.clearAll()
@@ -19,17 +20,17 @@ class PvpGuardTest {
     fun aPlayerInRankedCannotBeHitNorHit() {
         for (level in listOf(RestrictionLevel.QUEUE, RestrictionLevel.READY_CHECK, RestrictionLevel.ARENA)) {
             RestrictionService.setLevel(ranked, level)
-            assertTrue(PvpGuard.blocks(ranked, other), "$level: someone outside ranked hits a ranked player")
-            assertTrue(PvpGuard.blocks(other, ranked), "$level: a ranked player hits someone outside")
+            assertTrue(PvpGuard.blocks(ranked, other, byLevel), "$level: someone outside ranked hits a ranked player")
+            assertTrue(PvpGuard.blocks(other, ranked, byLevel), "$level: a ranked player hits someone outside")
         }
     }
 
     @Test
     fun playersOutsideRankedAreLeftToTheirToggle() {
         RestrictionService.setLevel(ranked, RestrictionLevel.ARENA)
-        assertFalse(PvpGuard.blocks(other, third))
+        assertFalse(PvpGuard.blocks(other, third, byLevel))
         RestrictionService.setLevel(ranked, RestrictionLevel.NONE)
-        assertFalse(PvpGuard.blocks(ranked, other), "after the match the toggle decides again")
+        assertFalse(PvpGuard.blocks(ranked, other, byLevel), "after the match the toggle decides again")
     }
 
     @Test
@@ -37,16 +38,20 @@ class PvpGuardTest {
         assertTrue(PvpGuard.playerOf(null) == null)
     }
 
-    /** 2.4.20 · own arrows and potions still hurt; author-less damage a player may cause never hurts a ranked player. */
+    /** 2.4.20 · own arrows and potions still hurt. */
     @Test
-    fun selfDamageIsAllowedAndUnattributedDamageIsBlockedOnlyInRanked() {
+    fun selfDamageIsAllowed() {
         RestrictionService.setLevel(ranked, RestrictionLevel.QUEUE)
-        assertFalse(PvpGuard.blocks(ranked, ranked), "own arrow / own potion")
-        assertFalse(PvpGuard.cancels(ranked, ranked, unattributed = false))
-        assertTrue(PvpGuard.cancels(ranked, null, unattributed = true), "poison tick / bed explosion / lightning")
-        assertFalse(PvpGuard.cancels(ranked, null, unattributed = false), "fall, lava, mobs: untouched")
-        assertFalse(PvpGuard.cancels(other, null, unattributed = true), "outside ranked: untouched")
-        assertTrue(PvpGuard.cancels(ranked, other, unattributed = false))
+        assertFalse(PvpGuard.blocks(ranked, ranked, byLevel), "own arrow / own potion")
+    }
+
+    /** 2.4.21 · a match being set up counts as ranked even with no restriction level (traveller just arrived, death). */
+    @Test
+    fun aMatchBeingSetUpCountsAsRankedWithoutARestriction() {
+        val settingUp: (UUID) -> Boolean = { it == ranked }
+        assertTrue(PvpGuard.blocks(ranked, other, settingUp))
+        assertTrue(PvpGuard.blocks(other, ranked, settingUp))
+        assertFalse(PvpGuard.blocks(other, third, settingUp))
     }
 
     /** 2.4.20 · a host waiting for its cross-region rival keeps READY_CHECK (and the PvP block) when it opens a menu. */

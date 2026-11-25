@@ -206,13 +206,11 @@ object ActionRestrictionListener {
         }
 
         // 2.4.19 · Every damage path, not only melee: arrows, tridents, thrown potions, pets.
-        // 2.4.20 · Plus damage a player may cause without being named (poison ticks, explosions, lightning).
         ServerLivingEntityEvents.ALLOW_DAMAGE.register { entity, source, _ ->
             if (entity !is ServerPlayerEntity) return@register true
-            val attacker = PvpGuard.playerBehind(source)
-            val unattributed = source.attacker == null && PvpGuard.isUnattributedType(source)
-            if (!PvpGuard.cancels(entity.uuid, attacker, unattributed)) return@register true
-            if (attacker != null) entity.server.playerManager.getPlayer(attacker)?.let { PvpGuard.tell(it) }
+            val attacker = PvpGuard.playerBehind(source) ?: return@register true
+            if (!PvpGuard.blocks(entity.uuid, attacker)) return@register true
+            entity.server.playerManager.getPlayer(attacker)?.let { PvpGuard.tell(it) }
             false
         }
     }

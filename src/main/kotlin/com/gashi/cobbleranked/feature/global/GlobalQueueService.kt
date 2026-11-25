@@ -120,6 +120,8 @@ class GlobalQueueService(
 
     /** Last time we asked the proxy to send each player home (avoids double requests from the sweep). */
     private val returning = ConcurrentHashMap<UUID, Long>()
+    /** Our player leaving for a cross-region match: uuid → until when (ms). Keeps them «in ranked» until they go. */
+    private val departing = ConcurrentHashMap<UUID, Long>()
 
     /** Names of our queued players, for rewriting their shared entries. */
     private val names = ConcurrentHashMap<UUID, String>()
@@ -218,7 +220,8 @@ class GlobalQueueService(
 
     /** True while this server waits for [uuid] to arrive, or [uuid] is waiting here for a travelling rival. */
     fun isBusy(uuid: UUID): Boolean =
-        pendingArrivals.containsKey(uuid) || pendingArrivals.values.any { it.local.uuid == uuid }
+        pendingArrivals.containsKey(uuid) || pendingArrivals.values.any { it.local.uuid == uuid } ||
+            (departing[uuid]?.let { it > System.currentTimeMillis() } == true)
 
     // ── Periodic work ────────────────────────────────────────────────────────────────────────────
 
@@ -391,6 +394,7 @@ class GlobalQueueService(
             // Our player travels to the host region.
             val player = server.playerManager.getPlayer(traveller.uuid) ?: return
             RestrictionService.setLevel(traveller.uuid, RestrictionLevel.READY_CHECK)
+            departing[traveller.uuid] = System.currentTimeMillis() + DEPART_TTL_MS
             matchTitle(player, "§a¡Rival encontrado!", "§7Viajando a §e${displayName(host)}§7...")
             player.sendMessage(Text.literal("§a[Ranked] §fRival encontrado: §e${local.name}§f. Te llevamos a §e${displayName(host)}§f para el combate; al terminar volverás aquí."))
             val travel = JsonObject().apply {
@@ -523,6 +527,7 @@ class GlobalQueueService(
             if (origin == serverId) {
                 redis.del(keyTravel(uuid)) // back home: the trip is over
                 returning.remove(uuid)
+                departing.remove(uuid)
             } else {
                 // Here for a match that is no longer waiting for them (cancelled, timed out, reconnect): go home.
                 server.execute {
@@ -655,6 +660,7 @@ class GlobalQueueService(
 
     /** Server thread. */
     private fun cleanupLocal(uuid: UUID) {
+        departing.remove(uuid)
         if (RestrictionService.getLevel(uuid) == RestrictionLevel.READY_CHECK) RestrictionService.clear(uuid)
         releaseClaims(listOf(uuid))
     }
@@ -701,6 +707,8 @@ class GlobalQueueService(
     }
 
     private companion object {
+        /** 2 s pause + transfer + its 15 s timeout, with margin. */
+        private const val DEPART_TTL_MS = 30_000L
         const val ENTRY_TTL = 20L
         const val SERVER_TTL = 15L
         const val CLAIM_TTL = 60L
