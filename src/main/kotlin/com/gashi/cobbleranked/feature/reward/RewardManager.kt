@@ -14,6 +14,10 @@ import com.gashi.cobbleranked.ServiceLocator
 import net.minecraft.server.network.ServerPlayerEntity
 import java.util.UUID
 
+/** 2.4.38 · A claim not attempted (row unreadable or reservation refused): nothing was claimed, the player retries. */
+private val REINTENTAR: net.minecraft.text.Text =
+    net.minecraft.text.Text.literal("§cNo se pudo cobrar ahora. Inténtalo de nuevo en un momento.")
+
 class RewardManager(
     private val rewardRepo: RewardRepository,
     @Volatile private var config: RewardConfig
@@ -81,11 +85,33 @@ class RewardManager(
         // 2.3.0 · The owner is part of the same atomic update on every path (mailbox and Buzón ticket alike).
         // 2.4.36 · the row's commands are noted on disk as a new mailbox row BEFORE the claim (payout servers): a stop
         // after the claim and before the delivery leaves the note, and the next start puts the prize back in the mailbox
-        val previstos = try { rewardRepo.findById(rewardId) } catch (e: Exception) { null }
+        // 2.4.38 · a read that failed or was cancelled (a stop under way) never leads to a claim without its reservation
+        val leida = try {
+            rewardRepo.findById(rewardId)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            CobbleRankedMod.logger.warn("[Rewards] claim of $rewardId by ${player.name.string} not attempted: the row could not be read (${e.message})")
+            if (avisar) ServiceLocator.server?.execute { if (!player.isRemoved) player.sendMessage(REINTENTAR) }
+            return false
+        }
+        val previstos = leida
             ?.takeIf { it.uuid == player.uuid && !it.claimed }
             ?.commands?.filter { it.trim().removePrefix("/").isNotBlank() }
+        if (previstos == null) {
+            CobbleRankedMod.logger.info("[Rewards] claim of $rewardId by ${player.name.string}: no unclaimed row of this owner")
+            if (avisar) ServiceLocator.server?.execute { if (!player.isRemoved) player.sendMessage(LangService.getText("reward_claim_fail_already")) }
+            return false
+        }
         // 2.4.37 · the claim stores the reservation's proof with itself: a note is only ever inserted for a stored claim
-        var reserva = previstos?.takeIf { it.isNotEmpty() }?.let { EntregaPremios.reservarCobro(player.uuid, player.name.string, it) }
+        var reserva = previstos.takeIf { it.isNotEmpty() }?.let { EntregaPremios.reservarCobro(player.uuid, player.name.string, it) }
+        // 2.4.38 · where a reservation is possible (payout server, SQL storage, one row) a claim never runs without it
+        if (reserva == null && previstos.isNotEmpty() && rewardRepo.fichasDeCobro &&
+            com.gashi.cobbleranked.feature.battle.WinTradeGuard.esServidorDePago() && EntregaPremios.partir(previstos).size == 1) {
+            CobbleRankedMod.logger.error("[Rewards] claim of $rewardId by ${player.name.string} not attempted: its reservation could not be made")
+            if (avisar) ServiceLocator.server?.execute { if (!player.isRemoved) player.sendMessage(REINTENTAR) }
+            return false
+        }
         // 2.4.33/2.4.36 · not cancellable: a menu closed while the database writes the claim must not skip the delivery below
         var commands: List<String>? = null
         val ficha = reserva?.ficha
