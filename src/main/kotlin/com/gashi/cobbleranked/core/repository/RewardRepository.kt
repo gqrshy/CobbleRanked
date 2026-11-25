@@ -59,7 +59,19 @@ interface RewardRepository {
      * 2.3.0 · Like [tryClaimAndGetCommands] but the owner is part of the same atomic update
      * (`id`, `uuid` and `claimed = false`): a Buzón ticket in another player's hands can never pay him.
      */
-    suspend fun tryClaimForOwnerAndGetCommands(rewardId: String, owner: UUID, emision: Long? = null, huella: String? = null): List<String>?
+    suspend fun tryClaimForOwnerAndGetCommands(rewardId: String, owner: UUID, emision: Long? = null, huella: String? = null, marca: String? = null): List<String>?
+
+    /** 2.4.30 · What a row looks like now: claimed flag, reward_type and commands. */
+    data class EstadoCobro(val cobrada: Boolean, val tipo: String?, val cmds: List<String>)
+
+    /**
+     * 2.4.30 · A claim made with a [marca] (written to reward_type in the same UPDATE as the claimed flag) can be
+     * told apart afterwards: this reads the row whoever claimed it. null = no such row.
+     */
+    suspend fun estadoDeCobro(rewardId: String): EstadoCobro? = throw UnsupportedOperationException("estadoDeCobro")
+
+    /** 2.4.30 · Gives back a row claimed with [marca] and never handed over: unclaimed again, reward_type = [tipo]. */
+    suspend fun deshacerCobro(rewardId: String, marca: String, tipo: String): Boolean = throw UnsupportedOperationException("deshacerCobro")
 
     /**
      * Delete all pending_rewards rows for a player (both claimed and unclaimed).

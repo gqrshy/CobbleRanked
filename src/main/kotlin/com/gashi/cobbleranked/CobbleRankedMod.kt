@@ -84,6 +84,7 @@ object CobbleRankedMod : ModInitializer {
         ServerLifecycleEvents.SERVER_STARTED.register { server ->
             logger.info("[$MOD_ID] Server started, initializing services...")
             runBlocking { ServiceLocator.initialize(server) }
+            com.gashi.cobbleranked.feature.reward.EntregaPremios.alArrancar()
 
             // Extract default GUI configs
             GuiConfigLoader.extractAllConfigs()
