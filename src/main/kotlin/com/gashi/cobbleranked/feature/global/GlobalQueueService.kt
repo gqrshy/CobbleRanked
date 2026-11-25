@@ -658,6 +658,9 @@ class GlobalQueueService(
 
     /** Every 30 s: anyone stranded in this region after a trip (lost message, failed return) is sent home. */
     private fun sweepStrays() {
+        // Expired departures of players who never came back to this server (2.4.25).
+        val now = System.currentTimeMillis()
+        departing.entries.removeIf { it.value.until < now }
         val online = try {
             server.submit<List<UUID>> { server.playerManager.playerList.map { it.uuid } }.get(2, TimeUnit.SECONDS)
         } catch (_: Exception) {

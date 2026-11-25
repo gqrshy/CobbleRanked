@@ -191,6 +191,8 @@ object ActionRestrictionListener {
 
             // PvP check (2.4.19: attacker or target in any ranked phase, see PvpGuard)
             if (entity is PlayerEntity) {
+                // 2.4.25 · a spectator's left click takes the target's camera and deals no damage: let it through.
+                if (player.isSpectator) return@register ActionResult.PASS
                 if (RestrictionService.shouldBlockPvp(uuid) || PvpGuard.blocks(entity.uuid, uuid)) {
                     PvpGuard.tell(player)
                     return@register ActionResult.FAIL

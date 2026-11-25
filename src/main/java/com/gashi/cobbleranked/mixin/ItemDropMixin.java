@@ -11,7 +11,10 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /**
- * Mixin to intercept item dropping and block based on restriction level.
+ * Blocks voluntary item drops (Q key, throwing from a screen: retainOwnership = true) while the restriction says so.
+ * 2.4.25 · Drops made for the player are never blocked: /give and inventory overflow (reward delivery from the
+ * mailbox, milestones, FancyMenu, the ticket, casual missions), a closed screen's cursor and death drops all call
+ * dropItem with retainOwnership = false. Cancelling them destroyed the items.
  */
 @Mixin(PlayerEntity.class)
 public class ItemDropMixin {
@@ -28,8 +31,8 @@ public class ItemDropMixin {
             return;
         }
 
-        // Block during restrictions
-        if (RestrictionService.INSTANCE.shouldBlockItemDrop(serverPlayer.getUuid())) {
+        // Only voluntary drops are blocked; overflow and death drops always land.
+        if (retainOwnership && RestrictionService.INSTANCE.shouldBlockItemDrop(serverPlayer.getUuid())) {
             cir.setReturnValue(null);
         }
     }
