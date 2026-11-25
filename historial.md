@@ -1,13 +1,22 @@
 # historial · CobbleRanked
 
-## 2026-11-25 05:30 UTC · 2.4.19-2.4.26 PvP nunca activo en ranked · EN CURSO (relevo Fable)
+## 2026-11-25 17:30 UTC · 2.4.27-2.4.45 objetos y premios sin pérdidas + PvP: cierre 27 «Sin hallazgos», ARMADO
+- **Pedido** (relevo de la entrada de abajo): CobbleRanked nunca destruye ni pierde objetos (H170/H173/H174/H176) y cierre con Codex del PvP en ranked.
+- **Hecho:** descartes rechazados donde nacen (Q, Ctrl+Q, creativo, clic de equipo); sobrantes de premios al Buzón (filas `sobra_`, nota en disco antes de insertar); premios de partida reservados antes de escribir el ELO y pagados al final o al Buzón; cobros de misión/hito/Buzón con reserva + prueba `entrega_fichas` en la misma transacción (2.4.37), sin cobro sin reserva (2.4.38); creativo durante el bloqueo: solo se aplica lo que no quita nada, resincronización solo de ranuras (nunca el cursor) + ping/pong (2.4.39-2.4.43, `InventarioSync`); pila del cursor rechazada → inventario, mano secundaria, Buzón, y si no cabe en una fila, fichero `config/cobbleranked/pilas-grandes/` (2.4.45, la devuelve el staff a mano); limpieza solo de clones del combate; `cancelMatch` cierra la batalla huérfana (2.4.35).
+- **Codex:** cierres 15-27 (`E:/tmp/ranked-wt-fase1/codex-pvp24NN`), H178 y H218-H227 arreglados; **cierre 27 CERRADO «Sin hallazgos»** (2.4.45, 33281c3, diff completo leído). Riesgos aceptados en `E:/tmp/ranked-wt-fase1/aceptados.md` (solo creativo).
+- **Verificado:** build + 33 ficheros de tests verdes (los de telemetría Round1/4/16 fallan a veces con el PC cargado y pasan solos; código sin tocar); Pruebas con 2.4.45 (md5 c8c6d0fd…, Done 17:15 UTC, 0 errores de CobbleRanked). Sin prueba en juego del creativo (la guardia de RAM no dejó abrir el cliente).
+- **Armado** 17:23 UTC: `plan-ranked2445-{Kanto,KalosFabric}.txt` (2.4.18 → 2.4.45, «ARMADO … 1 jars»). Entra en el reinicio diario: Kanto 03:30 y Kalos 03:40 hora RD (07:30/07:40 UTC) del 26-11.
+- **Pendiente:** tras el reinicio, `mc-logs.sh kanto grep cobbleranked` (y kalos) sin errores; nota para jugadores del PvP solo con el OK de Felix. Tarjetas de #ranked-control + motor de señales: conversación «Ranked: tarjetas #ranked-control + motor de señales» (encargo `E:/tmp/relevos/2026-11-25-ranked-control.md`).
+Cierre: queda abierta — comprobación de logs tras el reinicio del 26-11 y la novedad (lo decide Felix); #ranked-control en la conversación «Ranked: tarjetas #ranked-control + motor de señales»
+
+## 2026-11-25 05:30 UTC · 2.4.19-2.4.26 PvP nunca activo en ranked · CERRADA en la entrada de 17:30 UTC
 - **Felix:** «podemos hacer algo para que el pvp no esté nunca activo a los jugadores que están en ranked?». Decidido por Claude: CobbleRanked lo bloquea él mismo, sin config (PvpGuard): en cola, ready check, arena, partida registrada o partida entre regiones preparándose (isBusy) nadie le hace daño a un jugador ni él a otro (golpe, flecha, poción, mascota). Trampas sin autor (lava, TNT, dispensadores) fuera de alcance (aceptados.md).
 - 2.4.19-2.4.24: PvpGuard + ALLOW_DAMAGE, salida entre regiones con matchId y `published` (el registro de vuelta solo se borra si el viaje no se pidió), muerte y menús limpian la restricción como en 2.4.18. 2.4.25-2.4.26: ItemDropMixin solo bloquea descartes voluntarios y devuelve la pila (antes destruía objetos: preexistente desde la versión inicial), cámara de espectador, purga de salidas vencidas.
 - Codex cierres 1-8 (codex-pvp2419..2426): el PvP en sí quedó limpio; siguen abiertos fallos PREEXISTENTES de soltar objetos y entrega de premios (H170, H174, H176 + 2 regresiones de H173 en 2.4.26). El registro pidió escalar a Fable (H147/H173 volvieron 3 veces).
 - Verificado: build + 30 ficheros de tests verdes en cada versión; Pruebas corre 2.4.26 sin errores de CobbleRanked (solo el aviso de latido del arranque). Prueba en juego del PvP no concluyente: ClaudeTester no recibe ningún daño en Pruebas (ni out_of_world).
 - Producción: Kanto y KalosFabric siguen con 2.4.18 armada (telemetría fase 1); el PvP NO va en este reinicio. Nota para jugadores pendiente del OK de Felix cuando salga.
 - **Felix 25-11 (~10:40 hora RD):** quiere ya las tarjetas por partida en `#ranked-control` (adelanta la fase 3 del plan anti-wintrade v2). Y el motor de señales (fase 2) **no espera los 7 días**: se construye ya y se recalibra solo según se acumulan datos (con pocos días, umbrales provisionales y la tarjeta lo dice; a los 7 días se actualiza sola sin intervención). Se hace en una conversación aparte al acabar esta pieza (bot SCAvisosPrivados, rama `feat/ranked-control`; desplegar el bot pide su OK).
-Cierre: queda abierta — la conversación «Ranked: objetos y premios sin pérdidas + cierre PvP (Fable)» (brief E:/tmp/relevos/2026-11-25-ranked-objetos-fable.md)
+Cierre: cerrada — siguió en la entrada «2026-11-25 17:30 UTC» (2.4.45 armada)
 
 ## 2026-11-24 23:50 UTC · Ticket #0076 (Iam_Crissssssss, «top 5 dobles Season 4 sin premio») · SOLO CONSULTA
 - **Hallazgo:** no es fallo de entrega. En dobles S4 quedó 5.º por ELO (1261) con **12 partidas**; el premio de temporada pide 20 (`seasonRewardMinMatches` por defecto, sin override). Entre los que llegan a 20 el top 5 es 05ecad57, 64ce8588, 09a402a5, 4c29e36c, 2e1213fd, y esos 5 tienen su fila (champion/elite/veteran). Sin fila S4 para él; su buzón vacío es correcto.
@@ -66,7 +75,7 @@ Cierre: queda abierta — esta conversación (cierre 7, armado de Kanto/Kalos, p
 - **Verificado:** 170 JUnit; Pruebas arranca 2.4.4, 2.4.5, 2.4.6 y 2.4.7 (`[Telemetria] lista`, writers `pruebasmods 2.4.7`, `matched_at`, índices `wtm_ua/_ub` usados por EXPLAIN, `region` varchar(64)). Ledger 0 abiertos tras el cierre 5.
 - **Incidencia:** el reinicio de Pruebas de 19:16 UTC echó a `ClaudeTester` (cliente de otra sesión). Plantilla nueva `E:/tmp/ranked-wt-fase1/swap-guard-template.sh` aborta si hay jugadores.
 - **Cierre 6** (`xhigh --cierre`, 2.4.7) lanzado 19:22 UTC en `E:/tmp/ranked-wt-fase1/codex-cierre6/`.
-- **Pendiente para Felix (no bloqueante):** `cancelMatch` deja viva una batalla ya creada (desde 2.3.35; cambio de juego fuera de la fase 1).
+- ~~**Pendiente para Felix (no bloqueante):** `cancelMatch` deja viva una batalla ya creada (desde 2.3.35; cambio de juego fuera de la fase 1).~~ Hecho en 2.4.35 (8544fa8), entra con 2.4.45.
 Traspaso pendiente: Opus/medium por contexto (reserva vacía); encargo listo en `E:/tmp/relevos/2026-11-24-ranked-fase1-f.md`.
 Cierre: queda abierta — esta conversación (cierre 6 de Codex, armado de Kanto/Kalos)
 
