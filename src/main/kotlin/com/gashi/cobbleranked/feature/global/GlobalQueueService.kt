@@ -121,7 +121,8 @@ class GlobalQueueService(
     /** Last time we asked the proxy to send each player home (avoids double requests from the sweep). */
     private val returning = ConcurrentHashMap<UUID, Long>()
     /** Our player leaving for a cross-region match: keeps them «in ranked» until they go (or it expires). */
-    private data class Departure(val matchId: String, val until: Long)
+    /** [published] is only written and read on [io]: true once the transfer was requested (the trip happened). */
+    private class Departure(val matchId: String, val until: Long) { @Volatile var published = false }
     private val departing = ConcurrentHashMap<UUID, Departure>()
 
     /** Names of our queued players, for rewriting their shared entries. */
@@ -428,7 +429,13 @@ class GlobalQueueService(
                     delay(2000)
                     // Cancelled during the pause (cleanupLocal dropped the departure): stay home.
                     // Checked again on [io], ordered with the cancel's record cleanup below.
-                    io { if (departingFor(traveller.uuid) == matchId) sendToServer(traveller.uuid, host, matchId, goingHome = false) }
+                    io {
+                        val d = departing[traveller.uuid]
+                        if (d != null && departingFor(traveller.uuid) == matchId) {
+                            d.published = true
+                            sendToServer(traveller.uuid, host, matchId, goingHome = false)
+                        }
+                    }
                 }
             }
         }
@@ -469,12 +476,13 @@ class GlobalQueueService(
         }
         // Traveller side, cancelled during the 2 s pause (no transfer requested yet): free them, no trip.
         departing.entries.filter { it.value.matchId == matchId && outgoing.values.none { o -> o.player == it.key } }
-            .forEach { (uuid, _) ->
+            .forEach { (uuid, d) ->
                 server.playerManager.getPlayer(uuid)?.sendMessage(Text.literal("§e[Ranked] §fEl combate se ha cancelado ($reason). Sin penalización."))
                 cleanupLocal(uuid)
-                // No trip happened: drop the travel record, unless the transfer was requested meanwhile (then the
-                // host needs it to send them back).
-                io { if (outgoing.values.none { o -> o.player == uuid }) redis.del(keyTravel(uuid)) }
+                // No trip happened: drop the travel record. Once the transfer was requested (even if Velocity
+                // already confirmed it) the record stays: the host needs it to send them back. Ordered on [io]
+                // with the transfer, which sets [Departure.published] before requesting it.
+                io { if (!d.published) redis.del(keyTravel(uuid)) }
             }
         // Traveller side, still here: free them. The travel record stays: if the transfer still completes,
         // the host uses it to send them straight back.

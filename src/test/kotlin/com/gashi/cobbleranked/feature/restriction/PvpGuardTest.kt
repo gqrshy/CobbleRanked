@@ -54,12 +54,15 @@ class PvpGuardTest {
         assertFalse(PvpGuard.blocks(other, third, settingUp))
     }
 
-    /** 2.4.20 · a host waiting for its cross-region rival keeps READY_CHECK (and the PvP block) when it opens a menu. */
+    /**
+     * 2.4.24 · a host waiting for its cross-region rival loses its level when it opens a menu (mailbox items must not
+     * be eaten by the drop block), but stays protected: isBusy alone counts as ranked (test above).
+     */
     @Test
-    fun aPendingCrossRegionMatchIsNotAStaleRestriction() {
+    fun aRestrictionOutsideQueueAndMatchIsStale() {
         val no: (UUID) -> Boolean = { false }
-        assertFalse(StaleRestriction.isStale(ranked, inQueue = no, inMatch = no, crossRegionPending = { it == ranked }))
-        assertTrue(StaleRestriction.isStale(ranked, inQueue = no, inMatch = no, crossRegionPending = no))
-        assertFalse(StaleRestriction.isStale(ranked, inQueue = { true }, inMatch = no, crossRegionPending = no))
+        assertTrue(StaleRestriction.isStale(ranked, inQueue = no, inMatch = no))
+        assertFalse(StaleRestriction.isStale(ranked, inQueue = { true }, inMatch = no))
+        assertFalse(StaleRestriction.isStale(ranked, inQueue = no, inMatch = { true }))
     }
 }
