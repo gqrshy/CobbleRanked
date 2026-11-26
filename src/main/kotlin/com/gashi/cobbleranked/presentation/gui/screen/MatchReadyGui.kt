@@ -69,6 +69,7 @@ class MatchReadyGui(
     /** True when this player sees the FancyMenu ready screen instead of the chest. */
     @Volatile internal var enMenu = false
     internal val formatoMenu: BattleFormat get() = matchFormat
+    internal val rankedMenu: Boolean get() = isRanked
     internal val segundosMenu: Int get() = secondsRemaining
     internal val totalMenu: Int get() = timeoutSeconds.coerceAtLeast(5)
 
@@ -79,7 +80,7 @@ class MatchReadyGui(
 
     private fun cerrarPantalla() {
         player.closeHandledScreen()
-        if (enMenu) com.gashi.cobbleranked.presentation.fancymenu.Fm(player).cerrar()
+        if (enMenu) com.gashi.cobbleranked.presentation.fancymenu.RankedMenu.cerrarPaso(player)
     }
 
     private fun loadItems() {
@@ -463,6 +464,9 @@ class MatchReadyGui(
     /**
      * Open the GUI for the player.
      */
+    /** 2.4.46 · x3 fallback: the mod could not show the step screen, so the chest opens instead. */
+    internal fun abrirCofre() { enMenu = false; open(player) }
+
     fun open() {
         // Restart timer if not already running and not closed
         val job = timerJob

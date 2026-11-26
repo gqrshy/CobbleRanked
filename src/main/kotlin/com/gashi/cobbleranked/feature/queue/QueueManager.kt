@@ -358,6 +358,10 @@ class QueueManager(
         fleePenalties[uuid] = Instant.now().plusSeconds(durationSeconds)
     }
 
+    /** 2.4.46 · Seconds left of the player's flee penalty (0: none), read-only for the mod's ranked screen. */
+    fun fleePenaltySeconds(uuid: UUID): Long =
+        fleePenalties[uuid]?.let { maxOf(0L, it.epochSecond - Instant.now().epochSecond) } ?: 0L
+
     fun addMatchCooldown(uuid: UUID, durationSeconds: Long) {
         matchCooldowns[uuid] = Instant.now().plusSeconds(durationSeconds)
     }

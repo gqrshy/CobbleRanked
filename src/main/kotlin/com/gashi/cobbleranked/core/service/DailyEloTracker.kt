@@ -28,6 +28,9 @@ object DailyEloTracker {
         gains.keys.removeIf { it.date != today }
     }
 
+    /** 2.4.46 · ELO already gained today in [format] (read-only, for the mod's ranked screen). */
+    fun gainedToday(uuid: UUID, format: BattleFormat): Int = gains[TrackerKey(uuid, format, getToday())] ?: 0
+
     /**
      * Record a gain and return the actual (possibly capped) gain.
      * Atomic: the recorded gain won't exceed the daily limit.

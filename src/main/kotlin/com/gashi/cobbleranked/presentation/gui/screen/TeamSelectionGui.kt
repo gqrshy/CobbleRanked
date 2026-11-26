@@ -100,6 +100,22 @@ class TeamSelectionGui(
         if (!isReady && selectedPokemon.size == requiredCount) confirmSelection()
     }
 
+    /** 2.4.46 · x3 screen: confirm the team in the order the player arranged (first [requiredCount] lead). */
+    internal fun elegirEnOrden(lista: List<UUID>) {
+        if (isReady) return
+        val party = getPartyPokemon(player)
+        selectedPokemon.clear()
+        selectionOrder.clear()
+        lista.filter { u -> party.any { it.uuid == u } }.distinct().take(requiredCount).forEachIndexed { i, u ->
+            selectedPokemon.add(u)
+            selectionOrder[u] = i + 1
+        }
+        confirmSelection()
+    }
+
+    /** 2.4.46 · The player's party in party order (for the x3 card list). */
+    internal val equipoMenu: List<Pokemon> get() = getPartyPokemon(player)
+
     override fun canPlayerClose(player: ServerPlayerEntity): Boolean = isReady
 
     fun loadItems() {
@@ -429,7 +445,7 @@ class TeamSelectionGui(
         ServiceLocator.server?.execute {
             if (!player.isRemoved) {
                 player.closeHandledScreen()
-                if (enMenu) com.gashi.cobbleranked.presentation.fancymenu.Fm(player).cerrar()
+                if (enMenu) com.gashi.cobbleranked.presentation.fancymenu.RankedMenu.cerrarPaso(player)
             }
         }
     }
@@ -437,6 +453,9 @@ class TeamSelectionGui(
     private fun getPartyPokemon(target: ServerPlayerEntity): List<Pokemon> {
         return Cobblemon.storage.getParty(target).toList()
     }
+
+    /** 2.4.46 · x3 fallback: the mod could not show the step screen, so the chest opens instead. */
+    internal fun abrirCofre() { enMenu = false; open(player) }
 
     fun open() {
         if (com.gashi.cobbleranked.presentation.fancymenu.RankedMenu.usarPantallas(player)) {

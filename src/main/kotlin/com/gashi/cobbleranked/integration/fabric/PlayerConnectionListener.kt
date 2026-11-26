@@ -28,6 +28,7 @@ object PlayerConnectionListener {
         ServerPlayConnectionEvents.DISCONNECT.register { handler, _ ->
             handleDisconnect(handler.player)
             com.gashi.cobbleranked.presentation.fancymenu.RankedMenu.olvidar(handler.player.uuid)
+            com.gashi.cobbleranked.presentation.fancymenu.RankedX3.olvida(handler.player.uuid)
             com.gashi.cobbleranked.presentation.fancymenu.Fm.olvidar(handler.player.uuid)
         }
 

@@ -25,7 +25,7 @@ object RankedCommand {
      * `/ranked menu ...` (main-menu tile and screen buttons) runs the same check as plain /ranked: a client without
      * FancyMenu, or with an older screen set, gets the chest menu instead of an openguiscreen it cannot show.
      */
-    private fun menuOCofre(player: net.minecraft.server.network.ServerPlayerEntity, args: List<String>) {
+    internal fun menuOCofre(player: net.minecraft.server.network.ServerPlayerEntity, args: List<String>) {
         if (!com.gashi.cobbleranked.presentation.fancymenu.Fm.tieneFancyMenu(player)) {
             // 2.2.0 · a client with only the PokéNav v3 shop screens still gets that shop (RankedExtra.soloV3)
             if (com.gashi.cobbleranked.presentation.fancymenu.RankedExtra.soloV3(player, args)) return
@@ -50,6 +50,9 @@ object RankedCommand {
                         return@executes Command.SINGLE_SUCCESS
                     }
 
+                    // 2.4.46 · PokéNav v3 T6: a capable mod draws the Jugar screen itself (RankedX3)
+                    if (com.gashi.cobbleranked.presentation.fancymenu.RankedX3.abreRuta(player, emptyList())) return@executes Command.SINGLE_SUCCESS
+
                     // 2.1.1: players who use our FancyMenu screens (and have FancyMenu) get the screen hub
                     if (com.gashi.cobbleranked.presentation.fancymenu.RankedExtra.usaPantallas(player)) {
                         com.gashi.cobbleranked.presentation.fancymenu.RankedMenu.comando(player, emptyList())
@@ -65,14 +68,19 @@ object RankedCommand {
                             val player = ctx.source.playerOrThrow
                             // 2.3.4 · same as plain /ranked: the active match step first, chest or FancyMenu alike
                             if (com.gashi.cobbleranked.presentation.fancymenu.RankedMenu.reabrirPaso(player)) return@executes Command.SINGLE_SUCCESS
+                            if (com.gashi.cobbleranked.presentation.fancymenu.RankedX3.abreRuta(player, emptyList())) return@executes Command.SINGLE_SUCCESS
                             menuOCofre(player, emptyList())
                             Command.SINGLE_SUCCESS
                         }
                         .then(
                             argument("args", StringArgumentType.greedyString())
                                 .executes { ctx ->
-                                    val args = StringArgumentType.getString(ctx, "args").trim().split(' ').filter { it.isNotEmpty() }.take(6)
-                                    menuOCofre(ctx.source.playerOrThrow, args)
+                                    val player = ctx.source.playerOrThrow
+                                    val tokens = StringArgumentType.getString(ctx, "args").trim().split(' ').filter { it.isNotEmpty() }
+                                    // 2.4.46 · x3-marked orders of the mod's screens never run as the same words without the mark
+                                    if (com.gashi.cobbleranked.presentation.fancymenu.RankedX3.marcado(player, tokens)) return@executes Command.SINGLE_SUCCESS
+                                    if (com.gashi.cobbleranked.presentation.fancymenu.RankedX3.abreRuta(player, tokens)) return@executes Command.SINGLE_SUCCESS
+                                    menuOCofre(player, tokens.take(6))
                                     Command.SINGLE_SUCCESS
                                 }
                         )

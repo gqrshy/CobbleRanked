@@ -67,7 +67,7 @@ object RankedMenu {
     private val FECHA = DateTimeFormatter.ofPattern("dd/MM HH:mm")
     private val ASPECTO = Regex("[a-z0-9_-]{1,40}")
 
-    private val formatoElegido = ConcurrentHashMap<UUID, BattleFormat>()
+    internal val formatoElegido = ConcurrentHashMap<UUID, BattleFormat>()
     /** Players on the queue screen: their search clock is refreshed every second. value = mode (competitivo|casual). */
     private val viendoCola = ConcurrentHashMap<UUID, String>()
     /**
@@ -80,7 +80,7 @@ object RankedMenu {
     /** Mailbox vouchers on screen: voucher → reward key, per player (rebuilt on every mailbox push). */
     private val vales = ConcurrentHashMap<UUID, Map<String, String>>()
     private val valeTodo = ConcurrentHashMap<UUID, String>()
-    private val reclamando = ConcurrentHashMap.newKeySet<UUID>()
+    internal val reclamando = ConcurrentHashMap.newKeySet<UUID>()
     private val azar = SecureRandom()
     @Volatile private var registrado = false
     private val tickLibre = java.util.concurrent.atomic.AtomicBoolean(true)
@@ -128,11 +128,11 @@ object RankedMenu {
         viendoCola.remove(uuid); nav.remove(uuid); ultimaConsulta.remove(uuid); vales.remove(uuid); valeTodo.remove(uuid); formatoElegido.remove(uuid)
     }
 
-    private fun navegar(u: UUID): Long = nav.computeIfAbsent(u) { AtomicLong() }.incrementAndGet()
-    private fun vigente(u: UUID, n: Long) = nav[u]?.get() == n
+    internal fun navegar(u: UUID): Long = nav.computeIfAbsent(u) { AtomicLong() }.incrementAndGet()
+    internal fun vigente(u: UUID, n: Long) = nav[u]?.get() == n
 
     /** On the server thread, for a player still online and still on the same navigation step. */
-    private fun luego(player: ServerPlayerEntity, n: Long, f: () -> Unit) {
+    internal fun luego(player: ServerPlayerEntity, n: Long, f: () -> Unit) {
         ServiceLocator.server?.execute {
             if (!player.isRemoved && vigente(player.uuid, n)) f()
         }
@@ -191,20 +191,20 @@ object RankedMenu {
 
     private fun pagina(a: List<String>, i: Int) = a.getOrNull(i)?.toIntOrNull()?.coerceIn(0, 999) ?: 0
     private fun modo(s: String?) = if (s == "casual") "casual" else "competitivo"
-    private fun formatos() = BattleFormat.enabledFormats().filter { !it.isRandomBattle }
-    private fun formato(s: String): BattleFormat? = BattleFormat.fromName(s)?.takeIf { !it.isRandomBattle }
-    private fun formatoVisto(s: String?, p: ServerPlayerEntity): BattleFormat = s?.let { formato(it) }?.takeIf { it in formatos() } ?: formatoDe(p)
-    private fun formatoDe(p: ServerPlayerEntity): BattleFormat =
+    internal fun formatos() = BattleFormat.enabledFormats().filter { !it.isRandomBattle }
+    internal fun formato(s: String): BattleFormat? = BattleFormat.fromName(s)?.takeIf { !it.isRandomBattle }
+    internal fun formatoVisto(s: String?, p: ServerPlayerEntity): BattleFormat = s?.let { formato(it) }?.takeIf { it in formatos() } ?: formatoDe(p)
+    internal fun formatoDe(p: ServerPlayerEntity): BattleFormat =
         formatoElegido[p.uuid]?.takeIf { it in formatos() } ?: formatos().firstOrNull() ?: BattleFormat.SINGLES
-    private fun clave(f: BattleFormat) = f.name.lowercase(Locale.ROOT)
-    private fun temporada(nombre: String?) = (nombre ?: "-").replace(Regex("^Season ", RegexOption.IGNORE_CASE), "Temporada ")
-    private suspend fun temporadaActual(): String? =
+    internal fun clave(f: BattleFormat) = f.name.lowercase(Locale.ROOT)
+    internal fun temporada(nombre: String?) = (nombre ?: "-").replace(Regex("^Season ", RegexOption.IGNORE_CASE), "Temporada ")
+    internal suspend fun temporadaActual(): String? =
         ServiceLocator.seasonManager?.currentSeason?.name ?: ServiceLocator.seasonRepository.findCurrent()?.name
     private fun reloj(desde: Instant): String {
         val s = Duration.between(desde, Instant.now()).seconds.coerceAtLeast(0)
         return "%02d:%02d".format(s / 60, s % 60)
     }
-    private fun nombreDe(uuid: UUID?): String {
+    internal fun nombreDe(uuid: UUID?): String {
         if (uuid == null) return "-"
         val s = ServiceLocator.server ?: return "-"
         return s.playerManager.getPlayer(uuid)?.name?.string
@@ -260,25 +260,25 @@ object RankedMenu {
     /** Server thread: online/usercache name, else the one [resolverNombres] found, else the short UUID. */
     private fun nombreTop(uuid: UUID): String =
         nombreDe(uuid).takeIf { it != "-" } ?: nombresResueltos[uuid] ?: uuid.toString().take(8)
-    private fun paginas(total: Int, por: Int) = ((total + por - 1) / por).coerceAtLeast(1)
+    internal fun paginas(total: Int, por: Int) = ((total + por - 1) / por).coerceAtLeast(1)
     private fun paginador(fm: Fm, p: String, pag: Int, n: Int) {
         fm.set("${p}_varias", n > 1)
         fm.set("${p}_pagtxt", "${pag + 1}/$n")
         fm.set("${p}_ant", ((pag - 1 + n) % n).toString())
         fm.set("${p}_sig", ((pag + 1) % n).toString())
     }
-    private fun bola(tier: RankTier): String {
+    internal fun bola(tier: RankTier): String {
         val total = RankTier.entries.size.coerceAtLeast(1)
         val i = if (total <= BOLAS.size) tier.ordinal else ((tier.ordinal.toDouble() / (total - 1).coerceAtLeast(1)) * (BOLAS.size - 1)).toInt()
         return BOLAS[i.coerceIn(0, BOLAS.size - 1)]
     }
-    private fun modelo(species: Species?, aspectos: Collection<String> = emptyList()): String {
+    internal fun modelo(species: Species?, aspectos: Collection<String> = emptyList()): String {
         if (species == null) return "[]"
         val a = aspectos.filter { ASPECTO.matches(it) }.joinToString(",") { "\"$it\"" }
         return "[cobblemon:pokemon_item={species:\"${species.resourceIdentifier}\",aspects:[$a]}]"
     }
-    private fun modelo(p: Pokemon) = modelo(p.species, p.aspects)
-    private fun claveEspecie(species: Species?) =
+    internal fun modelo(p: Pokemon) = modelo(p.species, p.aspects)
+    internal fun claveEspecie(species: Species?) =
         if (species == null) "-" else "${species.resourceIdentifier.namespace}.species.${species.resourceIdentifier.path}.name"
     private fun especie(nombre: String): Species? = try {
         PokemonSpecies.getByName(nombre.lowercase(Locale.ROOT).replace(" ", "").replace("-", ""))
@@ -286,7 +286,7 @@ object RankedMenu {
     } catch (_: Throwable) { null }
 
     /** Timer bar width and tint (lime > 50 %, yellow > 25 %, red below). */
-    private fun temporizador(fm: Fm, p: String, quedan: Int, total: Int, canal: Int) {
+    internal fun temporizador(fm: Fm, p: String, quedan: Int, total: Int, canal: Int) {
         val f = if (total <= 0) 0.0 else quedan.coerceAtLeast(0).toDouble() / total
         var w = Math.round(canal * f).toInt()
         if (w in 1..9) w = 10
@@ -402,7 +402,7 @@ object RankedMenu {
         return false
     }
 
-    private fun pasoActivo(player: ServerPlayerEntity): Boolean {
+    internal fun pasoActivo(player: ServerPlayerEntity): Boolean {
         MatchReadyGui.getGui(player.uuid)?.takeIf { !it.isClosed() }?.let { navegar(player.uuid); listo(player, it, true); return true }
         TeamSelectionGui.activa(player.uuid)?.let { navegar(player.uuid); equipo(player, it, true); return true }
         LeadSelectionGui.getGui(player.uuid)?.let { navegar(player.uuid); lider(player, it, true); return true }
@@ -501,21 +501,30 @@ object RankedMenu {
     }
 
     /** Join the queue of [f] (or leave it when already searching there), exactly like the chest menus. */
-    private fun buscar(player: ServerPlayerEntity, modo: String, f: BattleFormat?) {
+    internal fun buscar(player: ServerPlayerEntity, modo: String, f: BattleFormat?, fin: ((Boolean, String) -> Unit)? = null) {
         val ranked = modo == "competitivo"
-        if (!ranked && !ServiceLocator.permissionService.hasPermission(player, Permissions.Player.CASUAL_USE)) return cola(player, modo)
+        if (!ranked && !ServiceLocator.permissionService.hasPermission(player, Permissions.Player.CASUAL_USE)) {
+            fin?.let { return it(false, "No tienes permiso para el modo casual.") }
+            return cola(player, modo)
+        }
         if (f == null || !f.isEnabled() || f.isRandomBattle) {
+            fin?.let { return it(false, "Ese formato no está disponible esta temporada.") }
             cola(player, modo, false)
             return Fm(player).aviso(false, "Ese formato no está disponible esta temporada.", volverCola(modo))
         }
         val qm = ServiceLocator.queueManager
         val entry = qm.getQueueEntry(player.uuid)
         if (entry != null) {
-            if (entry.format == f && entry.isRanked == ranked) return salir(player, modo)
+            if (entry.format == f && entry.isRanked == ranked) {
+                fin?.let { return it(true, "Ya estás buscando rival en ${f.displayName}.") }
+                return salir(player, modo)
+            }
+            fin?.let { return it(false, "Ya estás buscando partida en ${entry.format.displayName}. Sal de esa cola primero.") }
             cola(player, modo, false)
             return Fm(player).aviso(false, "Ya estás buscando partida en ${entry.format.displayName}. Sal de esa cola primero.", volverCola(modo))
         }
         if (ServiceLocator.battleCoordinator.isInMatch(player.uuid)) {
+            fin?.let { return it(false, "Ya estás en una partida.") }
             cola(player, modo, false)
             return Fm(player).aviso(false, "Ya estás en una partida.", volverCola(modo))
         }
@@ -544,7 +553,10 @@ object RankedMenu {
                 }).get(10, java.util.concurrent.TimeUnit.SECONDS)
             } catch (e: Exception) {
                 CobbleRankedMod.logger.error("[RankedMenu] queue snapshot failed: ${e.message}", e); null
-            } ?: return@launch
+            } ?: run {
+                if (fin != null) server.execute { fin(false, "No se ha podido entrar en la cola. Prueba otra vez.") }
+                return@launch
+            }
             val (validation, debilitado, prohibidos) = snap
             val result = if (!validation.isValid) {
                 QueueResult.ValidationError(validation.errors.joinToString("\n") { it.reason })
@@ -566,11 +578,12 @@ object RankedMenu {
                         QueueChecks.playQueueMusic(player)
                         QueueChecks.broadcastQueueJoin(player, f, stats)
                     }
-                    if (vigente(player.uuid, n)) cola(player, modo)
+                    if (fin != null) fin(true, "Buscando rival en ${f.displayName}.")
+                    else if (vigente(player.uuid, n)) cola(player, modo)
                     return@execute
                 }
                 SoundUtil.playError(player)
-                if (!vigente(player.uuid, n)) return@execute // a match screen (or another menu) came first
+                if (fin == null && !vigente(player.uuid, n)) return@execute // a match screen (or another menu) came first
                 val texto = when (result) {
                     is QueueResult.AlreadyInQueue -> "Ya estás en una cola."
                     is QueueResult.FleePenalty -> "Abandonaste una partida: espera ${result.remainingSeconds} s para volver a la cola."
@@ -583,6 +596,7 @@ object RankedMenu {
                     is QueueResult.Error -> "No se ha podido entrar en la cola: ${result.message}"
                     else -> "No se ha podido entrar en la cola."
                 }
+                if (fin != null) return@execute fin(false, texto.replace("\n", " "))
                 cola(player, modo, false)
                 Fm(player).aviso(false, texto.split("\n"), volverCola(modo))
             }
@@ -592,9 +606,17 @@ object RankedMenu {
     // ================================================================ match steps (opened by the GUIs themselves)
 
     /** True when this player gets the FancyMenu match screens instead of the chest ones. */
-    fun usarPantallas(player: ServerPlayerEntity): Boolean = Fm.pantallasDePartida() && Fm.tieneFancyMenu(player)
+    fun usarPantallas(player: ServerPlayerEntity): Boolean =
+        Fm.pantallasDePartida() && (Fm.tieneFancyMenu(player) || RankedX3.capaz(player))
+
+    /** 2.4.46 · A step ended: the x3 screen follows by itself (RankedX3 tick); the FancyMenu one is closed. */
+    fun cerrarPaso(player: ServerPlayerEntity) {
+        if (RankedX3.tieneVisita(player.uuid)) return
+        Fm(player).cerrar()
+    }
 
     fun listo(player: ServerPlayerEntity, gui: MatchReadyGui, abrir: Boolean) {
+        if (RankedX3.paso(player, gui, abrir)) return
         if (abrir) navegar(player.uuid) // a late hub/top/mailbox reply must not replace the match screen
         val fm = Fm(player)
         val f = gui.formatoMenu
@@ -622,6 +644,7 @@ object RankedMenu {
     }
 
     fun equipo(player: ServerPlayerEntity, gui: TeamSelectionGui, abrir: Boolean) {
+        if (RankedX3.paso(player, gui, abrir)) return
         if (abrir) navegar(player.uuid)
         val fm = Fm(player)
         val f = gui.formatoMenu
@@ -667,6 +690,7 @@ object RankedMenu {
     }
 
     fun lider(player: ServerPlayerEntity, gui: LeadSelectionGui, abrir: Boolean) {
+        if (RankedX3.paso(player, gui, abrir)) return
         if (abrir) navegar(player.uuid)
         val fm = Fm(player)
         val f = gui.formatoMenu
@@ -1116,7 +1140,7 @@ object RankedMenu {
         }
     }
 
-    private fun valorHito(stats: FormatStats?, t: MilestoneType): Int = when (t) {
+    internal fun valorHito(stats: FormatStats?, t: MilestoneType): Int = when (t) {
         MilestoneType.MATCHES -> stats?.matches ?: 0
         MilestoneType.WINS -> stats?.wins ?: 0
         MilestoneType.ELO -> {
@@ -1125,7 +1149,7 @@ object RankedMenu {
         }
     }
 
-    private fun unidadHito(t: MilestoneType, n: Int) = when (t) {
+    internal fun unidadHito(t: MilestoneType, n: Int) = when (t) {
         MilestoneType.WINS -> if (n == 1) "victoria" else "victorias"
         MilestoneType.MATCHES -> if (n == 1) "combate" else "combates"
         MilestoneType.ELO -> "ELO"
@@ -1187,7 +1211,7 @@ object RankedMenu {
      * 2.1.8: the entry may come with other commands in the same list ([resto], always run).
      * 2.3.14: one parser, shared with the Buzón ticket text ([BilletePremio.unaVez]).
      */
-    private fun unaVez(cmds: List<String>): BilletePremio.UnaVez? = BilletePremio.unaVez(cmds)
+    internal fun unaVez(cmds: List<String>): BilletePremio.UnaVez? = BilletePremio.unaVez(cmds)
 
     /** SCDiariasKits' first-time table on the same MariaDB («database.table»); -Dcobbleranked.primeraVez overrides it. */
     private val TABLA_PRIMERA_VEZ = System.getProperty("cobbleranked.primeraVez", "sccoins.scdk_primera_vez")
@@ -1195,7 +1219,7 @@ object RankedMenu {
     @Volatile private var avisoPrimeraVez = false
 
     /** «ranked_*» keys this account already collected once in the whole network; null when they cannot be read. */
-    private suspend fun cobradas(uuid: UUID): Set<String>? {
+    internal suspend fun cobradas(uuid: UUID): Set<String>? {
         val db = ServiceLocator.database as? com.gashi.cobbleranked.infrastructure.database.sql.SqlDatabase ?: return null
         return try {
             db.withConnection { con ->
@@ -1234,13 +1258,13 @@ object RankedMenu {
 
     // ================================================================ mailbox
 
-    private sealed class Pendiente(val key: String) {
+    internal sealed class Pendiente(val key: String) {
         class Fila(val reward: PendingReward) : Pendiente(reward.id)
         class Hito(val format: BattleFormat, val m: RankedMilestone) : Pendiente("milestone_${format.name}_${m.id}")
     }
 
     /** Same list as the chest mailbox (PendingRewardsGui): pending DB rows + milestones reached and not claimed. */
-    private suspend fun cargarPendientes(uuid: UUID, season: String?): List<Pendiente> {
+    internal suspend fun cargarPendientes(uuid: UUID, season: String?): List<Pendiente> {
         val out = mutableListOf<Pendiente>()
         ServiceLocator.rewardManager.getPendingRewards(uuid).forEach { out += Pendiente.Fila(it) }
         if (season != null) {
@@ -1323,9 +1347,9 @@ object RankedMenu {
         }
     }
 
-    private data class Desc(val titulo: String, val origen: String, val contenido: String, val item: String)
+    internal data class Desc(val titulo: String, val origen: String, val contenido: String, val item: String)
 
-    private fun describe(p: Pendiente, hechas: Set<String>? = null): Desc = when (p) {
+    internal fun describe(p: Pendiente, hechas: Set<String>? = null): Desc = when (p) {
         is Pendiente.Hito -> Desc(p.m.displayName, "${p.format.displayName} · ${Fm.num(p.m.requirement)} ${unidadHito(p.m.type, p.m.requirement)}",
             partesDe(p.m.commands, p.m.lore).joinToString(" · "), Fm.id(p.m.displayItem, "minecraft:emerald"))
         is Pendiente.Fila -> {
@@ -1383,8 +1407,22 @@ object RankedMenu {
         if (vale == null) return buzon(player, 0)
         val key = vales[player.uuid]?.get(vale) ?: return buzon(player, 0)
         vales.computeIfPresent(player.uuid) { _, m -> m - vale } // one use
-        if (!reclamando.add(player.uuid)) return
-        val n0 = navegar(player.uuid) // 2.3.30 · the click is the step its answer belongs to (Codex cierre 27)
+        var n0 = 0L // 2.3.30 · the click is the step its answer belongs to (Codex cierre 27)
+        reclamarClave(player, key, { n0 = navegar(player.uuid) }) { ok, lineas ->
+            // 2.3.29 · one result, its destination decided when published (Codex cierre 26)
+            buzon(player, 0, desde = n0, resultado = ok to lineas)
+        }
+    }
+
+    /**
+     * 2.4.46 · The one claim path of a single reward (FancyMenu Buzón and the x3 Premios screen): re-reads the player's
+     * own pending list, claims [key] atomically and hands the result lines to [fin] on the server thread (player still
+     * online). [antes] runs once the claim is accepted (not while another claim of this player is running). Returns
+     * false when another claim of this player is still running (nothing done, [fin] not called).
+     */
+    internal fun reclamarClave(player: ServerPlayerEntity, key: String, antes: () -> Unit = {}, fin: (Boolean, List<String>) -> Unit): Boolean {
+        if (!reclamando.add(player.uuid)) return false
+        antes()
         ServiceLocator.modScope.launch(Dispatchers.IO) {
             PremioRk.precargarSuspendido() // 2.3.20 · suspends on the one catalogue load (no IO thread held)
             var ok = false
@@ -1408,16 +1446,17 @@ object RankedMenu {
             ServiceLocator.server?.execute {
                 if (player.isRemoved) return@execute
                 if (ok) SoundUtil.playRewardClaim(player) else SoundUtil.playError(player)
-                // 2.3.29 · one result, its destination decided when published (Codex cierre 26)
-                buzon(player, 0, desde = n0, resultado = when {
+                val r = when {
                     ok && fallos.get() > 0 -> false to listOf("Premio reclamado: $titulo", FALLO_ENTREGA)
                     ok -> true to listOf("Premio reclamado:", titulo)
                     bloqueada -> false to listOf(SOLO_EN_PAGO)
                     error -> false to listOf("No se ha podido reclamar ahora. Prueba otra vez.")
                     else -> false to listOf("Ese premio ya no está pendiente.")
-                })
+                }
+                fin(r.first, r.second)
             }
         }
+        return true
     }
 
     /** Every pending reward, across all pages (same as the chest's «Reclamar todo»). */

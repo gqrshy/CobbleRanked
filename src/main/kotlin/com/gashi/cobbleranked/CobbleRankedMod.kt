@@ -66,6 +66,8 @@ object CobbleRankedMod : ModInitializer {
 
         NetworkRegistry.register()
 
+        // 2.4.46 · PokéNav v3 T6: the ranked screens drawn by the mod (contract x3)
+        com.gashi.cobbleranked.presentation.fancymenu.RankedX3.init()
         CommandRegistrationCallback.EVENT.register { dispatcher, _, _ ->
             RankedCommand.register(dispatcher)
             CasualCommand.register(dispatcher)

@@ -64,6 +64,7 @@ class LeadSelectionGui(
     // ---- FancyMenu view (RankedMenu): same lead state, drawn by the client's FancyMenu screen ----
     @Volatile internal var enMenu = false
     internal val formatoMenu get() = format
+    internal val rivalMenu: UUID get() = opponentUuid
     internal val segundosMenu get() = remainingSeconds
     internal val totalMenu get() = timeoutSeconds
     internal val maxMenu get() = maxLeads
@@ -285,7 +286,7 @@ class LeadSelectionGui(
         ServiceLocator.server?.execute {
             player.sendMessage(LangService.getText("lead_selection_both_ready"))
             player.closeHandledScreen()
-            if (enMenu) com.gashi.cobbleranked.presentation.fancymenu.Fm(player).cerrar()
+            if (enMenu) com.gashi.cobbleranked.presentation.fancymenu.RankedMenu.cerrarPaso(player)
         }
     }
 
@@ -306,10 +307,13 @@ class LeadSelectionGui(
         ServiceLocator.server?.execute {
             if (!player.isRemoved) {
                 player.closeHandledScreen()
-                if (enMenu) com.gashi.cobbleranked.presentation.fancymenu.Fm(player).cerrar()
+                if (enMenu) com.gashi.cobbleranked.presentation.fancymenu.RankedMenu.cerrarPaso(player)
             }
         }
     }
+
+    /** 2.4.46 · x3 fallback: the mod could not show the step screen, so the chest opens instead. */
+    internal fun abrirCofre() { enMenu = false; open(player) }
 
     fun open() {
         if (com.gashi.cobbleranked.presentation.fancymenu.RankedMenu.usarPantallas(player)) {
