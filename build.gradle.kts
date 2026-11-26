@@ -6,7 +6,7 @@ plugins {
 }
 
 group = "com.gashi"
-version = "2.4.45"
+version = "2.4.46"
 
 repositories {
     mavenCentral()
