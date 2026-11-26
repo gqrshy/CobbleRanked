@@ -77,6 +77,16 @@ object RankedX3 {
     /** «Salvaje · 1.184» of both sides of the room, read once per match off the server thread. */
     private val rangosSala = ConcurrentHashMap<UUID, Triple<UUID, String, String>>()
     private val ultimaCarga = ConcurrentHashMap<UUID, Long>()
+    /**
+     * Claim vouchers of the last Premios snapshot painted: a short id without spaces (the kit refuses an argument with
+     * one, and reward keys carry the season name, «Season 5») → the reward key. Stable per key across refreshes.
+     */
+    private val vales = ConcurrentHashMap<UUID, Map<String, String>>()
+    /** Connections whose mod did not draw a ranked screen (a mod without the ranked kit): the routes of before. */
+    private val sinKit = ConcurrentHashMap.newKeySet<UUID>()
+    /** A room step asked of the mod: the visit before it, and whether the mod mounted it (never shown = fallback). */
+    private class Montaje(val gui: Any, val previa: String?) { @Volatile var visto = false }
+    private val montajes = ConcurrentHashMap<UUID, Montaje>()
     /** True while the fallback runs: it must never call the adapter. */
     private var enRespaldo = false
     private var ticks = 0
@@ -90,15 +100,39 @@ object RankedX3 {
         fam = nuevo.familia(FAMILIA, Limites.porDefecto(), AdaptadorX3.Respaldo { u, vista, fallida -> respaldo(u, vista, fallida) })
         nuevo.activa()
         x3 = nuevo
-        ServerTickEvents.END_SERVER_TICK.register { if (++ticks % 40 == 0) refresca() }
+        ServerTickEvents.END_SERVER_TICK.register {
+            ticks++
+            if (montajes.isNotEmpty()) vigilaMontajes(ticks % 10 == 0)
+            if (ticks % 40 == 0) refresca()
+        }
     }
 
     fun olvida(u: UUID) {
         vistas.remove(u); enviadas.remove(u); rutas.remove(u); pasoX3.remove(u); orden.remove(u)
-        finPaso.remove(u); rangosSala.remove(u); ultimaCarga.remove(u)
+        finPaso.remove(u); rangosSala.remove(u); ultimaCarga.remove(u); vales.remove(u); sinKit.remove(u)
+        montajes.remove(u)
     }
 
-    fun capaz(p: ServerPlayerEntity): Boolean = fam?.capaz(p.uuid) == true
+    fun capaz(p: ServerPlayerEntity): Boolean = fam?.capaz(p.uuid) == true && p.uuid !in sinKit
+
+    /**
+     * Every tick: a room step counts as shown once the mod mounted its visit. Every 10 ticks: one whose opening died
+     * without ever being mounted (the mod drops an opening that lands on an open inventory or another screen, and says
+     * nothing more) gets the screen of before, so the ready check never runs out on a player who never saw it.
+     */
+    private fun vigilaMontajes(revisa: Boolean) {
+        val f = fam ?: return
+        for ((u, m) in montajes.entries.toList()) {
+            if (pasoX3[u] !== m.gui) { montajes.remove(u, m); continue }
+            if (m.visto) continue
+            val v = f.visita(u)
+            if (v != null && v != m.previa) { m.visto = true; continue }
+            if (revisa && !f.conPantalla(u)) {
+                montajes.remove(u, m)
+                respaldo(u, SALA, false)
+            }
+        }
+    }
 
     /** True while the player's mod shows (or is loading) a screen of this family. */
     fun tieneVisita(u: UUID): Boolean = fam?.conPantalla(u) == true
@@ -110,6 +144,10 @@ object RankedX3 {
         vistas.remove(u); enviadas.remove(u)
         val gui = pasoX3.remove(u)
         val ruta = rutas.remove(u) ?: emptyList()
+        montajes.remove(u)
+        // the mod was asked and drew nothing (a mod without the ranked kit): this connection keeps the menus of before,
+        // or /ranked would ask it again and again
+        if (fallida) sinKit += u
         enRespaldo = true
         try {
             if (vista == SALA) {
@@ -122,8 +160,9 @@ object RankedX3 {
                 }
             } else if (!fallida) {
                 RankedCommand.menuOCofre(p, rutaVieja(ruta, p))
-            } else {
-                p.sendMessage(net.minecraft.text.Text.literal("§7No se pudo abrir la pantalla de ranked. Usa §f/ranked§7."))
+            } else if (ServiceLocator.permissionService.hasPermission(p, Permissions.Player.USE)) {
+                // the contract: a failed opening gets the chest, never another client screen
+                com.gashi.cobbleranked.presentation.gui.screen.RankedGui(p).open()
             }
         } catch (e: RuntimeException) {
             CobbleRankedMod.logger.warn("[RankedX3] fallback for ${p.name.string} failed: ${e.message}")
@@ -152,7 +191,7 @@ object RankedX3 {
         if (enRespaldo) return false
         val u = p.uuid
         val viva = f.conPantalla(u)
-        if (!viva && !(abrir && f.capaz(u))) return false
+        if (!viva && !(abrir && capaz(p))) return false
         if (!viva || vista != vistas[u]) {
             vistas[u] = vista
             enviadas[u] = m
@@ -192,9 +231,19 @@ object RankedX3 {
         val u = p.uuid
         ServiceLocator.modScope.launch(Dispatchers.IO) {
             val enCola = try { ServiceLocator.queueManager.getQueueEntry(u) != null } catch (_: Exception) { return@launch }
+            val sancion = ServiceLocator.queueManager.fleePenaltySeconds(u)
             ServiceLocator.server?.execute {
                 val antes = enviadas[u] ?: return@execute
                 if (vistas[u] != JUGAR || p.isRemoved) return@execute
+                // the flee penalty shown counts down, and once it is over the line goes back to «Si huyes…»
+                if (antes["sc_rk_huir"].orEmpty().startsWith(HUIR)) {
+                    if (sancion <= 0) return@execute carga(p, emptyList(), false, forzar = true)
+                    val h = huyendo(sancion)
+                    if (antes["sc_rk_huir"] != h) {
+                        pinta(p, JUGAR, antes + ("sc_rk_huir" to h) + ("sc_rk_cola" to if (enCola) "1" else "0"), false)
+                        return@execute
+                    }
+                }
                 val v = if (enCola) "1" else "0"
                 if (antes["sc_rk_cola"] != v) pinta(p, JUGAR, antes + ("sc_rk_cola" to v), false)
             }
@@ -265,15 +314,18 @@ object RankedX3 {
         rutas[u] = ruta
         ServiceLocator.modScope.launch(Dispatchers.IO) {
             PremioRk.precargarSuspendido()
+            val nuevos = HashMap<String, String>()
             val m = try {
-                if (ruta.getOrNull(0) == "premios") datosPremios(u, ruta[1], f) else datosJugar(u, f)
+                if (ruta.getOrNull(0) == "premios") datosPremios(u, ruta[1], f, nuevos) else datosJugar(u, f)
             } catch (e: Exception) {
                 CobbleRankedMod.logger.error("[RankedX3] load of $ruta failed: ${e.message}", e); null
             }
             RankedMenu.luego(p, n) {
                 val vista = if (ruta.getOrNull(0) == "premios") PREMIOS else JUGAR
                 // a failed read or a mod that cannot draw it: the route of today, only when the player asked to open
-                if ((m == null || !pinta(p, vista, m, abrir)) && abrir && !tieneVisita(u)) RankedCommand.menuOCofre(p, rutaVieja(ruta, p))
+                val pintada = m != null && pinta(p, vista, m, abrir)
+                if (pintada && vista == PREMIOS) vales[u] = nuevos
+                if (!pintada && abrir && !tieneVisita(u)) RankedCommand.menuOCofre(p, rutaVieja(ruta, p))
             }
         }
     }
@@ -306,6 +358,9 @@ object RankedX3 {
         ).joinToString("~")
     }
 
+    private const val HUIR = "Sin jugar por huir"
+    private fun huyendo(segundos: Long) = "$HUIR: ${(segundos + 59) / 60} min"
+
     private fun enLista(l: List<String>) = if (l.size <= 1) l.joinToString("") else l.dropLast(1).joinToString(", ") + " o " + l.last()
 
     private suspend fun datosJugar(u: UUID, f: BattleFormat): Map<String, String> {
@@ -336,7 +391,7 @@ object RankedX3 {
         val fp = ServiceLocator.config.battle.competitive.fleePenalty
         val sancion = ServiceLocator.queueManager.fleePenaltySeconds(u)
         m["sc_rk_huir"] = when {
-            sancion > 0 -> "Sin jugar por huir: ${(sancion + 59) / 60} min"
+            sancion > 0 -> huyendo(sancion)
             !fp.enabled -> ""
             else -> fp.getPenaltyMinutes((stats?.fleeCount ?: 0) + 1).takeIf { it > 0 }?.let { "Si huyes: $it min sin jugar" } ?: ""
         }
@@ -389,7 +444,14 @@ object RankedX3 {
         return if (p.all { it.toIntOrNull() != null }) p.joinToString(" - ") { "$it.º" } else Fm.limpio(r)
     }
 
-    private suspend fun datosPremios(u: UUID, tipo: String, f: BattleFormat): Map<String, String> {
+    /** The button id of a reward key: «v» + 10 hex of its SHA-1, no spaces, the same for the same key. */
+    private fun vale(key: String): String {
+        val h = java.security.MessageDigest.getInstance("SHA-1").digest(key.toByteArray(Charsets.UTF_8))
+        return "v" + h.take(5).joinToString("") { "%02x".format(it) }
+    }
+
+    private suspend fun datosPremios(u: UUID, tipo: String, f: BattleFormat, vs: MutableMap<String, String>): Map<String, String> {
+        fun valeDe(key: String) = vale(key).also { vs[it] = key }
         val season = RankedMenu.temporadaActual()
         val m = comunes(u, f, season)
         val cfg = ServiceLocator.config.rewards
@@ -415,7 +477,7 @@ object RankedX3 {
                     val reclamado = season != null && cmds.isNotEmpty() && ServiceLocator.rewardRepository.isClaimed(u, id)
                     when {
                         reclamado -> r["est"] = "reclamado"
-                        id in pendientes -> { r["est"] = "reclamar"; r["id"] = id }
+                        id in pendientes -> { r["est"] = "reclamar"; r["id"] = valeDe(id) }
                         eloPremio >= t.minElo -> r["est"] = "reclamado"
                         else -> { r["est"] = "bloqueado"; r["falta"] = "Faltan ${Fm.num(t.minElo - eloPremio)}" }
                     }
@@ -444,7 +506,7 @@ object RankedX3 {
                     objetos(r, "", h.commands, hechas)
                     when {
                         h.id in hechos -> r["est"] = "reclamado"
-                        season != null && actual >= h.requirement -> { r["est"] = "reclamar"; r["id"] = "milestone_${f.name}_${h.id}" }
+                        season != null && actual >= h.requirement -> { r["est"] = "reclamar"; r["id"] = valeDe("milestone_${f.name}_${h.id}") }
                         else -> { r["est"] = "bloqueado"; r["falta"] = "Faltan ${Fm.num(h.requirement - actual)}" }
                     }
                     filas += r
@@ -465,7 +527,7 @@ object RankedX3 {
                     r["emb"] = rango?.let { emblema(it) } ?: "premios"
                     r["nom"] = Fm.texto(d.titulo, 400); r["elo"] = ""
                     objetos(r, "", cmds, hechas)
-                    r["est"] = "reclamar"; r["id"] = p.key
+                    r["est"] = "reclamar"; r["id"] = valeDe(p.key)
                     filas += r
                 }
             }
@@ -500,8 +562,11 @@ object RankedX3 {
         val u = p.uuid
         val nuestro = pasoX3[u] === gui
         if (!abrir && !nuestro) return false
-        if (abrir && !f.capaz(u)) return false
+        if (abrir && !capaz(p)) return false
         val m = sala(p, gui) ?: return false
+        // the room already mounted (step 1 → 2 on the same screen) counts as shown; a new opening only once mounted
+        val previa = f.visita(u)
+        val yaMontada = previa != null && vistas[u] == SALA
         if (abrir) {
             pasoX3[u] = gui
             RankedMenu.navegar(u) // a late Jugar/Premios reply must not replace the room
@@ -511,6 +576,7 @@ object RankedX3 {
             if (abrir) { pasoX3.remove(u); return false } // the mod cannot draw it: FancyMenu as before
             return true // his screen closed (Esc): nothing until /ranked brings it back (reabrirPaso → open)
         }
+        if (abrir && pasoX3[u] === gui) montajes[u] = Montaje(gui, previa).also { it.visto = yaMontada }
         return true
     }
 
@@ -581,7 +647,8 @@ object RankedX3 {
                 m["sc_rk_paso"] = "3"
                 m["sc_rk_fin"] = fin(u, gui, gui.segundosMenu)
                 gui.equipoMenu.take(6).forEachIndexed { i, x -> carta(m, "sc_rkt${i}_", x, cap, lider = x.uuid in lideres) }
-                LeadSelectionGui.getGui(rival)?.equipoMenu?.take(6)?.forEachIndexed { i, x -> carta(m, "sc_rkr${i}_", x, cap) }
+                // the rival as step 2 showed him (his party), never the team he confirmed nor its order
+                jugador(rival)?.let { Cobblemon.storage.getParty(it).toList() }?.take(6)?.forEachIndexed { i, x -> carta(m, "sc_rkr${i}_", x, cap) }
                 m["sc_rk_riv_listo"] = if (LeadSelectionGui.isReady(rival)) "1" else "0"
                 m["sc_rk_listo"] = if (gui.isReady()) "1" else "0"
                 m["sc_rk_aviso"] = ""
@@ -668,16 +735,22 @@ object RankedX3 {
             "cola" -> { l.getOrNull(2)?.let { fijaFormato(p, it) }; carga(p, emptyList(), false) }
             "premios" -> { l.getOrNull(2)?.let { fijaFormato(p, it) }; carga(p, listOf("premios", tipoPremios(l.getOrNull(1))), false) }
             "buzon" -> carga(p, listOf("premios", "buzon"), false)
-            "top" -> RankedCommand.menuOCofre(p, listOf("top", viejo(l.getOrNull(1), p), pag(l.getOrNull(2))))
-            "historial" -> RankedCommand.menuOCofre(p, listOf("historial", pag(l.getOrNull(1))))
-            "negra" -> RankedCommand.menuOCofre(p, listOf("negra", l.getOrNull(1) ?: "pokemon", viejo(l.getOrNull(2), p), pag(l.getOrNull(3))))
+            // the screens the kit has not got: FancyMenu's, or for a client without FancyMenu its own chest (the
+            // history has no chest: the chat list of /ranked history)
+            "top" -> if (Fm.tieneFancyMenu(p)) RankedCommand.menuOCofre(p, listOf("top", viejo(l.getOrNull(1), p), pag(l.getOrNull(2))))
+                else com.gashi.cobbleranked.presentation.gui.screen.LeaderboardGui(p, formatoKit(l.getOrNull(1), p)).open()
+            "historial" -> if (Fm.tieneFancyMenu(p)) RankedCommand.menuOCofre(p, listOf("historial", pag(l.getOrNull(1))))
+                else RankedCommand.historialEnChat(p)
+            "negra" -> if (Fm.tieneFancyMenu(p)) RankedCommand.menuOCofre(p, listOf("negra", l.getOrNull(1) ?: "pokemon", viejo(l.getOrNull(2), p), pag(l.getOrNull(3))))
+                else com.gashi.cobbleranked.presentation.gui.screen.BlacklistGui(p, formatoKit(l.getOrNull(2), p)).open()
             "t3" -> RankedCommand.menuOCofre(p, a)
             else -> return no(p)
         }
         return true
     }
 
-    private fun viejo(s: String?, p: ServerPlayerEntity) = RankedMenu.clave(s?.let { deKit(it) }?.takeIf { it in RankedMenu.formatos() } ?: RankedMenu.formatoDe(p))
+    private fun formatoKit(s: String?, p: ServerPlayerEntity) = s?.let { deKit(it) }?.takeIf { it in RankedMenu.formatos() } ?: RankedMenu.formatoDe(p)
+    private fun viejo(s: String?, p: ServerPlayerEntity) = RankedMenu.clave(formatoKit(s, p))
     private fun pag(s: String?) = ((s?.toIntOrNull() ?: 1) - 1).coerceAtLeast(0).toString()
 
     private fun no(p: ServerPlayerEntity): Boolean {
@@ -704,8 +777,12 @@ object RankedX3 {
             "listo" -> {
                 val g = MatchReadyGui.getGui(u)?.takeIf { !it.isClosed() } ?: return responde(ins, false, "Esa partida ya no está.")
                 g.listoDesdeMenu()
-                val ok = g.isPlayerReady()
-                responde(ins, ok, if (ok) "Listo: esperando al rival." else "No se pudo marcar listo.")
+                // confirming second closes the check at once (both ready): that is success too
+                when {
+                    g.isPlayerReady() -> responde(ins, true, "Listo: esperando al rival.")
+                    g.isClosed() -> responde(ins, true, "¡Los dos listos!")
+                    else -> responde(ins, false, "No se pudo marcar listo.")
+                }
                 repintaSala(p)
             }
             "equipo" -> {
@@ -738,8 +815,14 @@ object RankedX3 {
                         if (g.isReady()) return responde(ins, false, "Ya has confirmado tu líder.")
                         val x = g.equipoMenu.getOrNull((l.getOrNull(2)?.toIntOrNull() ?: 0) - 1)
                             ?: return responde(ins, false, "Ese Pokémon no está en tu equipo.")
+                        val antes = g.getLeadPokemons().map { it.uuid }
                         g.elegirDesdeMenu(x.uuid)
-                        responde(ins, true, "Líder elegido.")
+                        val ahora = g.getLeadPokemons().map { it.uuid }
+                        when {
+                            ahora == antes -> responde(ins, false, "Ya tienes tus líderes: toca uno para quitarlo y elige otro.")
+                            x.uuid in ahora -> responde(ins, true, "Líder elegido.")
+                            else -> responde(ins, true, "Líder quitado.")
+                        }
                         repintaSala(p)
                     }
                     "confirmar" -> {
@@ -753,9 +836,9 @@ object RankedX3 {
             "premios" -> {
                 if (sub != "reclamar") return responde(ins, false, "Ahora no se puede.")
                 val id = l.getOrNull(2) ?: return responde(ins, false, "Ese premio ya no está pendiente.")
-                // the key as the room showed it: the claim re-reads the player's own pending list and matches it exactly
-                val key = enviadas[u]?.entries?.firstOrNull { it.key.endsWith("_id") && it.value.lowercase(Locale.ROOT) == id }?.value
-                    ?: return responde(ins, false, "Ese premio ya no está pendiente.")
+                // the voucher of the last Premios snapshot painted for him → its key; the claim re-reads his own
+                // pending list and matches that key exactly
+                val key = vales[u]?.get(id) ?: return responde(ins, false, "Ese premio ya no está pendiente.")
                 val ruta = rutas[u] ?: listOf("premios", "rango")
                 val hecho = RankedMenu.reclamarClave(p, key) { ok, lineas ->
                     // the one answer first (always, even when the player moved on), then the row turns «Reclamado»

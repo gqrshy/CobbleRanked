@@ -126,6 +126,10 @@ object RankedCommand {
         )
     }
 
+    /** /ranked history for a player without FancyMenu who asked for it from the mod-drawn screens. */
+    internal fun historialEnChat(p: net.minecraft.server.network.ServerPlayerEntity) =
+        showHistory(p.commandSource, p.uuidAsString, p.name.string)
+
     private fun showHistory(source: ServerCommandSource, playerUuid: String, playerName: String) {
         ServiceLocator.modScope.launch {
             val repo = ServiceLocator.usageStatsRepository ?: run {
