@@ -1575,35 +1575,67 @@ object RankedMenu {
         val titulo: String
         when (cat) {
             "pokemon" -> {
-                titulo = "Pokémon prohibidos"
                 bl.labelLimits.forEach { (l, max) -> lista += Prohibido("item", "minecraft:nether_star", "", null, etiqueta(l), "Máximo $max") }
                 bl.labels.forEach { l -> lista += Prohibido("item", "minecraft:barrier", "", null, etiqueta(l), "Prohibidos") }
+                // 2.4.46: restricted species are a team limit (TeamValidator.validateRestrictedCount), not a ban.
+                // Up to 2.4.45 they were listed as «Prohibido» and the limit itself was never shown (Season 5 doubles).
+                val cfg = ServiceLocator.seasonManager?.currentPreset?.getFormat(f)
+                val restringidos = if ((cfg?.restrictedCount ?: 0) > 0) cfg?.restrictedPokemon.orEmpty() else emptyList()
+                if (restringidos.isNotEmpty())
+                    lista += Prohibido("item", "minecraft:nether_star", "", null, "Restringidos por equipo", "Máximo ${cfg!!.restrictedCount}")
                 val nombres = LinkedHashSet<String>()
                 nombres.addAll(bl.pokemon)
                 if (bl.labels.isNotEmpty()) try {
                     PokemonSpecies.species.filter { s -> s.labels.any { sl -> bl.labels.any { it.equals(sl, true) } } }.forEach { nombres.add(it.name) }
                 } catch (_: Throwable) {}
-                ServiceLocator.seasonManager?.currentPreset?.getFormat(f)?.restrictedPokemon?.let { nombres.addAll(it) }
-                nombres.map { it to especieYForma(it) }
-                    .distinctBy { (nombre, ef) -> ef?.let { "${it.sp.resourceIdentifier}/${it.forma?.name ?: it.resto}" } ?: nombre.lowercase() }
+                // A species or form already banned is not listed again as restricted (the ban wins in TeamValidator);
+                // restricted cards go first, right after their limit card.
+                fun claveDe(nombre: String, ef: EntradaPoke?) = ef?.let { "${it.sp.resourceIdentifier}/${it.forma?.name ?: it.resto}" } ?: nombre.lowercase()
+                val prohibidas = nombres.map { it to especieYForma(it) }
+                val especiesProhibidas = prohibidas.mapNotNull { (_, ef) -> ef?.takeIf { it.forma == null && it.resto.isEmpty() }?.sp?.resourceIdentifier }.toSet()
+                val vistos = HashSet<String>()
+                fun tarjetas(fuente: List<Pair<String, EntradaPoke?>>, estado: String) = fuente
+                    .filter { (nombre, ef) -> vistos.add(claveDe(nombre, ef)) }
                     .sortedBy { it.second?.sp?.nationalPokedexNumber ?: 9999 }
                     .forEach { (nombre, ef) ->
                         lista += when {
-                            ef == null -> Prohibido("item", "minecraft:barrier", "", null, Fm.texto(nombre, 96), "Prohibido")
+                            ef == null -> Prohibido("item", "minecraft:barrier", "", null, Fm.texto(nombre, 96), estado)
                             ef.forma != null -> Prohibido("poke", "", modelo(ef.sp, ef.forma.aspects), claveEspecie(ef.sp), "",
                                 Fm.texto("Forma ${nombreForma(ef.sp, ef.forma.name)}", 110))
                             ef.resto.isNotEmpty() -> Prohibido("poke", "", modelo(ef.sp), claveEspecie(ef.sp), "",
                                 Fm.texto("Forma ${nombreForma(ef.sp, ef.resto)}", 110))
-                            else -> Prohibido("poke", "", modelo(ef.sp), claveEspecie(ef.sp), "", "Prohibido")
+                            else -> Prohibido("poke", "", modelo(ef.sp), claveEspecie(ef.sp), "", estado)
                         }
                     }
+                val clavesProhibidas = prohibidas.map { (n, ef) -> claveDe(n, ef) }.toSet()
+                val limitadas = restringidos.map { it to especieYForma(it) }
+                    .filter { (n, ef) -> ef?.sp?.resourceIdentifier !in especiesProhibidas && claveDe(n, ef) !in clavesProhibidas }
+                tarjetas(limitadas, "Restringido")
+                tarjetas(prohibidas, "Prohibido")
+                titulo = if (limitadas.isNotEmpty()) "Pokémon prohibidos y restringidos" else "Pokémon prohibidos"
             }
             "movimientos" -> {
                 titulo = "Movimientos prohibidos"
                 bl.moves.sorted().forEach { lista += Prohibido("item", "minecraft:book", "", "cobblemon.move.${idLimpio(it)}", "", "Prohibido") }
             }
             "objetos" -> {
-                titulo = "Objetos prohibidos"
+                // 2.4.46: format switches (gimmicks off, item clause) were enforced but never shown.
+                val cfg = ServiceLocator.seasonManager?.currentPreset?.getFormat(f)
+                val clausula = cfg?.itemClause
+                // The queue validates the whole party (up to 6), not teamSize: show any limit below 6.
+                val conClausula = clausula != null && clausula in 1 until 6
+                titulo = if (conClausula) "Objetos prohibidos y límites" else "Objetos prohibidos"
+                if (cfg != null) {
+                    if (conClausula)
+                        lista += Prohibido("item", "minecraft:bundle", "", null, "Mismo objeto en el equipo", "Máximo $clausula")
+                    fun gimmick(apagado: Boolean, icono: String, nombre: String) {
+                        if (apagado) lista += objeto(icono).let { Prohibido("item", it.item, "", null, nombre, "Prohibido") }
+                    }
+                    gimmick(!cfg.megaEvolution, "genesisforms:key_stone", "Megaevolución")
+                    gimmick(!cfg.zMoves, "genesisforms:z_ring", "Movimientos Z y cristales Z")
+                    gimmick(!cfg.dynamax, "genesisforms:dynamax_band", "Dinamax")
+                    gimmick(!cfg.terastallize, "genesisforms:tera_orb", "Teracristalización")
+                }
                 bl.heldItems.sorted().forEach { lista += objeto(it) }
             }
             "habilidades" -> {
@@ -1612,11 +1644,14 @@ object RankedMenu {
             }
             else -> {
                 titulo = "Consumibles prohibidos"
+                // 2.4.46: exactly the items the queue refuses (BannedInventory, tags expanded to their items), not the
+                // one or two sample ids of the config; Max Revive, battle items and PP restorers were never listed.
                 val c = bl.consumables
-                if (c.blockAllHealingItems) lista += Prohibido("item", "cobblemon:potion", "", null, "Toda curación", "Prohibida")
-                else c.blockedHealingItems.forEach { lista += objeto(it) }
-                if (c.blockStatusHealingItems) c.blockedStatusItems.forEach { lista += objeto(it) }
-                if (c.blockRevivalItems) c.blockedRevivalItems.forEach { lista += objeto(it) }
+                val entradas = bl.inventoryItems + com.gashi.cobbleranked.feature.queue.BannedInventory.healingEntries(c) +
+                    com.gashi.cobbleranked.feature.queue.BannedInventory.statusEntries(c) +
+                    com.gashi.cobbleranked.feature.queue.BannedInventory.revivalEntries(c) +
+                    com.gashi.cobbleranked.feature.queue.BannedInventory.battleItemEntries(c)
+                com.gashi.cobbleranked.feature.queue.BannedInventory.expandToItemIds(entradas).forEach { lista += objeto(it) }
             }
         }
         val fm = Fm(player)
