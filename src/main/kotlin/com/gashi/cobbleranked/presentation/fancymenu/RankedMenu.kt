@@ -1536,7 +1536,6 @@ object RankedMenu {
         val titulo: String
         when (cat) {
             "pokemon" -> {
-                titulo = "Pokémon prohibidos"
                 bl.labelLimits.forEach { (l, max) -> lista += Prohibido("item", "minecraft:nether_star", "", null, etiqueta(l), "Máximo $max") }
                 bl.labels.forEach { l -> lista += Prohibido("item", "minecraft:barrier", "", null, etiqueta(l), "Prohibidos") }
                 // 2.4.46: restricted species are a team limit (TeamValidator.validateRestrictedCount), not a ban.
@@ -1550,9 +1549,14 @@ object RankedMenu {
                 if (bl.labels.isNotEmpty()) try {
                     PokemonSpecies.species.filter { s -> s.labels.any { sl -> bl.labels.any { it.equals(sl, true) } } }.forEach { nombres.add(it.name) }
                 } catch (_: Throwable) {}
+                // A species or form already banned is not listed again as restricted (the ban wins in TeamValidator);
+                // restricted cards go first, right after their limit card.
+                fun claveDe(nombre: String, ef: EntradaPoke?) = ef?.let { "${it.sp.resourceIdentifier}/${it.forma?.name ?: it.resto}" } ?: nombre.lowercase()
+                val prohibidas = nombres.map { it to especieYForma(it) }
+                val especiesProhibidas = prohibidas.mapNotNull { (_, ef) -> ef?.takeIf { it.forma == null && it.resto.isEmpty() }?.sp?.resourceIdentifier }.toSet()
                 val vistos = HashSet<String>()
-                fun tarjetas(fuente: Collection<String>, estado: String) = fuente.map { it to especieYForma(it) }
-                    .filter { (nombre, ef) -> vistos.add(ef?.let { "${it.sp.resourceIdentifier}/${it.forma?.name ?: it.resto}" } ?: nombre.lowercase()) }
+                fun tarjetas(fuente: List<Pair<String, EntradaPoke?>>, estado: String) = fuente
+                    .filter { (nombre, ef) -> vistos.add(claveDe(nombre, ef)) }
                     .sortedBy { it.second?.sp?.nationalPokedexNumber ?: 9999 }
                     .forEach { (nombre, ef) ->
                         lista += when {
@@ -1564,20 +1568,26 @@ object RankedMenu {
                             else -> Prohibido("poke", "", modelo(ef.sp), claveEspecie(ef.sp), "", estado)
                         }
                     }
-                tarjetas(nombres, "Prohibido")
-                tarjetas(restringidos, "Restringido")
+                val clavesProhibidas = prohibidas.map { (n, ef) -> claveDe(n, ef) }.toSet()
+                val limitadas = restringidos.map { it to especieYForma(it) }
+                    .filter { (n, ef) -> ef?.sp?.resourceIdentifier !in especiesProhibidas && claveDe(n, ef) !in clavesProhibidas }
+                tarjetas(limitadas, "Restringido")
+                tarjetas(prohibidas, "Prohibido")
+                titulo = if (limitadas.isNotEmpty()) "Pokémon prohibidos y restringidos" else "Pokémon prohibidos"
             }
             "movimientos" -> {
                 titulo = "Movimientos prohibidos"
                 bl.moves.sorted().forEach { lista += Prohibido("item", "minecraft:book", "", "cobblemon.move.${idLimpio(it)}", "", "Prohibido") }
             }
             "objetos" -> {
-                titulo = "Objetos prohibidos"
                 // 2.4.46: format switches (gimmicks off, item clause) were enforced but never shown.
                 val cfg = ServiceLocator.seasonManager?.currentPreset?.getFormat(f)
+                val clausula = cfg?.itemClause
+                // The queue validates the whole party (up to 6), not teamSize: show any limit below 6.
+                val conClausula = clausula != null && clausula in 1 until 6
+                titulo = if (conClausula) "Objetos prohibidos y límites" else "Objetos prohibidos"
                 if (cfg != null) {
-                    val clausula = cfg.itemClause
-                    if (clausula != null && clausula in 1 until cfg.teamSize)
+                    if (conClausula)
                         lista += Prohibido("item", "minecraft:bundle", "", null, "Mismo objeto en el equipo", "Máximo $clausula")
                     fun gimmick(apagado: Boolean, icono: String, nombre: String) {
                         if (apagado) lista += objeto(icono).let { Prohibido("item", it.item, "", null, nombre, "Prohibido") }
@@ -1595,14 +1605,14 @@ object RankedMenu {
             }
             else -> {
                 titulo = "Consumibles prohibidos"
+                // 2.4.46: exactly the items the queue refuses (BannedInventory, tags expanded to their items), not the
+                // one or two sample ids of the config; Max Revive, battle items and PP restorers were never listed.
                 val c = bl.consumables
-                if (c.blockAllHealingItems) lista += Prohibido("item", "cobblemon:potion", "", null, "Toda curación", "Prohibida")
-                else c.blockedHealingItems.forEach { lista += objeto(it) }
-                // 2.4.46: the switches ban whole groups (BannedInventory), so one card per group instead of the
-                // one or two sample ids of the config; battle items were banned and never listed.
-                if (c.blockStatusHealingItems) lista += Prohibido("item", "cobblemon:full_heal", "", null, "Curar estados", "Prohibido")
-                if (c.blockRevivalItems) lista += Prohibido("item", "cobblemon:revive", "", null, "Revivir", "Prohibido")
-                if (c.blockBattleItems) lista += Prohibido("item", "cobblemon:x_attack", "", null, "Objetos de combate", "Prohibidos")
+                val entradas = bl.inventoryItems + com.gashi.cobbleranked.feature.queue.BannedInventory.healingEntries(c) +
+                    com.gashi.cobbleranked.feature.queue.BannedInventory.statusEntries(c) +
+                    com.gashi.cobbleranked.feature.queue.BannedInventory.revivalEntries(c) +
+                    com.gashi.cobbleranked.feature.queue.BannedInventory.battleItemEntries(c)
+                com.gashi.cobbleranked.feature.queue.BannedInventory.expandToItemIds(entradas).forEach { lista += objeto(it) }
             }
         }
         val fm = Fm(player)
