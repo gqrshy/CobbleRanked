@@ -1,5 +1,14 @@
 # historial · CobbleRanked
 
+## 2026-11-26 19:40 UTC · 2.4.46-2.4.47 Lista negra del PokéNav muestra la normativa de dobles · ARMADO
+- **Felix:** las normas de dobles se aplican en ranked pero el PokéNav no muestra los nuevos límites y baneos.
+- **Causa:** `RankedMenu.negra()` enseñaba los restringidos como «Prohibido» y nunca mostraba el cupo de restringidos, las mecánicas apagadas (mega/Z/dinamax/tera), la cláusula de objetos ni los consumibles reales.
+- **Arreglo:** tarjeta «Restringidos por equipo / Máximo N» + restringidos «Restringido» (lo prohibido gana a lo restringido); cláusula de objetos (1..5) y una tarjeta por mecánica apagada; consumibles = ids reales con `BannedInventory.expandToItemIds`, como la cola. Títulos según haya límites.
+- **Codex:** r1 7 mejoras (H1-H7, 6 arregladas), cierre 1 **CERRADO** (`E:/tmp/ranked-negra/codex-c1`); H3, H8-H10 (formas, dispositivos Z/Dinamax en mochila o equipados) en `E:/tmp/ranked-negra/para-despues.md`.
+- **Verificado:** build + tests; Pruebas con 2.4.47 (Done 19:33 UTC, sin errores de CobbleRanked); en el cliente de pruebas se abre `sc_ranked_lista_negra` y llegan los objetos nuevos (bundle, polvo brillo, cinta focus, roca del rey, pociones, zumo de baya), pero la captura no sacó la pantalla (el cliente tiene el menú antiguo).
+- **Armado** 19:37 UTC: `plan-ranked2447-{Kanto,KalosFabric}.txt` (2.4.45 → 2.4.47, «ARMADO … 1 jars»). Entra en el reinicio del 27-11: Kanto 03:30 y Kalos 03:40 hora RD.
+Cierre: queda abierta — tras el reinicio del 27-11 comprobar `aplica-ranked2447-*.out` y `mc-logs.sh kanto|kalos grep cobbleranked`, y ver la pantalla en juego (esta conversación)
+
 ## 2026-11-25 13:50 RD · #ranked-control: tarjetas + motor de señales (fases 3 y 2 del plan v2) · EN PRODUCCIÓN
 - **Pedido** (Felix 25-11, entrada de abajo de las 05:30 UTC): tarjetas por partida ya y motor de señales sin esperar
   7 días. Hecho en el bot Alertas SC (`E:/PROYECTOS-MC/SCAvisosPrivados`, rama `feat/ranked-control` `25b85ee`); detalle
