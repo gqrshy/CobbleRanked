@@ -1,5 +1,14 @@
 # historial · CobbleRanked
 
+## 2026-11-26 20:00 UTC · 2.4.48 PokéNav v3 T6: pantallas de Ranked dibujadas por el mod (x3) · ARMADO (sustituye a la 2.4.47)
+- **Pedido** (Felix, T6 «Combatir»): Jugar, la sala de la partida (listo, orden del equipo, líder) y Premios de ranked dibujados por el mod `sc-menus-cliente` 1.17.0 (contrato x3, `RankedX3.kt`); sin mod capaz, todo sigue como antes (FancyMenu o cofres).
+- **2.4.48 = rama `feat/t6-laminas` (b3223f1, f1a0f44) + merge de `feat/tienda3` 2.4.46/2.4.47 (lista negra de dobles, entrada de abajo)** en 7717acb. Contiene todo lo de la 2.4.47.
+- **Codex:** ranked-x3 (`E:/tmp/pokenav-t6/ranked-x3`) 23 hallazgos, cierre 2 **CERRADO** (H16 bloqueante: el filtro de comandos de la arena rechazaba los clics marcados de la sala y podía castigar por huida; arreglado en `RestrictionService.PASO_MENU`). Pre-producción contra la 2.4.45 en vivo (`E:/tmp/pokenav-t6/ranked-prod`): 9 mejoras de la pantalla de lista negra (código de tienda3), ninguna de dinero ni bloqueante, aplazadas a su `para-despues.md`.
+- **Pruebas** (Hetzner): 2.4.48 (sha256 1686dafb15b9…) desde 19:55 UTC, «Version: 2.4.48», telemetría lista, 0 excepciones de CobbleRanked.
+- **Armado** 19:56 UTC: `plan-ranked2447-*` cancelados (`.cancelado`, «CANCELADO … no se cambia nada»), `plan-ranked2448-{Kanto,KalosFabric}.txt` (2.4.45 → 2.4.48, md5 8a7655f0…, «ARMADO … 1 jars», copia propia por región en `ranked2448/<región>/`). Entra en el reinicio del 27-11: Kanto 03:30 y Kalos 03:40 hora RD. **La sesión de tienda3 no debe volver a armar la 2.4.47.**
+- **Prueba en juego** (copia local B + cliente T6): pendiente; el limpiador paró B y la copia A la cogió otra conversación, en cola.
+Cierre: queda abierta — tras el reinicio del 27-11 comprobar `aplica-ranked2448-*.out` y los logs de Kanto y Kalos; prueba en juego de la sala x3; git a main con tag prod-2.4.48 (esta conversación T6)
+
 ## 2026-11-26 19:40 UTC · 2.4.46-2.4.47 Lista negra del PokéNav muestra la normativa de dobles · ARMADO
 - **Felix:** las normas de dobles se aplican en ranked pero el PokéNav no muestra los nuevos límites y baneos.
 - **Causa:** `RankedMenu.negra()` enseñaba los restringidos como «Prohibido» y nunca mostraba el cupo de restringidos, las mecánicas apagadas (mega/Z/dinamax/tera), la cláusula de objetos ni los consumibles reales.
@@ -7,7 +16,8 @@
 - **Codex:** r1 7 mejoras (H1-H7, 6 arregladas), cierre 1 **CERRADO** (`E:/tmp/ranked-negra/codex-c1`); H3, H8-H10 (formas, dispositivos Z/Dinamax en mochila o equipados) en `E:/tmp/ranked-negra/para-despues.md`.
 - **Verificado:** build + tests; Pruebas con 2.4.47 (Done 19:33 UTC, sin errores de CobbleRanked); en el cliente de pruebas se abre `sc_ranked_lista_negra` y llegan los objetos nuevos (bundle, polvo brillo, cinta focus, roca del rey, pociones, zumo de baya), pero la captura no sacó la pantalla (el cliente tiene el menú antiguo).
 - **Armado** 19:37 UTC: `plan-ranked2447-{Kanto,KalosFabric}.txt` (2.4.45 → 2.4.47, «ARMADO … 1 jars»). Entra en el reinicio del 27-11: Kanto 03:30 y Kalos 03:40 hora RD.
-Cierre: queda abierta — tras el reinicio del 27-11 comprobar `aplica-ranked2447-*.out` y `mc-logs.sh kanto|kalos grep cobbleranked`, y ver la pantalla en juego (esta conversación)
+- **26-11 19:56 UTC (conversación T6):** este armado lo sustituye la 2.4.48, que lleva todo lo de la 2.4.47 (entrada de arriba); `plan-ranked2447-*` cancelados.
+Cierre: queda abierta — tras el reinicio del 27-11 comprobar `aplica-ranked2448-*.out` (la 2.4.48 la lleva dentro) y `mc-logs.sh kanto|kalos grep cobbleranked`, y ver la pantalla en juego (esta conversación)
 
 ## 2026-11-25 13:50 RD · #ranked-control: tarjetas + motor de señales (fases 3 y 2 del plan v2) · EN PRODUCCIÓN
 - **Pedido** (Felix 25-11, entrada de abajo de las 05:30 UTC): tarjetas por partida ya y motor de señales sin esperar
