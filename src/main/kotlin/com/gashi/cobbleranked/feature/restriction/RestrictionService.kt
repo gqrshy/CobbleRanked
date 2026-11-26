@@ -102,7 +102,8 @@ object RestrictionService {
         return getProfile(uuid)?.isCommandBlocked(command) ?: false
     }
 
-    private val PASO_MENU = Regex("(cobbleranked:)?ranked menu (listo|equipo|lider)( [a-z0-9-]{1,40}){0,2}")
+    // 2.4.46 · the mod-drawn room (x3) sends the same step commands with an attempt mark at the end
+    private val PASO_MENU = Regex("(cobbleranked:)?ranked menu (listo|equipo|lider)( [a-z0-9-]{1,40}){0,3}( x3:[0-9a-f]{8}\\.[0-9a-f]{8}\\.[0-9a-f]{8})?")
     private val REABRIR = Regex("(cobbleranked:)?(ranked|ranked menu|casual)")
 
     /**

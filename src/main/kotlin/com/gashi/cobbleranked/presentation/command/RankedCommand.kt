@@ -127,8 +127,13 @@ object RankedCommand {
     }
 
     /** /ranked history for a player without FancyMenu who asked for it from the mod-drawn screens. */
-    internal fun historialEnChat(p: net.minecraft.server.network.ServerPlayerEntity) =
+    internal fun historialEnChat(p: net.minecraft.server.network.ServerPlayerEntity) {
+        if (!ServiceLocator.permissionService.hasPermission(p, Permissions.Player.HISTORY_VIEW)) {
+            p.sendMessage(LangService.getText("command_no_permission"))
+            return
+        }
         showHistory(p.commandSource, p.uuidAsString, p.name.string)
+    }
 
     private fun showHistory(source: ServerCommandSource, playerUuid: String, playerName: String) {
         ServiceLocator.modScope.launch {
