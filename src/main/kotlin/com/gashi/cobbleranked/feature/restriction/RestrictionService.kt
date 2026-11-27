@@ -102,8 +102,9 @@ object RestrictionService {
         return getProfile(uuid)?.isCommandBlocked(command) ?: false
     }
 
-    // 2.4.46 · the mod-drawn room (x3) sends the same step commands with an attempt mark at the end
-    private val PASO_MENU = Regex("(cobbleranked:)?ranked menu (listo|equipo|lider)( [a-z0-9-]{1,40}){0,3}( x3:[0-9a-f]{8}\\.[0-9a-f]{8}\\.[0-9a-f]{8})?")
+    // 2.4.46 · the mod-drawn room (x3) sends the same step commands with an attempt mark at the end; 2.4.50 · and
+    // «abandonar <matchId>» (Salir), which only acts on the own match before the battle (AbandonoSala)
+    internal val PASO_MENU = Regex("(cobbleranked:)?ranked menu (listo|equipo|lider|abandonar)( [a-z0-9-]{1,40}){0,3}( x3:[0-9a-f]{8}\\.[0-9a-f]{8}\\.[0-9a-f]{8})?")
     private val REABRIR = Regex("(cobbleranked:)?(ranked|ranked menu|casual)")
 
     /**

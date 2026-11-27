@@ -220,6 +220,8 @@ object RankedX3 {
                         pasoX3.remove(u); orden.remove(u); finPaso.remove(u); rangosSala.remove(u)
                         // the match started (the battle screen covers this one) or was cancelled: back to Jugar
                         if (ServiceLocator.battleCoordinator.isInMatch(u) != true) carga(p, emptyList(), true)
+                        // between two steps (both ready, the arena counting down) the last room stays: without «Salir»
+                        else enviadas[u]?.takeIf { it["sc_rk_salir"] == "1" }?.let { pinta(p, SALA, it + ("sc_rk_salir" to "0"), false) }
                     }
                     JUGAR -> colaAlDia(p)
                 }
@@ -658,10 +660,14 @@ object RankedX3 {
             else -> return null
         }
         m["sc_rk_pasos"] = "1"
-        // 2.4.50 · the server's clock: the mod counts sc_rk_fin against it, not against the player's own clock
-        m["sc_rk_ahora"] = System.currentTimeMillis().toString()
         // the match this room belongs to: «Salir» names it, so a stale dialog never leaves the next match
         m["sc_rk_mid"] = ServiceLocator.battleCoordinator.getMatchByPlayer(u)?.id?.toString() ?: "-"
+        // «Salir» is drawn only while the server takes it (the mod's «si»; an older plugin sends nothing = no button)
+        m["sc_rk_salir"] = if (com.gashi.cobbleranked.feature.battle.AbandonoSala.disponible(u)) "1" else "0"
+        // 2.4.50 · the server's clock: the mod counts sc_rk_fin against it, not against the player's own clock. Sent
+        // once per step: a new value every second would make every snapshot new and drop a press held across it
+        m["sc_rk_ahora"] = enviadas[u]?.takeIf { it["sc_rk_paso"] == m["sc_rk_paso"] && it["sc_rk_mid"] == m["sc_rk_mid"] }
+            ?.get("sc_rk_ahora") ?: System.currentTimeMillis().toString()
         m["sc_rk_e_fmtn"] = fmt.displayName
         m["sc_rk_riv_nom"] = Fm.texto(RankedMenu.nombreDe(rival), 400)
         val r = rangosSala[u]?.takeIf { it.first == rival }
