@@ -98,6 +98,9 @@ object RankedExtra {
      */
     fun comando(u: UUID, comando: String?) {
         if (TiendaV3.esPago(comando)) return
+        // 2.4.50 · a client mod's background command (PokéNav usage counter, x3 acks) opens nothing: it must not drop
+        // the Ranked screen still loading for the command sent with it
+        if (ComandoDeFondo.es(comando)) return
         // B5-2b: the mixin runs at the HEAD of the packet handler, which can be the network thread (Arclight runs it
         // there only), before the commands reach the server thread. Moving the step there let a later command of
         // another shop move it BEFORE Ranked's own command took its step, so the Ranked list still opened on top.
