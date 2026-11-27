@@ -1,5 +1,15 @@
 # historial · CobbleRanked
 
+## 2026-11-27 02:00 UTC · 2.4.49 la sala x3 no se cierra entre listo, equipo y líder · ARMADO (sustituye a la 2.4.48)
+- **Pedido** (Felix «Sí, pruébalo ya»): probar en juego una ranked individual con ELO, una de dobles, y que Triples salga como no disponible.
+- **Bug hallado en la prueba:** al pasar de un paso al siguiente, `closeHandledScreen()` de la limpieza de listo/equipo cerraba la sala x3 del mod; el paso de líder no se veía y el líder se elegía por tiempo agotado.
+- **Arreglo** (3d40b84): `RankedMenu.cerrarPasoGui` no cierra la pantalla si el jugador tiene la sala x3 abierta (`RankedX3.tieneVisita`); el paso de líder sí cierra (sigue el combate). Sin sala x3 todo sigue como antes.
+- **Prueba en juego** (copia B, ClaudeTester con la sala x3 contra ClaudeTester3): individual con la sala abierta en los 3 pasos, «3 Líder» visible, combate y ELO aplicado. Dobles: listo, equipo y 2 líderes por bando, «¡Ambos listos! Comenzando batalla», rendición, `[Elo] DOUBLES ganador 1000->1025 (+25)`. La pestaña Triples se niega (formato apagado). 0 excepciones de CobbleRanked. B devuelto (jar 2.2.0 y config originales).
+- **Codex** barrido xhigh (`E:/tmp/pokenav-t6/ranked-2449/codex-1`): sin bloqueantes; 2 mejoras sin dinero (la sala enseña unos segundos el paso anterior durante la cuenta atrás o al cancelar), aplazadas a `para-despues.md`.
+- **Pruebas** (Hetzner): 2.4.49 (sha256 973aa19b9eea…) desde 01:57 UTC (Done 164 s, «cobbleranked 2.4.49» en la lista de mods), 0 errores de CobbleRanked.
+- **Armado** 01:55 UTC: `plan-ranked2448-*` cancelados («CANCELADO … no se cambia nada»), `plan-ranked2449-{Kanto,KalosFabric}.txt` (2.4.45 en vivo → 2.4.49, md5 764351c0…, «ARMADO … 1 jars», copia propia en `ranked2449/<región>/`). Entra en el reinicio del 27-11: Kanto 03:30 y Kalos 03:40 hora RD.
+Cierre: queda abierta — tras el reinicio del 27-11 comprobar `aplica-ranked2449-*.out` y los logs de Kanto y Kalos; git a main con tag prod-2.4.49 (esta conversación T6)
+
 ## 2026-11-26 20:00 UTC · 2.4.48 PokéNav v3 T6: pantallas de Ranked dibujadas por el mod (x3) · ARMADO (sustituye a la 2.4.47)
 - **Pedido** (Felix, T6 «Combatir»): Jugar, la sala de la partida (listo, orden del equipo, líder) y Premios de ranked dibujados por el mod `sc-menus-cliente` 1.17.0 (contrato x3, `RankedX3.kt`); sin mod capaz, todo sigue como antes (FancyMenu o cofres).
 - **2.4.48 = rama `feat/t6-laminas` (b3223f1, f1a0f44) + merge de `feat/tienda3` 2.4.46/2.4.47 (lista negra de dobles, entrada de abajo)** en 7717acb. Contiene todo lo de la 2.4.47.
@@ -7,7 +17,8 @@
 - **Pruebas** (Hetzner): 2.4.48 (sha256 1686dafb15b9…) desde 19:55 UTC, «Version: 2.4.48», telemetría lista, 0 excepciones de CobbleRanked.
 - **Armado** 19:56 UTC: `plan-ranked2447-*` cancelados (`.cancelado`, «CANCELADO … no se cambia nada»), `plan-ranked2448-{Kanto,KalosFabric}.txt` (2.4.45 → 2.4.48, md5 8a7655f0…, «ARMADO … 1 jars», copia propia por región en `ranked2448/<región>/`). Entra en el reinicio del 27-11: Kanto 03:30 y Kalos 03:40 hora RD. **La sesión de tienda3 no debe volver a armar la 2.4.47.**
 - **Prueba en juego** 22:05-22:24 UTC (copia local B con la 2.4.48 + cliente T6 contra ClaudeTester2 con la pantalla antigua): Jugar con datos vivos; buscar x3 con avisos correctos (falta de 6 Pokémon, «Buscando rival…»); la sala abre al emparejar; paso 1 Confirmar → «¡Ambos jugadores listos!»; paso 2 Equipo → «Equipo confirmado: esperando al rival.»; paso 3 Líder; el combate empieza (6 vs 6, BattleAdapter OK); rendición → fin FORFEIT, anulada por misma IP (correcto), posiciones devueltas; Premios (por rango, temporada, buzón con contador) y Reclamar → «Premio reclamado: Premio prueba». 0 excepciones de CobbleRanked. B devuelto (jar 2.2.0 y config originales). Visto aparte: el aviso «A player disconnected during preparation» sale en inglés (ya existía).
-Cierre: queda abierta — tras el reinicio del 27-11 comprobar `aplica-ranked2448-*.out` y los logs de Kanto y Kalos; git a main con tag prod-2.4.48 (esta conversación T6)
+- **27-11 01:55 UTC:** este armado lo sustituye la 2.4.49 (construida encima; entrada de arriba).
+Cierre: sigue en la entrada de la 2.4.49 (esta conversación T6)
 
 ## 2026-11-26 19:40 UTC · 2.4.46-2.4.47 Lista negra del PokéNav muestra la normativa de dobles · ARMADO
 - **Felix:** las normas de dobles se aplican en ranked pero el PokéNav no muestra los nuevos límites y baneos.
