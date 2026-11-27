@@ -220,8 +220,12 @@ object RankedX3 {
                         pasoX3.remove(u); orden.remove(u); finPaso.remove(u); rangosSala.remove(u)
                         // the match started (the battle screen covers this one) or was cancelled: back to Jugar
                         if (ServiceLocator.battleCoordinator.isInMatch(u) != true) carga(p, emptyList(), true)
-                        // between two steps (both ready, the arena counting down) the last room stays: without «Salir»
-                        else enviadas[u]?.takeIf { it["sc_rk_salir"] == "1" }?.let { pinta(p, SALA, it + ("sc_rk_salir" to "0"), false) }
+                        // between two steps (both ready, the arena counting down) the last room stays; «Salir» only while
+                        // the server still takes it (the countdown yes, the battle starting no)
+                        else {
+                            val sal = if (com.gashi.cobbleranked.feature.battle.AbandonoSala.disponible(u)) "1" else "0"
+                            enviadas[u]?.takeIf { it["sc_rk_salir"] != sal }?.let { pinta(p, SALA, it + ("sc_rk_salir" to sal), false) }
+                        }
                     }
                     JUGAR -> colaAlDia(p)
                 }

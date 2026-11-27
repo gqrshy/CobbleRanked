@@ -245,6 +245,11 @@ class BattleCoordinator(
             return
         }
 
+        // 2.4.51 · «Salir» pressed during the arena countdown: cancel before the team step
+        if (AbandonoSala.abandonada(match.id)) {
+            cancelMatch(match, "Left during the countdown")
+            return
+        }
         if (!isStillRegistered(match)) return
         stateManager.updateState(match.id, MatchState.TeamSelection)
         val teams = teamSelectionHandler.handle(match)
@@ -285,6 +290,8 @@ class BattleCoordinator(
             cancelMatch(match, "A player disconnected during preparation")
             return
         }
+        // 2.4.51 · From here to the team step (teleport + arena countdown) «Salir» still applies
+        AbandonoSala.preparada(match.id)
 
         // Both players confirmed Ready - now save positions and apply ARENA restriction
         match.players.forEach { matchPlayer ->
@@ -301,6 +308,11 @@ class BattleCoordinator(
             return
         }
 
+        // 2.4.51 · «Salir» pressed during the arena countdown: cancel before the team step
+        if (AbandonoSala.abandonada(match.id)) {
+            cancelMatch(match, "Left during the countdown")
+            return
+        }
         if (!isStillRegistered(match)) return
         stateManager.updateState(match.id, MatchState.TeamSelection)
         val teams = teamSelectionHandler.handle(match)

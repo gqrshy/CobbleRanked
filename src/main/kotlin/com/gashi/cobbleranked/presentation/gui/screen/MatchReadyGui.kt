@@ -210,22 +210,12 @@ class MatchReadyGui(
 
                 // Re-queue the player since they were ready
                 ServiceLocator.modScope.launch {
+                    // Felix 27-11: the same path as «Salir» from the room (visitors of the global queue go home and are told so;
+                    // team, fainted Pokémon and banned items checked on the server thread; the reason told when not re-queued)
                     try {
-                        // Validate party before re-queue
-                        val party = Cobblemon.storage.getParty(player)
-                        val partyList = party.toList()
-                        val validationResult = TeamValidator.validate(partyList, matchFormat)
-                        if (!validationResult.isValid) {
-                            CobbleRankedMod.logger.warn("[MatchReadyGui] Player ${player.name.string} team no longer valid for re-queue: ${validationResult.errors.joinToString { it.reason }}")
-                            return@launch
+                        com.gashi.cobbleranked.feature.battle.AbandonoSala.vuelveACola(player.uuid, matchFormat, isRanked, "Tu rival no confirmó a tiempo.") {
+                            LangService.getText("match_ready_requeued", "{format}" to matchFormat.displayName)
                         }
-
-                        val seasonName = ServiceLocator.seasonManager?.currentSeason?.name
-                            ?: run {
-                                CobbleRankedMod.logger.warn("[MatchReadyGui] Cannot re-queue: no active season")
-                                return@launch
-                            }
-                        requeueAfterCancel(seasonName)
                     } catch (e: Exception) {
                         CobbleRankedMod.logger.warn("[MatchReadyGui] Re-queue after opponent timeout failed: ${e.message}", e)
                     }
@@ -319,41 +309,6 @@ class MatchReadyGui(
     }
 
     /**
-     * Put the player back in the queue once the cancelled match has really let go of them.
-     *
-     * The opponent-timeout notification races the match's own cancelMatch: re-queueing while the
-     * player is still registered in the match was rejected, and re-queueing between cancelMatch's
-     * unregister and its removeFromQueue was undone a moment later. Either way the player was told
-     * "you are back in the queue" and was not. Wait for the match to release them, then report
-     * only what actually happened.
-     */
-    private suspend fun requeueAfterCancel(seasonName: String) {
-        var waitedMs = 0L
-        while (ServiceLocator.battleCoordinator.isInMatch(player.uuid) && waitedMs < 10_000L) {
-            kotlinx.coroutines.delay(250)
-            waitedMs += 250
-        }
-        kotlinx.coroutines.delay(500)
-        val stats = ServiceLocator.formatStatsRepository.find(player.uuid, matchFormat, seasonName)
-        val result = ServiceLocator.queueManager.addToQueue(
-            playerUuid = player.uuid,
-            format = matchFormat,
-            stats = stats,
-            // This path used to pass no items at all, so a player could get back into the queue carrying
-            // potions or a Dynamax Band. Same check as joining from RankedGui / CasualGui.
-            bannedItems = com.gashi.cobbleranked.feature.queue.BannedInventory.carried(player, matchFormat),
-            isRanked = isRanked
-        )
-        if (result is com.gashi.cobbleranked.feature.queue.QueueResult.Success) {
-            ServiceLocator.server?.execute {
-                player.sendMessage(LangService.getText("match_ready_requeued", "{format}" to matchFormat.displayName))
-            }
-        } else {
-            CobbleRankedMod.logger.info("[MatchReadyGui] Re-queue of ${player.name.string} not done: $result")
-        }
-    }
-
-    /**
      * Called when opponent timed out. If this player was ready, re-queue them.
      */
     fun onMatchCanceledByOpponentTimeout(wasReady: Boolean) {
@@ -368,24 +323,14 @@ class MatchReadyGui(
                 // If this player was ready, put them back in queue
                 if (wasReady) {
                     ServiceLocator.modScope.launch {
+                        // Felix 27-11: the same path as «Salir» from the room (visitors of the global queue go home and are told so;
+                        // team, fainted Pokémon and banned items checked on the server thread; the reason told when not re-queued)
                         try {
-                            // Validate party before re-queue
-                            val party = Cobblemon.storage.getParty(player)
-                            val partyList = party.toList()
-                            val validationResult = TeamValidator.validate(partyList, matchFormat)
-                            if (!validationResult.isValid) {
-                                CobbleRankedMod.logger.warn("[MatchReadyGui] Player ${player.name.string} team no longer valid for re-queue: ${validationResult.errors.joinToString { it.reason }}")
-                                return@launch
+                            com.gashi.cobbleranked.feature.battle.AbandonoSala.vuelveACola(player.uuid, matchFormat, isRanked, "Tu rival no confirmó a tiempo.") {
+                                LangService.getText("match_ready_requeued", "{format}" to matchFormat.displayName)
                             }
-
-                            val seasonName = ServiceLocator.seasonManager?.currentSeason?.name
-                                ?: run {
-                                    CobbleRankedMod.logger.warn("[MatchReadyGui] Cannot re-queue: no active season")
-                                    return@launch
-                                }
-                            requeueAfterCancel(seasonName)
                         } catch (e: Exception) {
-                            CobbleRankedMod.logger.warn("[MatchReadyGui] Re-queue failed: ${e.message}", e)
+                            CobbleRankedMod.logger.warn("[MatchReadyGui] Re-queue after opponent timeout failed: ${e.message}", e)
                         }
                     }
                 }

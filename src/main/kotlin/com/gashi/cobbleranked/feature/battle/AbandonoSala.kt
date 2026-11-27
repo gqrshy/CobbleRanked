@@ -33,6 +33,21 @@ object AbandonoSala {
     /** matchId → the player who left it from the room. */
     private val marcas = ConcurrentHashMap<UUID, UUID>()
 
+    /**
+     * Matches whose ready check passed (both ready) and that are still in Preparing: the teleport and the arena
+     * countdown. «Salir» applies there too (Felix 27-11: a «¿Seguro?» left open while the countdown ran was refused).
+     */
+    private val preparadas = ConcurrentHashMap.newKeySet<UUID>()
+
+    /** BattleCoordinator: both players confirmed the ready check; the arena countdown starts. */
+    fun preparada(matchId: UUID) {
+        preparadas.add(matchId)
+    }
+
+    /** Left during the arena countdown: the lifecycle cancels instead of opening the team step. */
+    private fun enCuentaAtras(match: Match): Boolean =
+        match.state is MatchState.Preparing && match.id in preparadas
+
     fun abandonada(matchId: UUID): Boolean = marcas.containsKey(matchId)
 
     /** The cancel reason shown to both players, or null when the match was not left from the room. */
@@ -47,7 +62,7 @@ object AbandonoSala {
         val match = coord.getMatchByPlayer(u) ?: return false
         if (marcas.containsKey(match.id) || coord.isEnding(match.id)) return false
         return when (match.state) {
-            is MatchState.Preparing -> MatchReadyGui.getGui(u)?.isClosed() == false
+            is MatchState.Preparing -> MatchReadyGui.getGui(u)?.isClosed() == false || enCuentaAtras(match)
             is MatchState.TeamSelection, is MatchState.LeadSelection -> true
             else -> false
         }
@@ -69,7 +84,15 @@ object AbandonoSala {
         if (match.state is MatchState.Preparing) {
             // the ready screen is the only thing that ends this step: without it (the 5 s «¡Partida encontrada!» before
             // it opens, or both ready and the arena counting down) there is nothing to leave yet
-            val g = MatchReadyGui.getGui(p.uuid)?.takeIf { !it.isClosed() } ?: return "Espera a que se abra el siguiente paso."
+            val g = MatchReadyGui.getGui(p.uuid)?.takeIf { !it.isClosed() }
+            if (g == null) {
+                if (!enCuentaAtras(match)) return "Espera a que se abra el siguiente paso."
+                // both ready, the arena counting down: the lifecycle sees the mark when the countdown ends and
+                // cancels the match before the team step
+                if (marcas.putIfAbsent(match.id, p.uuid) != null) return "Ya has salido de esta partida."
+                CobbleRankedMod.logger.info("[AbandonoSala] ${p.name.string} left match ${match.id} during the arena countdown")
+                return null
+            }
             if (marcas.putIfAbsent(match.id, p.uuid) != null) return "Ya has salido de esta partida."
             CobbleRankedMod.logger.info("[AbandonoSala] ${p.name.string} left match ${match.id} at the ready check")
             g.abandonarDesdeMenu()
@@ -91,18 +114,20 @@ object AbandonoSala {
      * re-queue run once per match.
      */
     fun cerrada(match: Match) {
+        preparadas.remove(match.id)
         val quien = marcas.remove(match.id) ?: return
         val ranked = match.type == MatchType.RANKED
         val rival = match.players.firstOrNull { it.uuid != quien }?.uuid
         ServiceLocator.modScope.launch {
             if (ranked) castigaHuida(quien, match.format, "AbandonoSala")
-            if (rival != null) vuelveACola(rival, match.format, ranked)
+            if (rival != null) vuelveACola(rival, match.format, ranked, "Tu rival salió de la sala.")
         }
     }
 
     /** A match that closed without passing through cancelMatch (disconnect, admin): its mark goes, nothing else. */
     fun olvida(matchId: UUID) {
         marcas.remove(matchId)
+        preparadas.remove(matchId)
     }
 
     /**
@@ -131,7 +156,11 @@ object AbandonoSala {
      * does, with the checks of the menu's own queue join (team, fainted Pokémon, banned items). A visitor of the global queue is not queued here: it goes home
      * (GlobalQueueService.onMatchClosed) and is told it can search again there.
      */
-    private suspend fun vuelveACola(uuid: UUID, format: BattleFormat, ranked: Boolean) {
+    /**
+     * Also MatchReadyGui after a ready check the rival let run out (Felix 27-11): the same visitor rule and join
+     * checks, with [porque] at the head of every line and [exito] (when given) as the success line.
+     */
+    suspend fun vuelveACola(uuid: UUID, format: BattleFormat, ranked: Boolean, porque: String, exito: (() -> Text)? = null) {
         var waitedMs = 0L
         while (ServiceLocator.battleCoordinator.isInMatch(uuid) && waitedMs < 10_000L) {
             kotlinx.coroutines.delay(250)
@@ -144,7 +173,7 @@ object AbandonoSala {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ServiceLocator.globalQueue?.esVisitante(uuid) == true }
         } catch (_: Exception) { true }
         if (visitante) {
-            avisa(uuid, "§e[Ranked] §fTu rival salió de la sala. Al volver a tu región puedes buscar otra partida.")
+            avisa(uuid, "§e[Ranked] §f$porque Al volver a tu región puedes buscar otra partida.")
             return
         }
         if (ServiceLocator.battleCoordinator.isInMatch(uuid) || ServiceLocator.queueManager.isInQueue(uuid)) return
@@ -165,7 +194,7 @@ object AbandonoSala {
         } catch (e: Exception) {
             CobbleRankedMod.logger.warn("[AbandonoSala] re-queue snapshot of $uuid failed: ${e.message}"); null
         } ?: run {
-            avisa(uuid, "§e[Ranked] §fTu rival salió de la sala. Puedes volver a buscar partida.")
+            avisa(uuid, "§e[Ranked] §f$porque Puedes volver a buscar partida.")
             return
         }
         val (valid, debilitado, prohibidos) = snap
@@ -187,22 +216,24 @@ object AbandonoSala {
         }
         if (result is QueueResult.Success) {
             if (jugador(uuid) == null) { ServiceLocator.queueManager.removeFromQueue(uuid); return }
-            avisa(uuid, "§a[Ranked] §fTu rival salió de la sala. Vuelves a la cola de ${format.displayName}.")
+            if (exito != null) avisa(uuid, exito()) else avisa(uuid, "§a[Ranked] §f$porque Vuelves a la cola de ${format.displayName}.")
             return
         }
         CobbleRankedMod.logger.info("[AbandonoSala] Re-queue of ${player.name.string} not done: $result")
-        val porque = when (result) {
+        val motivoNo = when (result) {
             is QueueResult.FaintedPokemon -> "tienes un Pokémon debilitado: cúralo y vuelve a buscar."
             is QueueResult.BannedItems -> "llevas objetos prohibidos (${result.items.joinToString(", ")}): guárdalos y vuelve a buscar."
             is QueueResult.ValidationError -> "tu equipo ya no vale para la cola (${result.reason}). Revísalo y vuelve a buscar."
             is QueueResult.OffSeason -> "ahora no hay temporada competitiva. Prueba el modo casual."
             else -> "puedes volver a buscar partida."
         }
-        avisa(uuid, "§e[Ranked] §fTu rival salió de la sala. No vuelves a la cola: $porque")
+        avisa(uuid, "§e[Ranked] §f$porque No vuelves a la cola: $motivoNo")
     }
 
-    private fun avisa(uuid: UUID, texto: String) {
-        ServiceLocator.server?.execute { jugador(uuid)?.sendMessage(Text.literal(texto)) }
+    private fun avisa(uuid: UUID, texto: String) = avisa(uuid, Text.literal(texto))
+
+    private fun avisa(uuid: UUID, texto: Text) {
+        ServiceLocator.server?.execute { jugador(uuid)?.sendMessage(texto) }
     }
 
     private fun jugador(uuid: UUID): ServerPlayerEntity? = ServiceLocator.server?.playerManager?.getPlayer(uuid)
