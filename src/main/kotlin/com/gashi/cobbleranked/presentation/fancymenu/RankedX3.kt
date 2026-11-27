@@ -660,6 +660,8 @@ object RankedX3 {
         m["sc_rk_pasos"] = "1"
         // 2.4.50 · the server's clock: the mod counts sc_rk_fin against it, not against the player's own clock
         m["sc_rk_ahora"] = System.currentTimeMillis().toString()
+        // the match this room belongs to: «Salir» names it, so a stale dialog never leaves the next match
+        m["sc_rk_mid"] = ServiceLocator.battleCoordinator.getMatchByPlayer(u)?.id?.toString() ?: "-"
         m["sc_rk_e_fmtn"] = fmt.displayName
         m["sc_rk_riv_nom"] = Fm.texto(RankedMenu.nombreDe(rival), 400)
         val r = rangosSala[u]?.takeIf { it.first == rival }
@@ -845,7 +847,8 @@ object RankedX3 {
             "abandonar" -> {
                 val match = ServiceLocator.battleCoordinator.getMatchByPlayer(u)
                 val ranked = match?.type == com.gashi.cobbleranked.core.model.match.MatchType.RANKED
-                val no = com.gashi.cobbleranked.feature.battle.AbandonoSala.abandonar(p)
+                if (match == null || match.id.toString() != sub) return responde(ins, false, "Esa partida ya no está.")
+                val no = com.gashi.cobbleranked.feature.battle.AbandonoSala.abandonar(p, match.id)
                 if (no != null) return responde(ins, false, no)
                 responde(ins, true, if (ranked) "Has salido de la partida. Cuenta como huida." else "Has salido de la partida.")
             }

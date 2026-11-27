@@ -14,7 +14,6 @@ import com.gashi.cobbleranked.feature.validation.TeamValidator
 import com.gashi.cobbleranked.presentation.gui.screen.LeadSelectionGui
 import com.gashi.cobbleranked.presentation.gui.screen.MatchReadyGui
 import com.gashi.cobbleranked.presentation.gui.screen.TeamSelectionGui
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import net.minecraft.server.network.ServerPlayerEntity
 import net.minecraft.text.Text
@@ -45,9 +44,9 @@ object AbandonoSala {
     /**
      * Server thread (the room's marked command). Null = left; else the line to show the player.
      */
-    fun abandonar(p: ServerPlayerEntity): String? {
+    fun abandonar(p: ServerPlayerEntity, matchId: UUID): String? {
         val coord = ServiceLocator.battleCoordinator
-        val match = coord.getMatchByPlayer(p.uuid) ?: return "Esa partida ya no está."
+        val match = coord.getMatchByPlayer(p.uuid)?.takeIf { it.id == matchId } ?: return "Esa partida ya no está."
         val enSala = when (match.state) {
             is MatchState.Preparing, is MatchState.TeamSelection, is MatchState.LeadSelection -> true
             else -> false
@@ -129,7 +128,9 @@ object AbandonoSala {
         kotlinx.coroutines.delay(500)
         val server = ServiceLocator.server ?: return
         val player = jugador(uuid) ?: return
-        val visitante = try { ServiceLocator.globalQueue?.esVisitante(uuid) == true } catch (_: Exception) { true }
+        val visitante = try {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ServiceLocator.globalQueue?.esVisitante(uuid) == true }
+        } catch (_: Exception) { true }
         if (visitante) {
             avisa(uuid, "§e[Ranked] §fTu rival salió de la sala. Al volver a tu región puedes buscar otra partida.")
             return
