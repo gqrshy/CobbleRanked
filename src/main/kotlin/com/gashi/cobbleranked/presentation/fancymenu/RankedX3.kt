@@ -755,6 +755,9 @@ object RankedX3 {
             "cola" -> { l.getOrNull(2)?.let { fijaFormato(p, it) }; carga(p, emptyList(), false) }
             "premios" -> { l.getOrNull(2)?.let { fijaFormato(p, it) }; carga(p, listOf("premios", tipoPremios(l.getOrNull(1))), false) }
             "buzon" -> carga(p, listOf("premios", "buzon"), false)
+            // 2.4.53 · the red «Salir de la cola» button of Jugar (mod 1.21.9+) sends this with a visit mark; without
+            // this branch it fell to no() and the player stayed queued (and got matched) while being told to reopen
+            "salir" -> { saleDeCola(p); carga(p, emptyList(), false, forzar = true) }
             // the screens the kit has not got: FancyMenu's, or for a client without FancyMenu its own chest (the
             // history has no chest: the chat list of /ranked history)
             "top" -> if (Fm.tieneFancyMenu(p)) RankedCommand.menuOCofre(p, listOf("top", viejo(l.getOrNull(1), p), pag(l.getOrNull(2))))
