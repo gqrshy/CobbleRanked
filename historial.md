@@ -1,5 +1,12 @@
 # historial · CobbleRanked
 
+## 2026-11-27 18:35 UTC · 2.4.50 botón «Salir» de la sala x3 + arreglo del buscador · ARMADO (sustituye a la 2.4.49)
+- **Pedido** (Felix «Botón Salir con aviso»): salir de la partida en los pasos Confirmar, Equipo y Líder; cuenta como huida (mismo castigo que agotar el chequeo, solo ranked) y el rival vuelve a la cola.
+- **Cambio** (32a4e92, 96c2d7a, 58cc426): `AbandonoSala` marca la partida y la cancela por cancelMatch; `cerrada` castiga y devuelve al rival a la cola con las comprobaciones de la entrada del menú (equipo, debilitados, objetos prohibidos; Elo solo en ranked); `sc_rk_salir` dice al cliente cuándo vale Salir; `PASO_MENU` deja pasar el comando por el filtro de arena. Cherry-pick 36899a0 = `aca25f1` (ComandoDeFondo, primer clic del buscador). 242 tests.
+- **Codex**: r1 7 hallazgos arreglados; cierre 1 xhigh sobre 8d5b754..58cc426 CERRADO, 2 aplazados (`E:/tmp/ranked-salir/para-despues.md`).
+- **Prueba** (copia B, dos jugadores, mod 1.21.10): Salir en el paso 1 y en el 2 → `[AbandonoSala] … left match`, los dos de vuelta, el rival «Vuelves a la cola de Doubles», quien sale «espera 275 s», 0 excepciones. B devuelto.
+- **Pruebas** (Hetzner) reiniciada 18:33 UTC con la 2.4.50. **Armado** 18:34 UTC `plan-ranked2450-{Kanto,KalosFabric}.txt` (2.4.49 md5 764351c0… → 2.4.50 md5 2e014fe9…, «ARMADO … 1 jars»). Entra en el reinicio del 28-11: Kanto 03:30 y Kalos 03:40 hora RD.
+Cierre: queda abierta — tras el reinicio comprobar `aplica-ranked2450-*.out` y los logs; publicar sc-menus-cliente 1.21.10; git a main con tag prod-2.4.50 (conversación «Salir de la sala ranked x3»)
 ## 2026-11-27 02:00 UTC · 2.4.49 la sala x3 no se cierra entre listo, equipo y líder · ARMADO (sustituye a la 2.4.48)
 - **Pedido** (Felix «Sí, pruébalo ya»): probar en juego una ranked individual con ELO, una de dobles, y que Triples salga como no disponible.
 - **Bug hallado en la prueba:** al pasar de un paso al siguiente, `closeHandledScreen()` de la limpieza de listo/equipo cerraba la sala x3 del mod; el paso de líder no se veía y el líder se elegía por tiempo agotado.
