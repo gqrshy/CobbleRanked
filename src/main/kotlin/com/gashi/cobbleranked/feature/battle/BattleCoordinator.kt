@@ -733,13 +733,17 @@ class BattleCoordinator(
             } else {
                 // Same-server or lobby: normal cancel flow
                 match.players.forEach { player ->
-                    ServiceLocator.server?.playerManager?.getPlayer(player.uuid)?.let { serverPlayer ->
+                    val serverPlayer = ServiceLocator.server?.playerManager?.getPlayer(player.uuid)
+                    if (serverPlayer != null) {
                         serverPlayer.sendMessage(cancelMessage)
                         MusicService.stopAll(serverPlayer)
                         PositionService.restore(serverPlayer)
+                        PositionService.clear(player.uuid)
                     }
+                    // 2.4.52 · An offline player keeps the saved position, as in closeMatch: they were saved
+                    // inside the arena (e.g. «Salir» or a disconnect during the countdown), and
+                    // PlayerConnectionListener sends them back there when they log in.
                     RestrictionService.clear(player.uuid)
-                    PositionService.clear(player.uuid)
                 }
             }
 
