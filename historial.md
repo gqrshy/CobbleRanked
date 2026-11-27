@@ -1,5 +1,11 @@
 # historial · CobbleRanked
 
+## 2026-11-27 20:20 UTC · 2.4.52: Salir en la cuenta atrás, vuelta a cola tras tiempo agotado con la regla de visitantes, posición del desconectado · ARMADO (sustituye a la 2.4.50)
+- **Pedido** (Felix «Corrígelo para el reinicio»): arreglar los dos casos que se dejaron para después en la 2.4.50.
+- **Cambio** 9a6cc15 (2.4.51): `AbandonoSala.preparada` y `enCuentaAtras` hacen que Salir valga en la cuenta atrás de la arena, y el ciclo de vida cancela antes de TeamSelection. La vuelta a cola tras tiempo agotado ahora usa `AbandonoSala.vuelveACola` (visitantes y comprobaciones) y se borra `requeueAfterCancel`. **2.4.52**: `cancelMatch` (mismo servidor) ya no borra la posición guardada de un jugador desconectado; al entrar se le devuelve a su sitio (H8 de Codex). 242 tests.
+- **Codex** cierre 2 xhigh CERRADO; H8 arreglado, H9 (texto del aviso cuando el rival se desconecta) aplazado.
+- **Pruebas** 2.4.52 desde las 20:17 UTC, carga limpia. **Armado** 20:11 UTC con `plan-ranked2452-{Kanto,KalosFabric}.txt` (2.4.49 → 2.4.52); los planes 2450 y 2451 quedan cancelados. Entra en el reinicio del 28-11: Kanto a las 03:30 y Kalos a las 03:40, hora RD. Sin prueba de dos jugadores: la copia A estaba ocupada.
+Cierre: queda abierta — tras el reinicio comprobar `aplica-ranked2452-*.out` y los logs; publicar sc-menus-cliente 1.21.10; git a main con el tag prod-2.4.52 (conversación «Salir de la sala ranked x3»)
 ## 2026-11-27 18:35 UTC · 2.4.50 botón «Salir» de la sala x3 + arreglo del buscador · ARMADO (sustituye a la 2.4.49)
 - **Pedido** (Felix «Botón Salir con aviso»): salir de la partida en los pasos Confirmar, Equipo y Líder; cuenta como huida (mismo castigo que agotar el chequeo, solo ranked) y el rival vuelve a la cola.
 - **Cambio** (32a4e92, 96c2d7a, 58cc426): `AbandonoSala` marca la partida y la cancela por cancelMatch; `cerrada` castiga y devuelve al rival a la cola con las comprobaciones de la entrada del menú (equipo, debilitados, objetos prohibidos; Elo solo en ranked); `sc_rk_salir` dice al cliente cuándo vale Salir; `PASO_MENU` deja pasar el comando por el filtro de arena. Cherry-pick 36899a0 = `aca25f1` (ComandoDeFondo, primer clic del buscador). 242 tests.
