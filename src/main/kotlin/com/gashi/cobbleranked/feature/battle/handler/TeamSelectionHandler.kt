@@ -70,6 +70,11 @@ class TeamSelectionHandler {
         val bufferSeconds = 3
         var remaining = selectionTimeoutSeconds + bufferSeconds
         while (remaining > 0) {
+            // 2.4.50 · A player pressed «Salir» in the room: the match is cancelled (AbandonoSala).
+            if (com.gashi.cobbleranked.feature.battle.AbandonoSala.abandonada(match.id)) {
+                cleanupGuis(players)
+                return null
+            }
             // Check for disconnects FIRST (early exit - prevents waiting full timeout)
             if (players.any { getPlayer(it.uuid) == null }) {
                 com.gashi.cobbleranked.feature.battle.MatchAbsence.note(match.id)

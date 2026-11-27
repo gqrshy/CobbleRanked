@@ -568,6 +568,15 @@ class GlobalQueueService(
         }
     }
 
+    /**
+     * 2.4.50 · True when this player came from another region for a global-queue match (blocking Redis read: call it off
+     * the server thread). A failed read counts as a visitor: never queue here someone who may be sent home.
+     */
+    fun esVisitante(uuid: UUID): Boolean = readTravel(uuid).fold(
+        onSuccess = { t -> t != null && t.first != serverId },
+        onFailure = { true }
+    )
+
     /** (origin, matchId) of a player's trip; success(null) when they are not travelling. */
     private fun readTravel(uuid: UUID): Result<Pair<String, String>?> = redis.getChecked(keyTravel(uuid)).map { raw ->
         raw ?: return@map null

@@ -248,7 +248,7 @@ class BattleCoordinator(
         if (!isStillRegistered(match)) return
         stateManager.updateState(match.id, MatchState.TeamSelection)
         val teams = teamSelectionHandler.handle(match)
-        if (teams == null) {
+        if (teams == null || AbandonoSala.abandonada(match.id)) {
             cancelMatch(match, "Team selection failed")
             return
         }
@@ -257,7 +257,7 @@ class BattleCoordinator(
         if (!isStillRegistered(match)) return
         stateManager.updateState(match.id, MatchState.LeadSelection)
         val leadOrderedTeams = leadSelectionHandler.handle(match, teams)
-        if (leadOrderedTeams == null) {
+        if (leadOrderedTeams == null || AbandonoSala.abandonada(match.id)) {
             cancelMatch(match, "Lead selection failed")
             return
         }
@@ -281,7 +281,7 @@ class BattleCoordinator(
 
     private suspend fun runMatchLifecycle(match: Match) {
         val prepared = prepareHandler.handle(match)
-        if (!prepared) {
+        if (!prepared || AbandonoSala.abandonada(match.id)) {
             cancelMatch(match, "A player disconnected during preparation")
             return
         }
@@ -304,7 +304,7 @@ class BattleCoordinator(
         if (!isStillRegistered(match)) return
         stateManager.updateState(match.id, MatchState.TeamSelection)
         val teams = teamSelectionHandler.handle(match)
-        if (teams == null) {
+        if (teams == null || AbandonoSala.abandonada(match.id)) {
             cancelMatch(match, "Team selection failed")
             return
         }
@@ -313,7 +313,7 @@ class BattleCoordinator(
         if (!isStillRegistered(match)) return
         stateManager.updateState(match.id, MatchState.LeadSelection)
         val leadOrderedTeams = leadSelectionHandler.handle(match, teams)
-        if (leadOrderedTeams == null) {
+        if (leadOrderedTeams == null || AbandonoSala.abandonada(match.id)) {
             cancelMatch(match, "Lead selection failed")
             return
         }
@@ -486,6 +486,7 @@ class BattleCoordinator(
 
                 // Always clean up resources even if handler fails
                 stateManager.unregister(matchId)
+                AbandonoSala.olvida(matchId)
                 arenaManager.setInUse(match.arena.name, false)
                 matchTeams.remove(matchId)
                 closes.release(matchId)
@@ -654,12 +655,15 @@ class BattleCoordinator(
      * 2.4.18 · Telemetry DISCONNECT when a player left during selection (the mark) or a pre-battle step gave up
      * because a player was gone ([MatchAbsence], taken first so it never outlives the match).
      */
-    private fun cancelMatch(match: Match, reason: String) {
+    private fun cancelMatch(match: Match, reasonIn: String) {
+        // 2.4.50 · Left from the room with «Salir»: both players are told who left.
+        val reason = AbandonoSala.motivo(match) ?: reasonIn
         val disconnected = com.gashi.cobbleranked.feature.battle.MatchAbsence.take(match.id)
         // Already closed by endMatch (disconnect, forceend, reaper): its own cleanup ran, and a
         // second pass would restore positions twice and message the winner "match cancelled".
         if (stateManager.getMatch(match.id) == null) {
             CobbleRankedMod.logger.debug("cancelMatch: match ${match.id} is no longer registered, skipping")
+            AbandonoSala.olvida(match.id)
             return
         }
         // Guard: if match is already being ended via endMatch (e.g., disconnect forfeit), skip.
@@ -785,6 +789,10 @@ class BattleCoordinator(
             closes.release(match.id)
             // Global queue: a player who travelled from another region for this match goes home.
             ServiceLocator.globalQueue?.onMatchClosed(match)
+            // 2.4.50 · «Salir» from the room: the leaver's flee penalty and the rival back in the queue.
+            try { AbandonoSala.cerrada(match) } catch (e: Exception) {
+                CobbleRankedMod.logger.warn("[cancelMatch] AbandonoSala failed for ${match.id}: ${e.message}", e)
+            }
         }
     }
 
@@ -817,6 +825,7 @@ class BattleCoordinator(
                 }
                 stateManager.unregister(match.id)
                 closes.forget(match.id)
+                AbandonoSala.olvida(match.id)
                 com.gashi.cobbleranked.feature.battle.MatchAbsence.take(match.id)
                 arenaManager.setInUse(match.arena.name, false)
                 matchTeams.remove(match.id)

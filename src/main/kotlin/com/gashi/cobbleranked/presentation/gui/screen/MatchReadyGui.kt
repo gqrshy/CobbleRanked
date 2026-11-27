@@ -245,27 +245,9 @@ class MatchReadyGui(
 
             // Only apply flee penalty if this player didn't ready
             if (isRanked && !isPlayerReady()) {
+                // 2.4.50 · The same penalty as «Salir» from the room (one place for both).
                 ServiceLocator.modScope.launch {
-                    try {
-                        val seasonName = ServiceLocator.seasonManager?.currentSeason?.name ?: return@launch
-                        val formatStatsRepository = ServiceLocator.formatStatsRepository
-                        val stats = formatStatsRepository.find(player.uuid, matchFormat, seasonName)
-                            ?: FormatStats(player.uuid, matchFormat, seasonName)
-                        val newFleeCount = stats.fleeCount + 1
-                        formatStatsRepository.save(stats.copy(fleeCount = newFleeCount))
-
-                        // Apply queue penalty based on flee count tier
-                        val penaltyConfig = ServiceLocator.config.battle.competitive.fleePenalty
-                        if (penaltyConfig.enabled) {
-                            val penaltyMinutes = penaltyConfig.getPenaltyMinutes(newFleeCount)
-                            if (penaltyMinutes > 0) {
-                                val penaltySeconds = penaltyMinutes * 60L
-                                ServiceLocator.queueManager?.addFleePenalty(player.uuid, penaltySeconds)
-                            }
-                        }
-                    } catch (e: Exception) {
-                        CobbleRankedMod.logger.warn("[MatchReadyGui] Flee count/penalty update failed: ${e.message}", e)
-                    }
+                    com.gashi.cobbleranked.feature.battle.AbandonoSala.castigaHuida(player.uuid, matchFormat, "MatchReadyGui")
                 }
             }
 
@@ -411,6 +393,35 @@ class MatchReadyGui(
             // Clear ready status from Redis
             clearReadyStatusInRedis()
             // Signal result and remove from map
+            pendingResults.remove(player.uuid)?.complete(ReadyResult.CANCELED)
+        }
+    }
+
+    /**
+     * 2.4.50 · This player pressed «Salir» in the room (AbandonoSala, server thread). The screen closes without the
+     * timeout's own penalty and messages: the match's cancel tells both players who left, and AbandonoSala applies the
+     * flee penalty once the match is closed.
+     */
+    fun abandonarDesdeMenu() {
+        if (state.compareAndSet(GuiState.WAITING, GuiState.CLOSED) ||
+            state.compareAndSet(GuiState.READY, GuiState.CLOSED)) {
+            cleanup()
+            val crossServer = ServiceLocator.crossServerManager
+            if (crossServer?.isEnabled == true) {
+                crossServer.publishMatchCanceled(player.uuid, opponentUuid, player.name.string, "abandono")
+            }
+            cerrarPantalla()
+            pendingResults.remove(player.uuid)?.complete(ReadyResult.CANCELED)
+        }
+    }
+
+    /** 2.4.50 · The rival pressed «Salir»: this screen closes; AbandonoSala puts this player back in the queue. */
+    fun rivalAbandono(rival: String) {
+        if (state.compareAndSet(GuiState.WAITING, GuiState.CLOSED) ||
+            state.compareAndSet(GuiState.READY, GuiState.CLOSED)) {
+            cleanup()
+            player.playSound(SoundEvents.BLOCK_ANVIL_LAND, 1.0f, 1.0f)
+            cerrarPantalla()
             pendingResults.remove(player.uuid)?.complete(ReadyResult.CANCELED)
         }
     }

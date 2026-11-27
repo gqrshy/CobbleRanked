@@ -44,6 +44,8 @@ object RankedX3 {
     const val SALA = "sc_ranked_equipo"
     const val PREMIOS = "sc_ranked_premios"
     private const val NO_AHORA = "Ahora no se puede: vuelve a abrir el menú."
+    private const val HUIDA = "Salir ahora cuenta como huida"
+    private const val CANCELA = "Salir cancela la partida"
     private const val TOPE_FILAS = 40
 
     /** Emblem pieces of the kit (Arte `rango_<slug>`); any other rank falls back to the plain `rango`. */
@@ -625,7 +627,7 @@ object RankedX3 {
                 for (i in 0 until n) carta(m, "sc_rkr${i}_", null, 0, oculto = true)
                 m["sc_rk_riv_listo"] = if (MatchReadyGui.getGui(rival)?.isPlayerReady() == true) "1" else "0"
                 m["sc_rk_listo"] = if (gui.isPlayerReady()) "1" else "0"
-                m["sc_rk_aviso"] = if (gui.rankedMenu) "Salir ahora cuenta como huida" else ""
+                m["sc_rk_aviso"] = if (gui.rankedMenu) HUIDA else CANCELA
             }
             is TeamSelectionGui -> {
                 fmt = gui.formatoMenu
@@ -638,7 +640,7 @@ object RankedX3 {
                 Cobblemon.storage.getParty(rp).toList().take(6).forEachIndexed { i, x -> carta(m, "sc_rkr${i}_", x, cap) }
                 m["sc_rk_riv_listo"] = if (TeamSelectionGui.isReady(rival)) "1" else "0"
                 m["sc_rk_listo"] = if (gui.listoMenu) "1" else "0"
-                m["sc_rk_aviso"] = ""
+                m["sc_rk_aviso"] = avisoSalir(u)
             }
             is LeadSelectionGui -> {
                 fmt = gui.formatoMenu; rival = gui.rivalMenu
@@ -651,11 +653,13 @@ object RankedX3 {
                 jugador(rival)?.let { Cobblemon.storage.getParty(it).toList() }?.take(6)?.forEachIndexed { i, x -> carta(m, "sc_rkr${i}_", x, cap) }
                 m["sc_rk_riv_listo"] = if (LeadSelectionGui.isReady(rival)) "1" else "0"
                 m["sc_rk_listo"] = if (gui.isReady()) "1" else "0"
-                m["sc_rk_aviso"] = ""
+                m["sc_rk_aviso"] = avisoSalir(u)
             }
             else -> return null
         }
         m["sc_rk_pasos"] = "1"
+        // 2.4.50 · the server's clock: the mod counts sc_rk_fin against it, not against the player's own clock
+        m["sc_rk_ahora"] = System.currentTimeMillis().toString()
         m["sc_rk_e_fmtn"] = fmt.displayName
         m["sc_rk_riv_nom"] = Fm.texto(RankedMenu.nombreDe(rival), 400)
         val r = rangosSala[u]?.takeIf { it.first == rival }
@@ -663,6 +667,10 @@ object RankedX3 {
         m["sc_rk_riv_rango"] = r?.third ?: ""
         return m
     }
+
+    /** 2.4.50 · The room's «Salir» line: a ranked match counts it as a flee, a casual one only cancels. */
+    private fun avisoSalir(u: UUID): String =
+        if (ServiceLocator.battleCoordinator.getMatchByPlayer(u)?.type == com.gashi.cobbleranked.core.model.match.MatchType.RANKED) HUIDA else CANCELA
 
     private fun nivelCap(f: BattleFormat) = ServiceLocator.seasonManager?.currentPreset?.getFormat(f)?.levelCap ?: 0
 
@@ -832,6 +840,14 @@ object RankedX3 {
                     }
                     else -> responde(ins, false, "Ahora no se puede.")
                 }
+            }
+            // 2.4.50 · «Salir» of the room (after its «¿Seguro?»): the match is cancelled; ranked = a flee
+            "abandonar" -> {
+                val match = ServiceLocator.battleCoordinator.getMatchByPlayer(u)
+                val ranked = match?.type == com.gashi.cobbleranked.core.model.match.MatchType.RANKED
+                val no = com.gashi.cobbleranked.feature.battle.AbandonoSala.abandonar(p)
+                if (no != null) return responde(ins, false, no)
+                responde(ins, true, if (ranked) "Has salido de la partida. Cuenta como huida." else "Has salido de la partida.")
             }
             "premios" -> {
                 if (sub != "reclamar") return responde(ins, false, "Ahora no se puede.")
