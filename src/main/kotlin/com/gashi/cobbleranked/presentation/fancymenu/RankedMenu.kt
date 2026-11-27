@@ -615,6 +615,18 @@ object RankedMenu {
         Fm(player).cerrar()
     }
 
+    /**
+     * 2.4.49 · A step GUI ended and another step follows (ready, team; the lead step still closes: the battle follows). The chest/FancyMenu step is closed as before. An x3 room is no
+     * handled screen: a close packet shuts whatever screen the client shows, so the mod's room closed right under the
+     * next step (team → lead: the lead screen never showed and the leads were picked by timeout). The room follows by
+     * itself (RankedX3 tick: next step, battle, or back to Jugar).
+     */
+    fun cerrarPasoGui(player: ServerPlayerEntity, enMenu: Boolean) {
+        if (enMenu && RankedX3.tieneVisita(player.uuid)) return
+        player.closeHandledScreen()
+        if (enMenu) Fm(player).cerrar()
+    }
+
     fun listo(player: ServerPlayerEntity, gui: MatchReadyGui, abrir: Boolean) {
         if (RankedX3.paso(player, gui, abrir)) return
         if (abrir) navegar(player.uuid) // a late hub/top/mailbox reply must not replace the match screen

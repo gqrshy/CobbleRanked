@@ -443,10 +443,7 @@ class TeamSelectionGui(
         // a stale team-selection screen (allowClose() stops onClosed from re-opening it).
         allowClose()
         ServiceLocator.server?.execute {
-            if (!player.isRemoved) {
-                player.closeHandledScreen()
-                if (enMenu) com.gashi.cobbleranked.presentation.fancymenu.RankedMenu.cerrarPaso(player)
-            }
+            if (!player.isRemoved) com.gashi.cobbleranked.presentation.fancymenu.RankedMenu.cerrarPasoGui(player, enMenu)
         }
     }
 

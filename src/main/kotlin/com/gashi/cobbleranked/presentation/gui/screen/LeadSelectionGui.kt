@@ -306,6 +306,7 @@ class LeadSelectionGui(
         allowClose()
         ServiceLocator.server?.execute {
             if (!player.isRemoved) {
+                // the battle follows the lead step: here the x3 room does close (unlike ready/team, RankedMenu.cerrarPasoGui)
                 player.closeHandledScreen()
                 if (enMenu) com.gashi.cobbleranked.presentation.fancymenu.RankedMenu.cerrarPaso(player)
             }

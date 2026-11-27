@@ -79,8 +79,7 @@ class MatchReadyGui(
     }
 
     private fun cerrarPantalla() {
-        player.closeHandledScreen()
-        if (enMenu) com.gashi.cobbleranked.presentation.fancymenu.RankedMenu.cerrarPaso(player)
+        com.gashi.cobbleranked.presentation.fancymenu.RankedMenu.cerrarPasoGui(player, enMenu)
     }
 
     private fun loadItems() {
