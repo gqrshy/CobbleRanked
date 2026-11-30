@@ -452,10 +452,15 @@ class QueueManager(
         val server = ServiceLocator.server ?: return
         val limit = ServiceLocator.config.battle.antiWinTrade
         val waiting = lock.withLock { queues.values.flatMap { it }.toList() }
+        pairLimitNoticed.keys.retainAll(waiting.mapTo(HashSet()) { it.uuid })
+        // Rivals may be searching from the other region.
+        val rivals = waiting + ServiceLocator.globalQueue?.waitingSnapshot.orEmpty()
         val now = Instant.now()
         waiting.forEach { entry ->
             if (Duration.between(entry.joinedAt, now).seconds < 30) return@forEach
-            if (pairLimitNoticed[entry.uuid] == entry.joinedAt || !PairLimit.hasBlockedRival(entry.uuid)) return@forEach
+            if (pairLimitNoticed[entry.uuid] == entry.joinedAt) return@forEach
+            // Only when someone who would otherwise play is being skipped right now.
+            if (!PairLimit.skipsAWaitingRival(entry, rivals) { matchmakingService.isEloCompatible(entry, it) }) return@forEach
             pairLimitNoticed[entry.uuid] = entry.joinedAt
             server.execute {
                 server.playerManager.getPlayer(entry.uuid)?.sendMessage(

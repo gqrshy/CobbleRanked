@@ -2,6 +2,7 @@ package com.gashi.cobbleranked.feature.battle
 
 import com.gashi.cobbleranked.CobbleRankedMod
 import com.gashi.cobbleranked.ServiceLocator
+import com.gashi.cobbleranked.core.service.QueueEntry
 import java.util.UUID
 
 /**
@@ -39,10 +40,15 @@ object PairLimit {
     fun isBlocked(a: UUID, b: UUID, now: Long = System.currentTimeMillis()): Boolean =
         (blocked[key(a.toString(), b.toString())] ?: 0L) > now
 
-    /** True when [uuid] has at least one rival the queue is currently skipping. */
-    fun hasBlockedRival(uuid: UUID, now: Long = System.currentTimeMillis()): Boolean {
-        val id = uuid.toString()
-        return blocked.any { (pair, until) -> until > now && (pair.first == id || pair.second == id) }
+    /** True when somebody in [waiting] would be a rival for [entry] and only the limit keeps them apart. */
+    fun skipsAWaitingRival(
+        entry: QueueEntry,
+        waiting: List<QueueEntry>,
+        now: Long = System.currentTimeMillis(),
+        eloCompatible: (QueueEntry) -> Boolean
+    ): Boolean = waiting.any {
+        it.uuid != entry.uuid && it.format == entry.format && it.isRanked == entry.isRanked &&
+            isBlocked(entry.uuid, it.uuid, now) && eloCompatible(it)
     }
 
     suspend fun refresh() {

@@ -257,7 +257,8 @@ object WinTradeGuard {
                 // retried later instead of marking the schema ready without its indexes.
                 for (indexSql in listOf(
                     "CREATE INDEX idx_${scope}_wt_pair ON ${logT(scope)}(uuid_a, uuid_b, created_at)",
-                    "CREATE INDEX idx_${scope}_wt_season ON ${logT(scope)}(season_name, voided)"
+                    "CREATE INDEX idx_${scope}_wt_season ON ${logT(scope)}(season_name, voided)",
+                    "CREATE INDEX idx_${scope}_wt_created ON ${logT(scope)}(created_at)"
                 )) {
                     try { ddl(st, job, indexSql) } catch (e: java.sql.SQLException) {
                         if (!isIndexAlreadyThere(e)) throw e

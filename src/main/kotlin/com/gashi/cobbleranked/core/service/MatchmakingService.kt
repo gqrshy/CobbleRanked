@@ -23,7 +23,12 @@ data class MatchPair(
 )
 
 interface MatchmakingService {
-    fun findMatch(queue: List<QueueEntry>, format: BattleFormat): MatchPair?
+    /** [canPlay]: extra condition of the caller (the shared queue: one of the two has a free arena). */
+    fun findMatch(
+        queue: List<QueueEntry>,
+        format: BattleFormat,
+        canPlay: (QueueEntry, QueueEntry) -> Boolean = { _, _ -> true }
+    ): MatchPair?
     fun isEloCompatible(entry1: QueueEntry, entry2: QueueEntry): Boolean
 }
 
@@ -36,7 +41,11 @@ class DefaultMatchmakingService(
     }
 ) : MatchmakingService {
 
-    override fun findMatch(queue: List<QueueEntry>, format: BattleFormat): MatchPair? {
+    override fun findMatch(
+        queue: List<QueueEntry>,
+        format: BattleFormat,
+        canPlay: (QueueEntry, QueueEntry) -> Boolean
+    ): MatchPair? {
         val battleStateManager = com.gashi.cobbleranked.ServiceLocator.battleStateManager
         val eligible = if (battleStateManager != null) {
             queue.filter { it.format == format && !battleStateManager.isInMatch(it.uuid) }
@@ -47,37 +56,40 @@ class DefaultMatchmakingService(
         val candidates = eligible.sortedBy { it.joinedAt }
 
         val rankedCandidates = candidates.filter { it.isRanked }
-        val rankedMatch = findMatchAmong(rankedCandidates)
+        val rankedMatch = findMatchAmong(rankedCandidates, canPlay)
         if (rankedMatch != null) return rankedMatch
 
         val casualCandidates = candidates.filter { !it.isRanked }
-        return findMatchAmong(casualCandidates)
+        return findMatchAmong(casualCandidates, canPlay)
     }
 
-    private fun findMatchAmong(candidates: List<QueueEntry>): MatchPair? {
+    private fun findMatchAmong(
+        candidates: List<QueueEntry>,
+        canPlay: (QueueEntry, QueueEntry) -> Boolean
+    ): MatchPair? {
         if (candidates.size < 2) return null
 
         val tracker = if (config.recentOpponentAvoidance.enabled) recentOpponentTracker else null
 
+        // Every pair that could play right now, oldest searches first.
+        val playable = ArrayList<Pair<QueueEntry, QueueEntry>>()
         for (i in candidates.indices) {
             for (j in i + 1 until candidates.size) {
-                if (isEloCompatible(candidates[i], candidates[j])) {
-                    if (pairBlocked(candidates[i].uuid, candidates[j].uuid)) continue
-                    // Check recent opponent avoidance
-                    if (tracker != null) {
-                        val waitTime = Duration.between(candidates[i].joinedAt, Instant.now()).seconds
-                        if (tracker.areRecentOpponents(
-                                candidates[i].uuid,
-                                candidates[j].uuid,
-                                candidates.size,
-                                waitTime
-                            )) {
-                            continue // Skip recent opponents
-                        }
-                    }
-                    return MatchPair(candidates[i], candidates[j])
-                }
+                val a = candidates[i]
+                val b = candidates[j]
+                if (isEloCompatible(a, b) && !pairBlocked(a.uuid, b.uuid) && canPlay(a, b)) playable += a to b
             }
+        }
+        // The recent-opponent rule only holds a pair back while the queue offers alternatives: players
+        // nobody can be paired with do not count.
+        val matchable = playable.flatMapTo(HashSet()) { listOf(it.first.uuid, it.second.uuid) }.size
+
+        for ((a, b) in playable) {
+            if (tracker != null) {
+                val waitTime = Duration.between(a.joinedAt, Instant.now()).seconds
+                if (tracker.areRecentOpponents(a.uuid, b.uuid, matchable, waitTime)) continue // Skip recent opponents
+            }
+            return MatchPair(a, b)
         }
         return null
     }

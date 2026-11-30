@@ -2,6 +2,7 @@ package com.gashi.cobbleranked.feature.global
 
 import com.gashi.cobbleranked.CobbleRankedMod
 import com.gashi.cobbleranked.ServiceLocator
+import com.gashi.cobbleranked.feature.battle.PairLimit
 import com.gashi.cobbleranked.core.model.BattleFormat
 import com.gashi.cobbleranked.core.model.match.Match
 import com.gashi.cobbleranked.core.service.MatchPair
@@ -111,6 +112,10 @@ class GlobalQueueService(
 
     /** Snapshot of the shared queue for GUIs (size per format+type), refreshed every second off-thread. */
     @Volatile private var queueSizes: Map<Pair<BattleFormat, Boolean>, Int> = emptyMap()
+
+    /** Same snapshot, entry by entry: who is searching in any region (for the pair-limit notice). */
+    @Volatile var waitingSnapshot: List<QueueEntry> = emptyList()
+        private set
 
     /** Host side: players we are waiting for, by traveller UUID. */
     private val pendingArrivals = ConcurrentHashMap<UUID, PendingArrival>()
@@ -279,7 +284,9 @@ class GlobalQueueService(
     }
 
     private fun refreshSnapshot() {
-        queueSizes = loadQueue().groupingBy { it.format to it.ranked }.eachCount()
+        val queue = loadQueue()
+        queueSizes = queue.groupingBy { it.format to it.ranked }.eachCount()
+        waitingSnapshot = queue.map { it.toQueueEntry() }
     }
 
     private fun tryMatchmaking() {
@@ -300,7 +307,12 @@ class GlobalQueueService(
             for (pool in pools) {
                 if (pool.size < 2) continue
                 val byUuid = pool.associateBy { it.uuid }
-                val pair = ServiceLocator.matchmakingService.findMatch(pool.map { it.toQueueEntry() }, format) ?: continue
+                // Only pairs somebody can host: otherwise the same hostless pair would be picked again and again
+                // while another one with a free arena keeps waiting.
+                fun hasHost(x: QueueEntry, y: QueueEntry) =
+                    listOfNotNull(byUuid[x.uuid]?.server, byUuid[y.uuid]?.server).any { (freeArenas[it] ?: 0) > 0 }
+                val pair = ServiceLocator.matchmakingService
+                    .findMatch(pool.map { it.toQueueEntry() }, format, ::hasHost) ?: continue
                 val a = byUuid[pair.player1.uuid] ?: continue
                 val b = byUuid[pair.player2.uuid] ?: continue
                 val host = listOf(a.server, b.server).distinct().filter { (freeArenas[it] ?: 0) > 0 }.randomOrNull() ?: continue
@@ -372,6 +384,13 @@ class GlobalQueueService(
         val b = parseParty(msg.getAsJsonObject("b"))
         val mine = listOf(a, b).filter { it.server == serverId }
         if (mine.isEmpty()) return
+
+        // A region still on an older version (staggered restarts) may announce a pair at its limit.
+        if (PairLimit.isBlocked(a.uuid, b.uuid)) {
+            log.info("[GlobalQueue] Match $matchId refused: ${a.name} and ${b.name} used their rewarded matches")
+            publishCancel(matchId, "ya jugaron el máximo de partidas entre sí", listOf(a.uuid, b.uuid))
+            return
+        }
 
         // All our players leave the local queue together, atomically with local pairing, or none does.
         val offline = mine.firstOrNull { server.playerManager.getPlayer(it.uuid) == null }

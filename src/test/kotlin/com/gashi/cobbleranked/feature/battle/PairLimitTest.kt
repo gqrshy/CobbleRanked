@@ -3,6 +3,7 @@ package com.gashi.cobbleranked.feature.battle
 import com.gashi.cobbleranked.core.model.BattleFormat
 import com.gashi.cobbleranked.core.service.DefaultMatchmakingService
 import com.gashi.cobbleranked.core.service.QueueEntry
+import com.gashi.cobbleranked.feature.queue.RecentOpponentTracker
 import com.gashi.cobbleranked.infrastructure.config.model.MatchmakingConfig
 import java.time.Instant
 import java.util.UUID
@@ -66,9 +67,46 @@ class PairLimitTest {
         PairLimit.replaceForTest(PairLimit.compute(rows, now, day, 3))
         assertTrue(PairLimit.isBlocked(a, b, now))
         assertTrue(PairLimit.isBlocked(b, a, now))
-        assertTrue(PairLimit.hasBlockedRival(b, now))
         assertFalse(PairLimit.isBlocked(a, b, now + 22 * hour))
-        assertFalse(PairLimit.hasBlockedRival(a, now + 22 * hour))
+    }
+
+    @Test
+    fun noticeOnlyWhenABlockedRivalIsSearchingTheSameMode() {
+        val a = entry(UUID.randomUUID(), 40)
+        val b = entry(UUID.randomUUID(), 5)
+        val key = listOf(a.uuid.toString(), b.uuid.toString()).sorted()
+        PairLimit.replaceForTest(mapOf((key[0] to key[1]) to now + hour))
+        assertTrue(PairLimit.skipsAWaitingRival(a, listOf(a, b), now) { true })
+        assertFalse(PairLimit.skipsAWaitingRival(a, listOf(a), now) { true })
+        assertFalse(PairLimit.skipsAWaitingRival(a, listOf(a, b.copy(isRanked = false)), now) { true })
+        assertFalse(PairLimit.skipsAWaitingRival(a, listOf(a, b), now) { false })
+    }
+
+    @Test
+    fun aPairNobodyCanHostDoesNotHoldBackTheNextOne() {
+        val a = entry(UUID.randomUUID(), 90)
+        val b = entry(UUID.randomUUID(), 80)
+        val c = entry(UUID.randomUUID(), 10)
+        val service = DefaultMatchmakingService(MatchmakingConfig(), null) { _, _ -> false }
+        // Only pairs with b have a free arena.
+        val pair = service.findMatch(listOf(a, b, c), BattleFormat.SINGLES) { x, y -> x.uuid == b.uuid || y.uuid == b.uuid }!!
+        assertEquals(setOf(a.uuid, b.uuid), setOf(pair.player1.uuid, pair.player2.uuid))
+    }
+
+    @Test
+    fun playersNobodyCanPlayDoNotMakeTheRecentRivalRuleStrict() {
+        val a = entry(UUID.randomUUID(), 20)
+        val b = entry(UUID.randomUUID(), 15)
+        val c = entry(UUID.randomUUID(), 10)
+        val d = entry(UUID.randomUUID(), 5)
+        val tracker = RecentOpponentTracker(minimumQueueSize = 4, relaxAfterSeconds = 60)
+        tracker.recordBattle(a.uuid, b.uuid)
+        // c and d can play nobody, so the queue really holds two players.
+        val service = DefaultMatchmakingService(MatchmakingConfig(), tracker) { x, y ->
+            setOf(x, y) != setOf(a.uuid, b.uuid)
+        }
+        val pair = service.findMatch(listOf(a, b, c, d), BattleFormat.SINGLES)!!
+        assertEquals(setOf(a.uuid, b.uuid), setOf(pair.player1.uuid, pair.player2.uuid))
     }
 
     private fun entry(id: UUID, secondsAgo: Long, ranked: Boolean = true) =
