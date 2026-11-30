@@ -181,6 +181,30 @@ object WinTradeGuard {
         return (all[mustExpire - 1] + windowMs - now).coerceAtLeast(0)
     }
 
+    /**
+     * Matches of every pair inside the rolling window, for the queue ([PairLimit]). Same rows the
+     * verdict counts (voided ones too). Null = no answer in time: the caller keeps what it had.
+     * Empty when the repeat rule is off.
+     */
+    internal suspend fun recentPairMatches(): List<PairLimit.Played>? {
+        val c = cfg
+        if (!c.enabled || c.maxMatchesPerPair <= 0) return emptyList()
+        val scope = logScope() ?: return emptyList()
+        val db = sqlDb() ?: return emptyList()
+        ensureSchema(db, scope)
+        val since = System.currentTimeMillis() - c.windowHours.coerceAtLeast(1) * 3_600_000L
+        return awaitOrCancel(PAIR_READ_TIMEOUT_MS + 500L) {
+            boundedRead(db, PAIR_READ_TIMEOUT_MS) { conn ->
+                conn.listWithin(
+                    "SELECT uuid_a, uuid_b, created_at FROM ${logT(scope)} WHERE created_at > ?",
+                    PAIR_READ_TIMEOUT_MS / 1000, since
+                ) { rs -> PairLimit.Played(rs.getString("uuid_a"), rs.getString("uuid_b"), rs.getLong("created_at")) }
+            }
+        }
+    }
+
+    private const val PAIR_READ_TIMEOUT_MS = 3_000
+
     private fun sqlDb(): SqlDatabase? = ServiceLocator.database as? SqlDatabase
 
     private fun isMySql(db: SqlDatabase) = db.dialect is MySqlDialect

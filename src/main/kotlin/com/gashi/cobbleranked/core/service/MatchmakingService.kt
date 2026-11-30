@@ -29,7 +29,11 @@ interface MatchmakingService {
 
 class DefaultMatchmakingService(
     private val config: MatchmakingConfig,
-    private val recentOpponentTracker: RecentOpponentTracker? = null
+    private val recentOpponentTracker: RecentOpponentTracker? = null,
+    /** Pairs at their rewarded-match limit are never matched, ranked or casual. */
+    private val pairBlocked: (UUID, UUID) -> Boolean = { a, b ->
+        com.gashi.cobbleranked.feature.battle.PairLimit.isBlocked(a, b)
+    }
 ) : MatchmakingService {
 
     override fun findMatch(queue: List<QueueEntry>, format: BattleFormat): MatchPair? {
@@ -58,6 +62,7 @@ class DefaultMatchmakingService(
         for (i in candidates.indices) {
             for (j in i + 1 until candidates.size) {
                 if (isEloCompatible(candidates[i], candidates[j])) {
+                    if (pairBlocked(candidates[i].uuid, candidates[j].uuid)) continue
                     // Check recent opponent avoidance
                     if (tracker != null) {
                         val waitTime = Duration.between(candidates[i].joinedAt, Instant.now()).seconds

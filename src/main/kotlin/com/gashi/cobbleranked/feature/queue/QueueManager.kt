@@ -7,6 +7,7 @@ import com.gashi.cobbleranked.core.model.player.FormatStats
 import com.gashi.cobbleranked.core.service.MatchPair
 import com.gashi.cobbleranked.core.service.MatchmakingService
 import com.gashi.cobbleranked.core.service.QueueEntry
+import com.gashi.cobbleranked.feature.battle.PairLimit
 import com.gashi.cobbleranked.feature.restriction.RestrictionLevel
 import com.gashi.cobbleranked.feature.restriction.RestrictionService
 import com.gashi.cobbleranked.infrastructure.lang.LangService
@@ -41,8 +42,12 @@ class QueueManager(
     private var onMatchFound: ((MatchPair) -> Boolean)? = null
     private var updateJob: Job? = null
     private var fleeDecayJob: Job? = null
+    private var pairLimitJob: Job? = null
+    // Search (player + join time) already told why some rivals are skipped.
+    private val pairLimitNoticed = ConcurrentHashMap<UUID, Instant>()
 
     init {
+        startPairLimitTask()
         startQueueUpdateTask()
         startFleeDecayTask()
     }
@@ -432,7 +437,39 @@ class QueueManager(
         }
     }
 
+    /** Keeps [PairLimit] fresh; every server needs it, any of them may be pairing the shared queue. */
+    private fun startPairLimitTask() {
+        pairLimitJob = ServiceLocator.modScope.launch {
+            while (isActive) {
+                PairLimit.refresh()
+                delay(PairLimit.REFRESH_MS)
+            }
+        }
+    }
+
+    /** Once per search, after 30 s: explains why the queue may be waiting with a rival in it. */
+    private fun maybeExplainPairLimit() {
+        val server = ServiceLocator.server ?: return
+        val limit = ServiceLocator.config.battle.antiWinTrade
+        val waiting = lock.withLock { queues.values.flatMap { it }.toList() }
+        val now = Instant.now()
+        waiting.forEach { entry ->
+            if (Duration.between(entry.joinedAt, now).seconds < 30) return@forEach
+            if (pairLimitNoticed[entry.uuid] == entry.joinedAt || !PairLimit.hasBlockedRival(entry.uuid)) return@forEach
+            pairLimitNoticed[entry.uuid] = entry.joinedAt
+            server.execute {
+                server.playerManager.getPlayer(entry.uuid)?.sendMessage(
+                    net.minecraft.text.Text.literal(
+                        "§a[Ranked] §7No te emparejamos con rivales con los que ya jugaste §e${limit.maxMatchesPerPair}§7 " +
+                            "partidas en §e${limit.windowHours} h§7. Buscamos a otro."
+                    ), false
+                )
+            }
+        }
+    }
+
     private fun updateQueueDisplay() {
+        maybeExplainPairLimit()
         // Runs every second; the reminder has its own enabled-check + cooldown so this is cheap.
         maybeAnnounceQueueReminders()
         if (!ServiceLocator.config.battle.announcements.showActionbarWhileQueued) return
@@ -503,6 +540,7 @@ class QueueManager(
     fun shutdown() {
         updateJob?.cancel()
         fleeDecayJob?.cancel()
+        pairLimitJob?.cancel()
         lock.withLock {
             // Clear restrictions for all queued players
             queues.values.flatMap { it }.forEach { entry ->
