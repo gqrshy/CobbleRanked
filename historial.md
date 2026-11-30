@@ -1,5 +1,13 @@
 # historial · CobbleRanked
 
+## 2026-11-30 11:55 (hora RD) · 2.4.54: la cola no junta a dos que ya gastaron sus 3 partidas de 24 h
+- **Pedido** (Felix): que el emparejamiento no vuelva a juntar a quienes ya tienen el límite (salía «PARTIDA SIN PREMIOS» y sumaba anuladas).
+- **Cambio** (rama fix/pareja-cola: fc04fae, 7590f2f, 94e524c): PairLimit (lista cada 3 s) excluye la pareja en cola local y compartida, ranked y casual; aviso a los 30 s si hay un rival saltado; índice por created_at. La misma IP no se excluye.
+- **Verificado:** 251 tests; Pruebas 2.4.54 (reiniciado 11:37 RD, vacío): carga sin avisos de WinTrade/PairLimit e índice idx_pruebas_wt_created creado en la base real. Sin prueba con dos jugadores (la copia local la usa otra conversación).
+- **Codex:** cierre 1 SIGUE. Queda H1: en los ~10 min entre el reinicio de Kanto y el de Kalos, la Kalos vieja puede juntar a dos suyos con límite (igual que hoy; el código nuevo no puede impedirlo). Aplazados H3 y H7 (para-despues.md); H8 (test) arreglado.
+- **ELO:** analizadas las 5 temporadas (top 1 entre ~1500 y 1660); propuesta de más ELO y umbrales más bajos pendiente de decisión de Felix. Nada cambiado.
+Cierre: queda abierta — Felix decide H1 (armar Kanto/Kalos) y los números de ELO; lo tiene la conversación «Corregir emparejamiento en rankeds».
+
 ## 2026-11-27 20:20 UTC · 2.4.52: Salir en la cuenta atrás, vuelta a cola tras tiempo agotado con la regla de visitantes, posición del desconectado · ARMADO (sustituye a la 2.4.50)
 - **Pedido** (Felix «Corrígelo para el reinicio»): arreglar los dos casos que se dejaron para después en la 2.4.50.
 - **Cambio** 9a6cc15 (2.4.51): `AbandonoSala.preparada` y `enCuentaAtras` hacen que Salir valga en la cuenta atrás de la arena, y el ciclo de vida cancela antes de TeamSelection. La vuelta a cola tras tiempo agotado ahora usa `AbandonoSala.vuelveACola` (visitantes y comprobaciones) y se borra `requeueAfterCancel`. **2.4.52**: `cancelMatch` (mismo servidor) ya no borra la posición guardada de un jugador desconectado; al entrar se le devuelve a su sitio (H8 de Codex). 242 tests.
