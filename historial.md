@@ -11,7 +11,7 @@
 - Escrito en `config/cobbleranked/elo.yaml` y `rewards.yaml` de Pruebas (recargado, OK), Kanto y KalosFabric (**sin recargar**: entra con el reinicio). Copias `*.antes-elo-20261130`; herramienta `E:/tmp/ranked-pareja/elo.py`.
 - **Premios de rango saltados (16 jugadores, 35 premios): Felix decide NO entregarlos.** No usar `/rankedadmin rewards requeue` con ellos. Se cobran los rangos que suban desde ahora; los hitos bajados se pueden reclamar.
 - Visto y no tocado: el lore de doubles_1400_elo dice «Singles»; el de doubles_1800_elo dice «1 Llave Evento» y entrega llave_megapiedra.
-Cierre: queda abierta — comprobar tras el reinicio del 01-12 (03:30/03:40 RD): 2.4.54 y ELO nuevo en Kanto/Kalos, índice idx_red_wt_created y, si todo va bien, git a main con tag prod-2.4.54; lo tiene la conversación «Corregir emparejamiento en rankeds».
+Cierre: queda abierta — comprobar tras el reinicio del 01-12 (03:30/03:40 RD): 2.4.54 y ELO nuevo en Kanto/Kalos, índice idx_red_wt_created y, si todo va bien, git a main con tag prod-2.4.54; lo hace esta conversación («Corregir emparejamiento en rankeds»), con la comprobación programada a las 03:55 RD (E:/tmp/ranked-pareja/watch-restart.cjs).
 
 ## 2026-11-27 20:20 UTC · 2.4.52: Salir en la cuenta atrás, vuelta a cola tras tiempo agotado con la regla de visitantes, posición del desconectado · ARMADO (sustituye a la 2.4.50)
 - **Pedido** (Felix «Corrígelo para el reinicio»): arreglar los dos casos que se dejaron para después en la 2.4.50.
