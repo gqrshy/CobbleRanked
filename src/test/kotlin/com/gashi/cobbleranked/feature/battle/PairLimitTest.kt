@@ -88,9 +88,9 @@ class PairLimitTest {
         val b = entry(UUID.randomUUID(), 80)
         val c = entry(UUID.randomUUID(), 10)
         val service = DefaultMatchmakingService(MatchmakingConfig(), null) { _, _ -> false }
-        // Only pairs with b have a free arena.
-        val pair = service.findMatch(listOf(a, b, c), BattleFormat.SINGLES) { x, y -> x.uuid == b.uuid || y.uuid == b.uuid }!!
-        assertEquals(setOf(a.uuid, b.uuid), setOf(pair.player1.uuid, pair.player2.uuid))
+        // Only pairs with c have a free arena, so the oldest pair (a, b) has no host.
+        val pair = service.findMatch(listOf(a, b, c), BattleFormat.SINGLES) { x, y -> x.uuid == c.uuid || y.uuid == c.uuid }!!
+        assertEquals(setOf(a.uuid, c.uuid), setOf(pair.player1.uuid, pair.player2.uuid))
     }
 
     @Test
