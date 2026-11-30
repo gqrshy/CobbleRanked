@@ -6,7 +6,12 @@
 - **Verificado:** 251 tests; Pruebas 2.4.54 (reiniciado 11:37 RD, vacío): carga sin avisos de WinTrade/PairLimit e índice idx_pruebas_wt_created creado en la base real. Sin prueba con dos jugadores (la copia local la usa otra conversación).
 - **Codex:** cierre 1 SIGUE. Queda H1: en los ~10 min entre el reinicio de Kanto y el de Kalos, la Kalos vieja puede juntar a dos suyos con límite (igual que hoy; el código nuevo no puede impedirlo). Aplazados H3 y H7 (para-despues.md); H8 (test) arreglado.
 - **ELO:** analizadas las 5 temporadas (top 1 entre ~1500 y 1660); propuesta de más ELO y umbrales más bajos pendiente de decisión de Felix. Nada cambiado.
-Cierre: queda abierta — Felix decide H1 (armar Kanto/Kalos) y los números de ELO; lo tiene la conversación «Corregir emparejamiento en rankeds».
+- **11:47 RD, decisiones de Felix:** 2.4.54 **ARMADO** en Kanto y KalosFabric (`plan-ranked2454-*`); acepta el H1 de Codex (~10 min entre los dos reinicios).
+- **ELO (Felix: las dos cosas, en la temporada 5):** escalera 1000-2200 (Evolución I 1250 … Pseudo Legendario 1540, Variocolor 1600, Origen 2200); K ≤1500 48→60, ≤1700 36→44; hitos 1600→1500 y 1800→1650 (ids sin cambiar), el de 2000 con SCC igual. Motivo: el top de cada temporada queda en 1550-1650.
+- Escrito en `config/cobbleranked/elo.yaml` y `rewards.yaml` de Pruebas (recargado, OK), Kanto y KalosFabric (**sin recargar**: entra con el reinicio). Copias `*.antes-elo-20261130`; herramienta `E:/tmp/ranked-pareja/elo.py`.
+- **Premios de rango saltados (16 jugadores, 35 premios): Felix decide NO entregarlos.** No usar `/rankedadmin rewards requeue` con ellos. Se cobran los rangos que suban desde ahora; los hitos bajados se pueden reclamar.
+- Visto y no tocado: el lore de doubles_1400_elo dice «Singles»; el de doubles_1800_elo dice «1 Llave Evento» y entrega llave_megapiedra.
+Cierre: queda abierta — comprobar tras el reinicio del 01-12 (03:30/03:40 RD): 2.4.54 y ELO nuevo en Kanto/Kalos, índice idx_red_wt_created y, si todo va bien, git a main con tag prod-2.4.54; lo tiene la conversación «Corregir emparejamiento en rankeds».
 
 ## 2026-11-27 20:20 UTC · 2.4.52: Salir en la cuenta atrás, vuelta a cola tras tiempo agotado con la regla de visitantes, posición del desconectado · ARMADO (sustituye a la 2.4.50)
 - **Pedido** (Felix «Corrígelo para el reinicio»): arreglar los dos casos que se dejaron para después en la 2.4.50.
