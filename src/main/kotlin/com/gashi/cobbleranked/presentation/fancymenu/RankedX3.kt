@@ -275,7 +275,8 @@ object RankedX3 {
             "premios" -> { a.getOrNull(2)?.let { fijaFormato(p, it) }; listOf("premios", tipoPremios(a.getOrNull(1))) }
             "buzon" -> if (a.size <= 2 && a.getOrNull(1)?.toIntOrNull() != null || a.size == 1) listOf("premios", "buzon") else return false
             // the kit's queue button only shows «En cola…»: leaving is this chat command, named in the join answer
-            "salir" -> { saleDeCola(p); emptyList() }
+            // 2.4.57 · only the bare leave goes to Jugar: «salir casual/competitivo» come from a queue screen, whose handler reopens it
+            "salir" -> if (a.size > 1) return false else { saleDeCola(p); emptyList() }
             // 2.4.55 · the old /ranked menu <format> (chat history, FancyMenu sc_ranked tabs): Jugar on that format
             else -> if (deKit(a[0]) in RankedMenu.formatos()) { fijaFormato(p, a[0]); emptyList() } else return false
         }

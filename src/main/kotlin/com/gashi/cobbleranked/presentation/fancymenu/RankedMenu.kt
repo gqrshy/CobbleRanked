@@ -452,7 +452,7 @@ object RankedMenu {
             }
             fm.set(c + "st", st)
             fm.set(c + "n", if (st == "buscando") "Cola: $tamano" else "En cola: $tamano")
-            if (st != "invalido") fm.set(c + "eq", "Equipo: ${party.size} válidos")
+            if (st != "invalido") fm.set(c + "eq", "${party.size}/6 válidos")
             if (st == "buscando") fm.set(c + "t", "Buscando... ${reloj(entry!!.joinedAt)}")
         }
         if (entry != null) viendoCola[player.uuid] = modo else viendoCola.remove(player.uuid)

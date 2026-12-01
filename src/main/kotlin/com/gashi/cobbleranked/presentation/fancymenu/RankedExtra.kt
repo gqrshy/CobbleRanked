@@ -283,6 +283,7 @@ object RankedExtra {
                 }
                 fm.set("sc_rk_c_varias", np > 1)
                 fm.set("sc_rk_c_pagtxt", "${pag + 1}/$np")
+                fm.set("sc_rk_c_pag", pag.toString()) // 2.4.57 · Cancelar of the purchase dialog comes back to this tab and page
                 fm.set("sc_rk_c_ant", ((pag - 1 + np) % np).toString())
                 fm.set("sc_rk_c_sig", ((pag + 1) % np).toString())
                 if (aviso != null) fm.aviso(aviso.first, aviso.second.split("%n%"), "sc_ranked_cosmeticos")
