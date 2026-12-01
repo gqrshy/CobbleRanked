@@ -1677,9 +1677,13 @@ object RankedMenu {
             val e = lista.getOrNull(pag * 6 + k)
             fm.set(c + "hay", e != null)
             if (e == null) continue
-            fm.set(c + "tipo", e.tipo); fm.set(c + "item", e.item); fm.set(c + "nbt", e.nbt)
+            // 2.4.55 · the mod's fallback screen (kit ranked_v) draws one item and one name per row: a poke row names its
+            // model item, and «clave» always holds this row's name (key or plain text) so a stale value never shows.
+            // FancyMenu's screen draws poke rows with its own model item and reads «nombre» while loc=0: unchanged.
+            fm.set(c + "tipo", e.tipo); fm.set(c + "item", if (e.tipo == "poke") "cobblemon:pokemon_model" else e.item); fm.set(c + "nbt", e.nbt)
             fm.set(c + "loc", e.clave != null)
-            if (e.clave != null) fm.set(c + "clave", e.clave) else fm.set(c + "nombre", e.nombre)
+            fm.set(c + "clave", e.clave ?: e.nombre)
+            if (e.clave == null) fm.set(c + "nombre", e.nombre)
             fm.set(c + "estado", e.estado)
         }
         paginador(fm, "sc_rk_n", pag, np)

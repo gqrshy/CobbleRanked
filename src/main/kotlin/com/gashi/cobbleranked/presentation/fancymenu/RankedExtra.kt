@@ -189,8 +189,11 @@ object RankedExtra {
         }
     }
 
-    /** Plain /ranked and /casual open the screens for players who used them here and whose client has FancyMenu. */
-    fun usaPantallas(p: ServerPlayerEntity): Boolean = conocido(p.uuid) && Fm.tieneFancyMenu(p)
+    /**
+     * Plain /ranked and /casual open the screens for players who used them here and whose client has FancyMenu. 2.4.55 ·
+     * also for a client whose mod draws the screens (x3 capable): /casual missions gave such a player the old chest.
+     */
+    fun usaPantallas(p: ServerPlayerEntity): Boolean = (conocido(p.uuid) || RankedX3.capaz(p)) && Fm.tieneFancyMenu(p)
 
     // ================================================================ combat effects shop
 

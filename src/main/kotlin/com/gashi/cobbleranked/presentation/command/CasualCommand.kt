@@ -26,7 +26,8 @@ object CasualCommand {
                         return@executes Command.SINGLE_SUCCESS
                     }
 
-                    // 2.1.1: players who use our FancyMenu screens (and have FancyMenu) get the casual queue screen
+                    // 2.1.1: players who use our FancyMenu screens (and have FancyMenu) get the casual queue screen; 2.4.55: an
+                    // x3-capable mod too, which draws it (kit ranked_v, with its Misiones button)
                     if (com.gashi.cobbleranked.presentation.fancymenu.RankedExtra.usaPantallas(player)) {
                         com.gashi.cobbleranked.presentation.fancymenu.RankedMenu.comando(player, listOf("cola", "casual"))
                         return@executes Command.SINGLE_SUCCESS

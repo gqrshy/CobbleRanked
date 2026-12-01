@@ -261,7 +261,8 @@ object RankedX3 {
     // ================================================================ routes
 
     /**
-     * Plain `/ranked`, `/ranked menu` and unmarked `/ranked menu premios|buzon …` of a capable player: the x3 screen.
+     * Plain `/ranked`, `/ranked menu` and unmarked `/ranked menu premios|buzon|<format> …` of a capable
+     * player: the x3 screen.
      * False = not for x3 (no capable mod, a match step waiting, no permission, another route): the routes of today.
      */
     fun abreRuta(p: ServerPlayerEntity, args: List<String>): Boolean {
@@ -275,7 +276,8 @@ object RankedX3 {
             "buzon" -> if (a.size <= 2 && a.getOrNull(1)?.toIntOrNull() != null || a.size == 1) listOf("premios", "buzon") else return false
             // the kit's queue button only shows «En cola…»: leaving is this chat command, named in the join answer
             "salir" -> { saleDeCola(p); emptyList() }
-            else -> return false
+            // 2.4.55 · the old /ranked menu <format> (chat history, FancyMenu sc_ranked tabs): Jugar on that format
+            else -> if (deKit(a[0]) in RankedMenu.formatos()) { fijaFormato(p, a[0]); emptyList() } else return false
         }
         carga(p, ruta, true)
         return true
