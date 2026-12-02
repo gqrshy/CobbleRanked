@@ -1406,7 +1406,7 @@ object RankedMenu {
 
     /** A real prize row on a server that may not pay it (Pruebas): still pending, only refused here. */
     // 2.3.19: milestones too (claimed_milestones is shared with production)
-    private fun bloqueadaAqui(p: Pendiente): Boolean {
+    internal fun bloqueadaAqui(p: Pendiente): Boolean {
         // 2.4.27 · a stored overflow row is paid on the scope that stored it, payout server or not
         if (p is Pendiente.Fila && com.gashi.cobbleranked.feature.reward.EntregaPremios.esSobrante(p.reward.id))
             return !com.gashi.cobbleranked.feature.reward.EntregaPremios.cobrableAqui(p.reward.id)

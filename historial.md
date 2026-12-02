@@ -1,5 +1,11 @@
 # historial · CobbleRanked
 
+## 2026-12-02 (hora RD) · 2.4.58: aviso rojo del PokéNav con premios sin cobrar
+- Pedido (revisión de avisos del PokéNav): Ranked no encendía ningún punto con premios o hitos pendientes.
+- Cambio (rama fix/aviso-premios): `ScMenusPuntos.scmenusPendientes` → `combate/ranked` solo si hay algo cobrable en ese servidor (mismo filtro que el Buzón) y el jugador puede abrirlo; falta su clase en `puntos.clases` de SCMenus.
+- Verificado: 251 tests, compila.
+- Cierre: queda abierta — despliegue, esta misma conversación.
+
 ## 2026-11-30 11:55 (hora RD) · 2.4.54: la cola no junta a dos que ya gastaron sus 3 partidas de 24 h
 - **Pedido** (Felix): que el emparejamiento no vuelva a juntar a quienes ya tienen el límite (salía «PARTIDA SIN PREMIOS» y sumaba anuladas).
 - **Cambio** (rama fix/pareja-cola: fc04fae, 7590f2f, 94e524c): PairLimit (lista cada 3 s) excluye la pareja en cola local y compartida, ranked y casual; aviso a los 30 s si hay un rival saltado; índice por created_at. La misma IP no se excluye.
